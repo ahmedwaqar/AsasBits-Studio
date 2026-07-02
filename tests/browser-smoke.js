@@ -866,6 +866,20 @@ try {
     assert(!await evaluate(`/\bat\s+-?\d|\bsize\s+\d/.test(document.querySelector("#plantuml-source").value)`), "UML DSL exposed canvas geometry in source");
   });
 
+  await test("real-time software elements preserve AADL, AUTOSAR, and UML semantics", async () => {
+    await fill("#plantuml-source", 'diagram "Runtime architecture" {\n  process "Brake application" as BRAKE_PROCESS\n  thread "Wheel-speed acquisition" as SPEED_THREAD\n  task "10 ms control task" as CONTROL_TASK\n  executable "brake-control.elf" as BRAKE_ELF\n  BRAKE_PROCESS *-- SPEED_THREAD : "contains"\n  SPEED_THREAD ..> CONTROL_TASK : "mapped to"\n  CONTROL_TASK ..> BRAKE_ELF : "implemented by"\n}');
+    await click("#render-btn");
+    assert(await evaluate(`activeArchitectureDiagram().type`) === "deployment", "real-time software model was not inferred as a deployment diagram");
+    assert(await count("#architecture-stage .uml-process[data-profile='AADL']") === 1, "AADL process notation is missing");
+    assert(await count("#architecture-stage .uml-thread[data-profile='AADL']") === 1, "AADL thread notation is missing");
+    assert(await count("#architecture-stage .uml-task[data-profile='AUTOSAR']") === 1, "AUTOSAR task notation is missing");
+    assert(await evaluate(`document.querySelector("#architecture-stage").textContent.includes("UML artifact")`), "executable software is not rendered as a UML artifact");
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('executable "brake-control.elf" as BRAKE_ELF')`), "executable DSL keyword was not preserved");
+    assert(await evaluate(`state.components.some(item => item.id === "BRAKE_PROCESS") && state.components.some(item => item.id === "BRAKE_ELF")`), "real-time software elements are unavailable to downstream analyses");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await click("#render-btn");
+  });
+
   await test("inspector geometry is preserved separately from UML source", async () => {
     await evaluate(`document.querySelector("#architecture-stage .uml-node").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
     assert(await evaluate(`getComputedStyle(document.querySelector(".architecture-geometry-fields")).display`) === "grid", "architecture geometry controls are not arranged as a compact grid");

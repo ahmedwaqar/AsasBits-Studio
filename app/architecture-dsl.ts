@@ -3,7 +3,7 @@ import { createElement, createRelationship, UML_ELEMENT_KINDS, UML_RELATIONSHIP_
 const identifierPattern = "[A-Za-z][A-Za-z0-9_.-]*";
 const aliasPattern = "[A-Za-z][A-Za-z0-9_-]*";
 const sidePattern = "top|right|bottom|left";
-const elementAliases = { node: "deploymentNode", usecase: "useCase", abstractclass: "abstractClass", datatype: "dataType" };
+const elementAliases = { node: "deploymentNode", executable: "executableSoftware", usecase: "useCase", abstractclass: "abstractClass", datatype: "dataType" };
 const relationshipAliases = { interface: "interfaceConnector" };
 const relationshipOperators = {
   "--": "association",
@@ -45,7 +45,7 @@ function normalizeRelationshipKind(keyword: string) {
 }
 
 function sourceElementKind(kind: string) {
-  return kind === "deploymentNode" ? "node" : kind;
+  return kind === "deploymentNode" ? "node" : kind === "executableSoftware" ? "executable" : kind;
 }
 
 function sourceRelationshipKind(kind: string) {
@@ -152,7 +152,7 @@ function inferDiagramType(elements) {
   if (["state", "initialState", "finalState"].some(kind => kinds.has(kind))) return "state";
   if (["actor", "useCase", "boundary", "control", "entity"].some(kind => kinds.has(kind))) return "useCase";
   if (["class", "abstractClass", "enumeration", "dataType", "object"].some(kind => kinds.has(kind))) return "class";
-  if (["deploymentNode", "artifact"].some(kind => kinds.has(kind))) return "deployment";
+  if (["deploymentNode", "artifact", "process", "thread", "task", "executableSoftware"].some(kind => kinds.has(kind))) return "deployment";
   return "component";
 }
 

@@ -188,7 +188,7 @@ Safety is treated as a continuous engineering lens rather than a single downstre
 
 Use **Architecture** as a native UML workbench inside the safety workspace:
 
-See the dedicated [`AsasBits UML DSL guide`](training/UML-DSL-GUIDE.md) for the complete syntax, modelling workflow, examples, and troubleshooting reference.
+See the dedicated [`AsasBits UML DSL guide`](training/UML-DSL-GUIDE.md) for the complete syntax, modelling workflow, examples, and troubleshooting reference. The [`UML and real-time notation standards reference`](training/UML-STANDARDS-REFERENCE.md) traces shapes and semantics to OMG UML 2.5.1, OMG MARTE, SAE AS5506D AADL, and AUTOSAR OS/RTE documents and provides reviewer-ready wording.
 
 - Treat the AsasBits UML DSL as the authoritative diagram definition; applying valid source replaces the native model while invalid drafts leave the last valid canvas intact.
 - Add UML elements from the palette and select them on the canvas or outline.
@@ -223,7 +223,7 @@ diagram "Collaborative robot cell" {
 }
 ```
 
-Entity declarations use `<kind> "<name>" as <alias>`. Supported kinds come from the native UML palette, including `component`, `subsystem`, `class`, `node`, `artifact`, `port`, actors, activities, states, packages, notes, and constraints.
+Entity declarations use `<kind> "<name>" as <alias>`. Supported kinds come from the native UML palette, including `component`, `subsystem`, `class`, `node`, `artifact`, `port`, actors, activities, states, packages, notes, and constraints. The real-time software palette adds profile-qualified `process` and `thread` elements with SAE AADL semantics, an AUTOSAR `task`, and a UML deployment `executable`; see the DSL guide for their precise meanings and notation.
 
 Relationships use familiar arrows such as `A -- B`, `A ..> B`, and `A --|> B`; prefix special kinds such as `interface A -> B`. The DSL contains no coordinates or sizes. New shapes are positioned automatically, while mouse dragging and X/Y/width/height inspector fields update separate editor view state keyed by stable alias. The autocomplete menu inserts complete domain constructs with `ArrowUp` / `ArrowDown` and `Enter` or `Tab`.
 

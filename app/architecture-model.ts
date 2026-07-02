@@ -2,7 +2,7 @@ import { createElement, createRelationship } from "./uml-core.js";
 
 const plantUmlElementPattern = /^\s*(?:component|node|database|queue|cloud|rectangle|artifact|package|frame)\s+(?:"([^"]+)"|([^\s{]+))(?:\s+as\s+([A-Za-z0-9_.-]+))?/gim;
 const plantUmlRelationshipPattern = /^\s*([A-Za-z0-9_.-]+)\s+[-.]+[->]+\s+([A-Za-z0-9_.-]+)(?:\s*:\s*(.+))?$/gm;
-const componentLikeKinds = new Set(["component", "subsystem", "deploymentNode", "artifact", "package"]);
+const componentLikeKinds = new Set(["component", "subsystem", "deploymentNode", "artifact", "process", "thread", "task", "executableSoftware", "package"]);
 
 export function architectureAlias(name = "") {
   const alias = String(name).trim().replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase();
@@ -10,7 +10,11 @@ export function architectureAlias(name = "") {
 }
 
 function plantUmlKind(kind = "component") {
-  return ({ deploymentNode: "node", interfaceConnector: "interface", useCase: "usecase", abstractClass: "abstractclass", dataType: "datatype" })[kind] || kind;
+  return ({ deploymentNode: "node", interfaceConnector: "interface", useCase: "usecase", abstractClass: "abstractclass", dataType: "datatype", process: "component", thread: "component", task: "component", executableSoftware: "artifact" })[kind] || kind;
+}
+
+function plantUmlProfile(kind = "") {
+  return ({ process: "AADL process", thread: "AADL thread", task: "AUTOSAR task", executableSoftware: "executable" })[kind] || "";
 }
 
 export function componentsFromPlantUml(source = "") {
@@ -115,7 +119,8 @@ export function plantUmlFromArchitectureDiagram(diagram) {
       lines.push(`note "${String(element.properties?.body || element.name).replace(/"/g, "'")}" as ${alias(element)}`);
       continue;
     }
-    lines.push(`${plantUmlKind(element.kind)} "${String(element.name).replace(/"/g, "'")}" as ${alias(element)}`);
+    const profile = plantUmlProfile(element.kind);
+    lines.push(`${plantUmlKind(element.kind)} "${String(element.name).replace(/"/g, "'")}" as ${alias(element)}${profile ? ` <<${profile}>>` : ""}`);
   }
   for (const rel of diagram?.relationships || []) {
     const source = byId.get(rel.source);

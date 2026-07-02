@@ -1,7 +1,8 @@
 export const UML_ELEMENT_KINDS = [
   "class", "abstractClass", "enumeration", "dataType", "object",
   "package", "component", "port", "interfaceConnector",
-  "deploymentNode", "artifact", "subsystem", "actor", "useCase", "boundary", "control",
+  "deploymentNode", "artifact", "subsystem", "process", "thread", "task", "executableSoftware",
+  "actor", "useCase", "boundary", "control",
   "entity", "lifeline", "activation", "frame", "message", "activity",
   "activityObject", "activityFrame", "interruptibleRegion", "signalSend",
   "signalReceive", "guard", "decision", "merge", "start", "end",
@@ -11,6 +12,7 @@ export const UML_ELEMENT_KINDS = [
 
 export const UML_PALETTE_GROUPS = [
   { name: "Structural", kinds: ["class", "abstractClass", "enumeration", "dataType", "object", "package", "component", "subsystem", "port", "deploymentNode", "artifact"] },
+  { name: "Real-Time Software", kinds: ["process", "thread", "task", "executableSoftware"] },
   { name: "Use Case", kinds: ["actor", "useCase", "boundary", "control", "entity"] },
   { name: "Sequence", kinds: ["lifeline", "activation", "frame", "message"] },
   { name: "Activity", kinds: ["start", "activity", "activityObject", "decision", "merge", "forkJoin", "swimlane", "interruptibleRegion", "signalSend", "signalReceive", "guard", "activityFrame", "end"] },
@@ -60,6 +62,10 @@ const DEFAULT_SHAPES = {
   interfaceConnector: [150, 72],
   deploymentNode: [230, 130],
   artifact: [180, 110],
+  process: [230, 112],
+  thread: [220, 104],
+  task: [220, 104],
+  executableSoftware: [210, 116],
   note: [180, 110],
   constraint: [170, 74],
   object: [190, 86]
@@ -74,6 +80,12 @@ const DEFAULT_STEREOTYPES = {
   control: "control",
   entity: "entity",
   artifact: "artifact"
+};
+
+const EXECUTION_SEMANTICS = {
+  process: { profile: "AADL", keyword: "process", detail: "protected address space" },
+  thread: { profile: "AADL", keyword: "thread", detail: "schedulable execution unit" },
+  task: { profile: "AUTOSAR", keyword: "task", detail: "OS scheduling container" }
 };
 
 export function createElement(kind, name, x, y, width, height) {
@@ -118,7 +130,7 @@ export function validateDiagram(diagram) {
     if (!UML_ELEMENT_KINDS.includes(element.kind)) warnings.push({ elementId: element.id, message: `Unsupported UML element kind: ${element.kind}` });
     if (!element.name?.trim()) warnings.push({ elementId: element.id, message: "UML element should have a name" });
     if (diagram.type === "sequence" && !["lifeline", "activation", "message", "frame", "note", "constraint"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Sequence diagrams should use lifelines, activations, messages, frames, and notes" });
-    if (diagram.type === "component" && !["component", "subsystem", "port", "interfaceConnector", "package", "artifact", "note", "constraint"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Component diagrams should use components, subsystems, ports, interface connectors, packages, artifacts, notes, and constraints" });
+    if (diagram.type === "component" && !["component", "subsystem", "process", "thread", "task", "executableSoftware", "port", "interfaceConnector", "package", "artifact", "note", "constraint"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Component diagrams should use structural or profiled real-time software elements, ports, interfaces, and annotations" });
     if (diagram.type === "activity" && !["start", "end", "activity", "activityObject", "activityFrame", "interruptibleRegion", "signalSend", "signalReceive", "guard", "decision", "merge", "forkJoin", "swimlane", "note", "constraint"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Activity diagrams should use actions, objects, decisions, merges, fork/join bars, swimlanes, regions, signals, guards, notes, and start/end nodes" });
     if (diagram.type === "component" && element.kind === "component" && !element.stereotype && !element.view?.style?.showComponentIcon) warnings.push({ elementId: element.id, message: "Component shapes should include a <<component>> stereotype or component icon" });
   }
@@ -664,6 +676,19 @@ function renderElement(el) {
       ${isSubsystem ? `<line x1="0" y1="64" x2="${w}" y2="64" stroke="#8792a2" stroke-width="1.4"/>${textBlock(inner, { x: 18, y: 92, width: w - 36, lineHeight: 24, maxLines: Math.max(1, Math.floor((h - 82) / 24)), textScale })}` : ""}
     </g>`;
   }
+  if (["process", "thread", "task"].includes(el.kind)) {
+    const semantics = EXECUTION_SEMANTICS[el.kind];
+    return `<g class="uml-node uml-execution-unit uml-${esc(el.kind)}" data-profile="${semantics.profile}" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
+      <rect x="0" y="0" width="${w}" height="${h}" rx="4" fill="#fbfdff" stroke="#233044" stroke-width="2"/>
+      <line x1="9" y1="2" x2="9" y2="${h - 2}" stroke="#233044" stroke-width="2"/>
+      <line x1="${w - 9}" y1="2" x2="${w - 9}" y2="${h - 2}" stroke="#233044" stroke-width="2"/>
+      <rect x="16" y="12" width="${semantics.profile === "AADL" ? 42 : 66}" height="20" rx="3" fill="${semantics.profile === "AADL" ? "#e8f3ff" : "#e9f7ef"}" stroke="#64748b" stroke-width="1"/>
+      <text x="${semantics.profile === "AADL" ? 37 : 49}" y="26" text-anchor="middle" class="stereo">${semantics.profile}</text>
+      <text x="${w / 2}" y="25" text-anchor="middle" class="stereo">&laquo;${semantics.keyword}&raquo;</text>
+      <text x="${w / 2}" y="55" text-anchor="middle" class="node-title">${titleText}</text>
+      <text x="${w / 2}" y="${h - 20}" text-anchor="middle" class="edge-label">${semantics.detail}</text>
+    </g>`;
+  }
   if (el.kind === "package") {
     const contained = Boolean(el.properties?.containsElements ?? (w > 260 || h > 170));
     const tabWidth = Math.max(92, Math.min(w * 0.42, name.length * 8 + 34));
@@ -684,12 +709,14 @@ function renderElement(el) {
       ${centeredBody(h / 2 + 5)}
     </g>`;
   }
-  if (el.kind === "artifact") {
+  if (["artifact", "executableSoftware"].includes(el.kind)) {
+    const executable = el.kind === "executableSoftware";
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
       <path d="M 0 0 H ${w - 24} L ${w} 24 V ${h} H 0 Z" fill="#ffffff" stroke="#233044" stroke-width="2"/>
       <path d="M ${w - 24} 0 V 24 H ${w}" fill="none" stroke="#233044" stroke-width="1.5"/>
-      ${stereo ? `<text x="${w / 2}" y="28" text-anchor="middle" class="stereo">${stereo}</text>` : ""}
-      <text x="${w / 2}" y="${stereo ? 50 : h / 2 + 5}" text-anchor="middle" class="node-title">${titleText}</text>
+      <text x="${w / 2}" y="28" text-anchor="middle" class="stereo">${executable ? "&laquo;executable&raquo; · UML artifact" : stereo}</text>
+      <text x="${w / 2}" y="50" text-anchor="middle" class="node-title">${titleText}</text>
+      ${executable ? `<text x="${w / 2}" y="${h - 20}" text-anchor="middle" class="edge-label">deployable binary</text>` : ""}
     </g>`;
   }
   if (el.kind === "port") {
@@ -819,9 +846,9 @@ export function parseNotation(text, type = "class") {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   for (const line of lines) {
     if (line.startsWith("@") || line.startsWith("'")) continue;
-    const classMatch = line.match(/^(class|abstractclass|interface|interfaceconnector|enumeration|enum|datatype|object|activityobject|package|component|subsystem|node|artifact|actor|usecase|boundary|control|entity|lifeline|activation|frame|message|activity|activityframe|interruptibleregion|signalsend|signalreceive|guard|decision|merge|start|end|initialstate|finalstate|state|forkjoin|swimlane|note|constraint)\s+"?([^"{]+)"?/i);
+    const classMatch = line.match(/^(class|abstractclass|interface|interfaceconnector|enumeration|enum|datatype|object|activityobject|package|component|subsystem|process|thread|task|executable|executablesoftware|node|artifact|actor|usecase|boundary|control|entity|lifeline|activation|frame|message|activity|activityframe|interruptibleregion|signalsend|signalreceive|guard|decision|merge|start|end|initialstate|finalstate|state|forkjoin|swimlane|note|constraint)\s+"?([^"{]+)"?/i);
     if (classMatch) {
-      const kindMap = { usecase: "useCase", abstractclass: "abstractClass", interfaceconnector: "interfaceConnector", enum: "enumeration", datatype: "dataType", node: "deploymentNode", activityobject: "activityObject", activityframe: "activityFrame", interruptibleregion: "interruptibleRegion", signalsend: "signalSend", signalreceive: "signalReceive", initialstate: "initialState", finalstate: "finalState", forkjoin: "forkJoin" };
+      const kindMap = { usecase: "useCase", abstractclass: "abstractClass", interfaceconnector: "interfaceConnector", enum: "enumeration", datatype: "dataType", node: "deploymentNode", executable: "executableSoftware", executablesoftware: "executableSoftware", activityobject: "activityObject", activityframe: "activityFrame", interruptibleregion: "interruptibleRegion", signalsend: "signalSend", signalreceive: "signalReceive", initialstate: "initialState", finalstate: "finalState", forkjoin: "forkJoin" };
       const kind = kindMap[classMatch[1].toLowerCase()] || classMatch[1].toLowerCase();
       const el = createElement(kind, classMatch[2].trim(), 120 + elements.length * 230, 140 + (elements.length % 2) * 170);
       elements.push(el);

@@ -75,6 +75,7 @@ Supported entity kinds are:
 | Family | Kinds |
 | --- | --- |
 | Structural | `class`, `abstractClass`, `enumeration`, `dataType`, `object`, `package`, `component`, `subsystem`, `port`, `node`, `artifact` |
+| Real-time software | `process`, `thread`, `task`, `executable` |
 | Use case | `actor`, `useCase`, `boundary`, `control`, `entity` |
 | Sequence | `lifeline`, `activation`, `frame`, `message` |
 | Activity | `start`, `activity`, `activityObject`, `decision`, `merge`, `forkJoin`, `swimlane`, `interruptibleRegion`, `signalSend`, `signalReceive`, `guard`, `activityFrame`, `end` |
@@ -82,6 +83,34 @@ Supported entity kinds are:
 | Annotation | `note`, `constraint` |
 
 `node` renders as a UML deployment node. Interfaces are native relationships, not intermediary entity shapes.
+
+### Real-time software semantics
+
+The real-time software entities are deliberately profile-qualified rather than presented as core UML metaclasses. This avoids giving an ordinary UML class or activity a stronger runtime meaning than it actually has.
+
+| DSL entity | Semantic basis | Meaning | Native notation |
+| --- | --- | --- | --- |
+| `process` | SAE AADL | A protected virtual address space that contains threads and data | Active-class rectangle with `AADL` and `process` markings |
+| `thread` | SAE AADL | A schedulable unit with a sequential flow of control | Active-class rectangle with `AADL` and `thread` markings |
+| `task` | AUTOSAR Classic Platform | An operating-system scheduling container in whose context runnable entities execute | Active-class rectangle with `AUTOSAR` and `task` markings |
+| `executable` | UML Deployment | A deployable artifact representing executable software or a binary image | UML artifact with `executable` marking and folded corner |
+
+Use `activity` for functional behavior, `thread` for a schedulable runtime unit, and `task` only when modelling the AUTOSAR OS mapping. A task is not a synonym for a UML activity. Use `artifact` for any deployable file and `executable` only when that artifact is runnable software.
+
+The notation follows the UML extension mechanism: active-class side bars communicate autonomous execution, while visible AADL and AUTOSAR profile labels preserve the industry-specific semantics. See the dedicated [UML and real-time notation standards reference](UML-STANDARDS-REFERENCE.md) for the compliance boundary, traceability matrix, normative documents, and reviewer-ready rationale.
+
+```text
+diagram "Brake control runtime" {
+  process "Brake application" as BRAKE_PROCESS
+  thread "Wheel-speed acquisition" as SPEED_THREAD
+  task "10 ms control task" as CONTROL_TASK
+  executable "brake-control.elf" as BRAKE_ELF
+
+  BRAKE_PROCESS *-- SPEED_THREAD : "contains"
+  SPEED_THREAD ..> CONTROL_TASK : "mapped to"
+  CONTROL_TASK ..> BRAKE_ELF : "implemented by"
+}
+```
 
 ## Entity details
 
