@@ -4,7 +4,6 @@ import { UML_PALETTE_GROUPS, UML_RELATIONSHIP_KINDS, applyAutoLayout, createElem
 
 // Application configuration and persisted project formats.
 
-// Note: fault-tree-help.ts imported inline (defined in same bundle)
 const STORAGE_KEY = "safeguard-cobot-workspace-v1";
 const WORKSPACES_KEY = "safeguard-workspaces-v1";
 const ACTIVE_WORKSPACE_KEY = "safeguard-active-workspace-v1";
@@ -353,12 +352,11 @@ function validateWorkspaceData(data) {
 function handleFormError(error) { alert(error.message); }
 
 // Workspace feature: lifecycle, browser persistence, and portable project files.
-const VIEW_NAMES = ["overview", "notepad", "workflow", "architecture", "situations", "hazards", "sil", "quantitative", "fmeda", "fault-tree", "hara", "fmea", "requirements", "assurance"];
 function workspaceId() { return `workspace-${crypto.randomUUID()}`; }
 function requestedWorkspaceId() { return new URLSearchParams(location.search).get("workspace"); }
 function requestedView() {
   const view = new URLSearchParams(location.search).get("view");
-  return VIEW_NAMES.includes(view) ? view : "overview";
+  return featureById(view)?.id || "overview";
 }
 function activeView() {
   return document.querySelector<HTMLElement>("#main-nav .nav-item.active")?.dataset.view || "overview";
@@ -1609,12 +1607,13 @@ function fillAssuranceForm(kind = "tests", record: FeatureRecord = {}) {
 
 // Application shell: navigation is independent of individual feature renderers.
 function showView(name, historyMode: string | false = "push") {
-  if (!VIEW_NAMES.includes(name)) name = "overview";
+  const feature = featureById(name) || featureById("overview");
+  name = feature.id;
   const previous = activeView();
   $$(".view").forEach(view => view.classList.remove("active"));
   $$(".nav-item").forEach(item => item.classList.toggle("active", item.dataset.view === name));
   $(`#${name}-view`).classList.add("active");
-  $("#page-title").textContent = ({ notepad: "Engineering notes", workflow: "Engineering workflow", fmea: "FMEA worksheet", fmeda: "FMEDA worksheet", "fault-tree": "Fault tree analysis", hara: "ISO 26262 HARA", sil: "AMR SIL assessment", quantitative: "Quantitative safety", hazards: "Hazard catalogue", situations: "Operational situations", requirements: "Safety requirements", assurance: "Lifecycle assurance", architecture: "Architecture" })[name] || "Overview";
+  $("#page-title").textContent = feature.title;
   $("#add-fmea-row-btn").hidden = name !== "fmea";
   if (historyMode && (historyMode === "replace" || previous !== name)) updateBrowserLocation(activeWorkspace().id, name, historyMode);
 }
@@ -1656,6 +1655,13 @@ function renderMetrics() {
   ];
   $("#coverage-list").innerHTML = coverage.map(([label, value]) => `<div class="coverage-row"><div class="coverage-label"><span>${label}</span><strong>${value}%</strong></div><div class="coverage-track"><i style="width:${value}%"></i></div></div>`).join("");
   $("#overview-components").innerHTML = state.components.map(x => `<span class="component-chip">${esc(x.name)}</span>`).join("");
+}
+
+function renderTraining() {
+  $("#training-component-count").textContent = state.components.length;
+  $("#training-hazard-count").textContent = state.hazards.length;
+  $("#training-requirement-count").textContent = state.requirements.length;
+  $("#training-fmea-count").textContent = state.fmea.length;
 }
 
 // FMEA feature.
@@ -2209,27 +2215,43 @@ function renderWorkspaceControls() {
   document.title = `${active.name} | AsasBits Studio`;
 }
 
-// Feature registry: new features can join the application shell without adding
-// another direct dependency to renderAll().
-const FEATURE_RENDERERS = [
-  renderWorkspaceControls,
-  renderMetrics,
-  renderNotepad,
-  renderWorkflow,
-  renderFmea,
-  () => renderCatalog("hazards"),
-  () => renderCatalog("situations"),
-  renderRequirements,
-  renderAssurance,
-  renderHara,
-  renderSil,
-  renderQuantitative,
-  renderFmeda,
-  renderFaultTreeBuilder,
-  renderFaultTree,
-  renderArchitecture
+// Feature registry: this is the single manually editable list for navigation,
+// page titles, URL validation, ordering, and rendering. A feature also needs a
+// matching `<section id="<id>-view">` in index.html.
+const FEATURES = [
+  { id: "overview", title: "Overview", icon: "⌂", render: renderMetrics },
+  { id: "training", title: "Training", icon: "★", render: renderTraining },
+  { id: "notepad", title: "Engineering notes", icon: "✎", render: renderNotepad },
+  { id: "workflow", title: "Engineering workflow", icon: "↳", render: renderWorkflow },
+  { id: "architecture", title: "Architecture", icon: "⌘", render: renderArchitecture },
+  { id: "situations", title: "Operational situations", icon: "◎", render: () => renderCatalog("situations") },
+  { id: "hazards", title: "Hazard catalogue", icon: "◇", render: () => renderCatalog("hazards") },
+  { id: "sil", title: "AMR SIL assessment", icon: "▱", render: renderSil },
+  { id: "quantitative", title: "Quantitative safety", icon: "∑", render: renderQuantitative },
+  { id: "fmeda", title: "FMEDA worksheet", icon: "ƒ", render: renderFmeda },
+  { id: "fault-tree", title: "Fault tree analysis", icon: "⊢", render: () => { renderFaultTreeBuilder(); renderFaultTree(); } },
+  { id: "hara", title: "ISO 26262 HARA", icon: "△", render: renderHara },
+  { id: "fmea", title: "FMEA worksheet", icon: "≡", render: renderFmea },
+  { id: "requirements", title: "Safety requirements", icon: "✓", render: renderRequirements },
+  { id: "assurance", title: "Lifecycle assurance", icon: "◆", render: renderAssurance }
 ];
-function renderAll() { FEATURE_RENDERERS.forEach(render => render()); }
+function featureById(id) { return FEATURES.find(feature => feature.id === id); }
+function renderNavigation() {
+  const active = activeView();
+  $("#main-nav").innerHTML = FEATURES.map(feature => `<button class="nav-item ${feature.id === active ? "active" : ""}" data-view="${feature.id}"><span class="nav-icon">${feature.icon}</span>${feature.title}</button>`).join("");
+}
+function validateFeatureRegistry() {
+  const ids = new Set();
+  for (const feature of FEATURES) {
+    if (ids.has(feature.id)) throw new Error(`Duplicate feature id: ${feature.id}`);
+    ids.add(feature.id);
+    if (!document.querySelector(`#${feature.id}-view`)) throw new Error(`Feature view is missing: #${feature.id}-view`);
+  }
+}
+function renderAll() {
+  renderWorkspaceControls();
+  FEATURES.forEach(feature => feature.render());
+}
 
 // Feature dialog adapters. They translate feature state into form controls.
 function fillRowForm(row: FeatureRecord = {}) {
@@ -3192,6 +3214,8 @@ $("#export-btn").addEventListener("click", () => {
 });
 
 // Bootstrap after every feature has registered its renderer and events.
+validateFeatureRegistry();
+renderNavigation();
 renderAll();
 showView(requestedView(), "replace");
 void hydrateRegistryFromServer();

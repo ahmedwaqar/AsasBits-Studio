@@ -15,11 +15,6 @@ const server = Bun.serve({
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/api/projects") return projectService.handle(request);
-    if (url.pathname === "/api/plantuml/render") {
-      const source = await request.text();
-      if (!source.includes("@startuml")) return new Response("Invalid PlantUML", { status: 400 });
-      return new Response('<svg xmlns="http://www.w3.org/2000/svg"><text>Rendered test diagram</text></svg>', { headers: { "content-type": "image/svg+xml" } });
-    }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;
     const file = Bun.file(join(root, path));
     if (!await file.exists()) return new Response("Not found", { status: 404 });
@@ -112,6 +107,7 @@ try {
     })()`);
     assert(!duplicates.ids.length, `duplicate element IDs found: ${duplicates.ids.join(", ")}`);
     assert(!duplicates.routes.length, `duplicate navigation routes found: ${duplicates.routes.join(", ")}`);
+    assert(await evaluate(`[...document.querySelectorAll("#main-nav [data-view]")].map(item => item.dataset.view).join(",") === FEATURES.map(feature => feature.id).join(",")`), "navigation does not match the feature registry");
     assert(await count('[data-view="notepad"]') === 1, "Engineering notes appears more than once in navigation");
     assert(await count("#notepad-view") === 1, "Engineering notes view appears more than once");
   });
@@ -350,11 +346,14 @@ try {
   });
 
   await test("navigation buttons switch all application views", async () => {
-    for (const view of ["notepad", "workflow", "fmea", "fmeda", "fault-tree", "hara", "sil", "quantitative", "hazards", "situations", "requirements", "architecture", "overview"]) {
+    for (const view of ["training", "notepad", "workflow", "fmea", "fmeda", "fault-tree", "hara", "sil", "quantitative", "hazards", "situations", "requirements", "architecture", "overview"]) {
       await click(`[data-view="${view}"]`);
       assert(await evaluate(`document.querySelector("#${view}-view").classList.contains("active")`), `${view} view did not activate`);
       assert(await evaluate(`document.querySelector("#add-fmea-row-btn").hidden`) === (view !== "fmea"), `Add FMEA row visibility was incorrect in ${view} view`);
     }
+    await click('[data-view="training"]');
+    assert(await evaluate(`document.querySelector("#training-component-count").textContent === String(state.components.length)`), "Training component count is stale");
+    assert(await evaluate(`new URL(location.href).searchParams.get("view")`) === "training", "Training view was not written to the URL");
   });
 
   await test("browser back and forward restore views and workspaces in the same tab", async () => {

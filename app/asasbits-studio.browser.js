@@ -1710,7 +1710,6 @@ function validateWorkspaceData(data) {
 function handleFormError(error) {
   alert(error.message);
 }
-var VIEW_NAMES = ["overview", "notepad", "workflow", "architecture", "situations", "hazards", "sil", "quantitative", "fmeda", "fault-tree", "hara", "fmea", "requirements", "assurance"];
 function workspaceId() {
   return `workspace-${crypto.randomUUID()}`;
 }
@@ -1719,7 +1718,7 @@ function requestedWorkspaceId() {
 }
 function requestedView() {
   const view = new URLSearchParams(location.search).get("view");
-  return VIEW_NAMES.includes(view) ? view : "overview";
+  return featureById(view)?.id || "overview";
 }
 function activeView() {
   return document.querySelector("#main-nav .nav-item.active")?.dataset.view || "overview";
@@ -3348,13 +3347,13 @@ function fillAssuranceForm(kind = "tests", record = {}) {
   $("#assurance-dialog").showModal();
 }
 function showView(name, historyMode = "push") {
-  if (!VIEW_NAMES.includes(name))
-    name = "overview";
+  const feature = featureById(name) || featureById("overview");
+  name = feature.id;
   const previous = activeView();
   $$(".view").forEach((view) => view.classList.remove("active"));
   $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === name));
   $(`#${name}-view`).classList.add("active");
-  $("#page-title").textContent = { notepad: "Engineering notes", workflow: "Engineering workflow", fmea: "FMEA worksheet", fmeda: "FMEDA worksheet", "fault-tree": "Fault tree analysis", hara: "ISO 26262 HARA", sil: "AMR SIL assessment", quantitative: "Quantitative safety", hazards: "Hazard catalogue", situations: "Operational situations", requirements: "Safety requirements", assurance: "Lifecycle assurance", architecture: "Architecture" }[name] || "Overview";
+  $("#page-title").textContent = feature.title;
   $("#add-fmea-row-btn").hidden = name !== "fmea";
   if (historyMode && (historyMode === "replace" || previous !== name))
     updateBrowserLocation(activeWorkspace().id, name, historyMode);
@@ -3396,6 +3395,12 @@ function renderMetrics() {
   ];
   $("#coverage-list").innerHTML = coverage.map(([label, value]) => `<div class="coverage-row"><div class="coverage-label"><span>${label}</span><strong>${value}%</strong></div><div class="coverage-track"><i style="width:${value}%"></i></div></div>`).join("");
   $("#overview-components").innerHTML = state.components.map((x) => `<span class="component-chip">${esc2(x.name)}</span>`).join("");
+}
+function renderTraining() {
+  $("#training-component-count").textContent = state.components.length;
+  $("#training-hazard-count").textContent = state.hazards.length;
+  $("#training-requirement-count").textContent = state.requirements.length;
+  $("#training-fmea-count").textContent = state.fmea.length;
 }
 function renderFmea() {
   const query = $("#fmea-search").value.toLowerCase();
@@ -3995,26 +4000,46 @@ function renderWorkspaceControls() {
   $("#workspace-select").innerHTML = tabWorkspaces().map((workspace) => `<option value="${esc2(workspace.id)}" ${workspace.id === active.id ? "selected" : ""}>${esc2(workspace.name)}</option>`).join("");
   document.title = `${active.name} | AsasBits Studio`;
 }
-var FEATURE_RENDERERS = [
-  renderWorkspaceControls,
-  renderMetrics,
-  renderNotepad,
-  renderWorkflow,
-  renderFmea,
-  () => renderCatalog("hazards"),
-  () => renderCatalog("situations"),
-  renderRequirements,
-  renderAssurance,
-  renderHara,
-  renderSil,
-  renderQuantitative,
-  renderFmeda,
-  renderFaultTreeBuilder,
-  renderFaultTree,
-  renderArchitecture
+var FEATURES = [
+  { id: "overview", title: "Overview", icon: "⌂", render: renderMetrics },
+  { id: "training", title: "Training", icon: "★", render: renderTraining },
+  { id: "notepad", title: "Engineering notes", icon: "✎", render: renderNotepad },
+  { id: "workflow", title: "Engineering workflow", icon: "↳", render: renderWorkflow },
+  { id: "architecture", title: "Architecture", icon: "⌘", render: renderArchitecture },
+  { id: "situations", title: "Operational situations", icon: "◎", render: () => renderCatalog("situations") },
+  { id: "hazards", title: "Hazard catalogue", icon: "◇", render: () => renderCatalog("hazards") },
+  { id: "sil", title: "AMR SIL assessment", icon: "▱", render: renderSil },
+  { id: "quantitative", title: "Quantitative safety", icon: "∑", render: renderQuantitative },
+  { id: "fmeda", title: "FMEDA worksheet", icon: "ƒ", render: renderFmeda },
+  { id: "fault-tree", title: "Fault tree analysis", icon: "⊢", render: () => {
+    renderFaultTreeBuilder();
+    renderFaultTree();
+  } },
+  { id: "hara", title: "ISO 26262 HARA", icon: "△", render: renderHara },
+  { id: "fmea", title: "FMEA worksheet", icon: "≡", render: renderFmea },
+  { id: "requirements", title: "Safety requirements", icon: "✓", render: renderRequirements },
+  { id: "assurance", title: "Lifecycle assurance", icon: "◆", render: renderAssurance }
 ];
+function featureById(id2) {
+  return FEATURES.find((feature) => feature.id === id2);
+}
+function renderNavigation() {
+  const active = activeView();
+  $("#main-nav").innerHTML = FEATURES.map((feature) => `<button class="nav-item ${feature.id === active ? "active" : ""}" data-view="${feature.id}"><span class="nav-icon">${feature.icon}</span>${feature.title}</button>`).join("");
+}
+function validateFeatureRegistry() {
+  const ids = new Set;
+  for (const feature of FEATURES) {
+    if (ids.has(feature.id))
+      throw new Error(`Duplicate feature id: ${feature.id}`);
+    ids.add(feature.id);
+    if (!document.querySelector(`#${feature.id}-view`))
+      throw new Error(`Feature view is missing: #${feature.id}-view`);
+  }
+}
 function renderAll() {
-  FEATURE_RENDERERS.forEach((render) => render());
+  renderWorkspaceControls();
+  FEATURES.forEach((feature) => feature.render());
 }
 function fillRowForm(row = {}) {
   const form = $("#row-form");
@@ -5372,6 +5397,8 @@ $("#export-btn").addEventListener("click", () => {
   link.click();
   URL.revokeObjectURL(link.href);
 });
+validateFeatureRegistry();
+renderNavigation();
 renderAll();
 showView(requestedView(), "replace");
 hydrateRegistryFromServer();

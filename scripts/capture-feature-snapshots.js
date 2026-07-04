@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { spawn } from "bun";
 import { buildApp } from "./build-app.ts";
 import { ProjectService } from "../services/project-service.ts";
-import { renderPlantUml } from "../server.js";
 
 const root = join(import.meta.dir, "..");
 const outputDir = join(root, "docs", "images", "features");
@@ -58,16 +57,6 @@ const server = Bun.serve({
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/api/projects") return projectService.handle(request);
-    if (url.pathname === "/api/plantuml/render") {
-      try {
-        return new Response(await renderPlantUml(await request.text()), {
-          headers: { "content-type": "image/svg+xml; charset=utf-8" }
-        });
-      } catch (error) {
-        return new Response(error.message, { status: 500 });
-      }
-    }
-
     const requested = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
     const file = Bun.file(join(root, requested));
     if (!await file.exists()) return new Response("Not found", { status: 404 });
