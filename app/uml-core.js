@@ -102,7 +102,10 @@ export function createElement(kind, name, x, y, width, height) {
       visibility: "public",
       multiplicity: "",
       documentation: "",
-      body: ""
+      body: "",
+      assertion: "",
+      severity: "error",
+      message: ""
     },
     validation: [],
     view: { x, y, width: width || defaultWidth, height: height || defaultHeight, z: 1, collapsed: false, style: { textScale: 1 } }

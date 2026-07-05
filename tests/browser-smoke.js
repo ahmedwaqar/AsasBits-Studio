@@ -856,7 +856,7 @@ try {
   await test("UML DSL defines native entities, connectors, and component context", async () => {
     await click('[data-view="architecture"]');
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
-    await click("#render-btn");
+    await sleep(350);
     assert(await count("#component-list .component-item") === 2, "UML DSL did not update component context");
     assert(await evaluate(`document.querySelector("#component-list").textContent.includes("TEST_ARM")`), "UML DSL alias is missing");
     assert(await count("#architecture-stage .uml-node") === 2, "UML DSL entities did not render as native shapes");
@@ -865,9 +865,53 @@ try {
     assert(!await evaluate(`/\bat\s+-?\d|\bsize\s+\d/.test(document.querySelector("#plantuml-source").value)`), "UML DSL exposed canvas geometry in source");
   });
 
+  await test("architecture inspector creates and explains executable constraints", async () => {
+    await click("#architecture-add-constraint-btn");
+    assert(await count("#architecture-constraint-assertion") === 1, "Add constraint did not open constraint fields in the inspector");
+    assert(await evaluate(`document.querySelector(".constraint-rule-guide").textContent.includes("reachable")`), "constraint inspector does not explain the rule format");
+    assert(await evaluate(`document.querySelector(".rule-format-help").textContent.includes("elementCount")`), "architecture rule panel does not show rule examples");
+    await fill("#architecture-element-name", "Controller exists");
+    await fill("#architecture-constraint-assertion", "exists(TEST_CTRL)");
+    await fill("#architecture-constraint-message", "The controller alias must remain in the architecture.");
+    await evaluate(`document.querySelector("#architecture-constraint-message").dispatchEvent(new Event("change", { bubbles: true }))`);
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('assert "exists(TEST_CTRL)"')`), "inspector constraint was not synchronized into source");
+    assert(await count("#architecture-constraint-list button") === 1, "new constraint was not listed in Architecture rules");
+    assert(await count("#render-btn") === 0, "redundant Apply source button is still present");
+  });
+
+  await test("native architecture verification evaluates and exports constraint assertions", async () => {
+    await fill("#plantuml-source", 'diagram component "Verified architecture" {\n  component "Scanner" as SCANNER\n  component "Safety PLC" as PLC\n  component "Robot" as ROBOT\n  interface SCANNER -> PLC : "protective field"\n  dependency PLC -> ROBOT : "safe stop"\n  constraint "Stop path exists" as STOP_PATH {\n    assert "reachable(SCANNER, ROBOT) and connected(SCANNER, PLC, \\"interfaceConnector\\")"\n    message "Protective stop path is incomplete."\n  }\n  constraint "Reverse path absent" as REVERSE_PATH {\n    assert "connected(ROBOT, SCANNER)"\n    severity "warning"\n    message "Reverse path is intentionally absent."\n  }\n}');
+    await click("#architecture-verify-btn");
+    assert(await evaluate(`architectureVerification.format`) === "asasbits-architecture-verification", "verification report format is incorrect");
+    assert(await evaluate(`architectureVerification.summary.pass`) === 1, "passing assertion was not reported");
+    assert(await evaluate(`architectureVerification.summary.warning`) === 1, "warning assertion was not reported");
+    assert(await count("#architecture-verification-results .verification-result") === 2, "verification results were not rendered");
+    assert(await evaluate(`activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "STOP_PATH").properties.assertion.includes("reachable")`), "constraint assertion was not stored in the native model");
+    await click('[data-verification-select]:not([data-verification-select=""])');
+    assert(await count("#architecture-constraint-assertion") === 1, "verification result did not select its constraint");
+    await fill("#architecture-constraint-message", "Updated reviewer guidance.");
+    await evaluate(`document.querySelector("#architecture-constraint-message").dispatchEvent(new Event("change", { bubbles: true }))`);
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('message "Updated reviewer guidance."')`), "constraint inspector did not synchronize the failure message to source");
+    assert(await evaluate(`architectureVerification === null`), "verification results were not invalidated after a model edit");
+    await click("#architecture-verify-btn");
+    await evaluate(`HTMLAnchorElement.prototype.click = function () { window.__verificationDownload = this.download; };`);
+    await click("#architecture-export-verification-json");
+    assert(await evaluate(`window.__verificationDownload`) === "verified-architecture-verification.json", "JSON verification export has the wrong filename");
+    await click("#architecture-export-verification-html");
+    assert(await evaluate(`window.__verificationDownload`) === "verified-architecture-verification.html", "HTML verification export has the wrong filename");
+  });
+
+  await test("architecture layout selection applies immediately", async () => {
+    const beforeRevision = await evaluate(`activeArchitectureDiagram().revision`);
+    await fill("#architecture-layout", "matrix");
+    assert(await evaluate(`activeArchitectureDiagram().view.style.layoutMode`) === "matrix", "selected architecture layout was not applied");
+    assert(await evaluate(`activeArchitectureDiagram().revision`) > beforeRevision, "layout selection did not revise the architecture");
+    assert(await count("#architecture-layout-btn") === 0, "redundant Layout button is still present");
+  });
+
   await test("real-time software elements preserve AADL, AUTOSAR, and UML semantics", async () => {
     await fill("#plantuml-source", 'diagram "Runtime architecture" {\n  process "Brake application" as BRAKE_PROCESS\n  thread "Wheel-speed acquisition" as SPEED_THREAD\n  task "10 ms control task" as CONTROL_TASK\n  executable "brake-control.elf" as BRAKE_ELF\n  BRAKE_PROCESS *-- SPEED_THREAD : "contains"\n  SPEED_THREAD ..> CONTROL_TASK : "mapped to"\n  CONTROL_TASK ..> BRAKE_ELF : "implemented by"\n}');
-    await click("#render-btn");
+    await sleep(350);
     assert(await evaluate(`activeArchitectureDiagram().type`) === "deployment", "real-time software model was not inferred as a deployment diagram");
     assert(await count("#architecture-stage .uml-process[data-profile='AADL']") === 1, "AADL process notation is missing");
     assert(await count("#architecture-stage .uml-thread[data-profile='AADL']") === 1, "AADL thread notation is missing");
@@ -876,7 +920,7 @@ try {
     assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('executable "brake-control.elf" as BRAKE_ELF')`), "executable DSL keyword was not preserved");
     assert(await evaluate(`state.components.some(item => item.id === "BRAKE_PROCESS") && state.components.some(item => item.id === "BRAKE_ELF")`), "real-time software elements are unavailable to downstream analyses");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
-    await click("#render-btn");
+    await sleep(350);
   });
 
   await test("inspector geometry is preserved separately from UML source", async () => {
@@ -892,7 +936,7 @@ try {
     assert(source === beforeSource, "inspector geometry reformatted or changed semantic UML source");
     assert(!/\bat\s+-?\d|\bsize\s+\d/.test(source), "inspector geometry leaked into UML source");
     await fill("#plantuml-source", source);
-    await click("#render-btn");
+    await sleep(350);
     assert(await evaluate(`(() => { const item = activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "TEST_CTRL"); return item.view.x === 333 && item.view.y === 222 && item.view.width === 250 && item.view.height === 120; })()`), "source reapply discarded inspector geometry");
   });
 
@@ -1214,16 +1258,16 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
     assert(await evaluate(`document.querySelector("#plantuml-completions").hidden`), "UML DSL completion menu did not close after insertion");
   });
 
-  await test("Apply source protects the canvas from invalid UML DSL", async () => {
+  await test("automatic source application protects the canvas from invalid UML DSL", async () => {
     const before = await count("#architecture-stage .uml-node");
     await fill("#plantuml-source", 'diagram "Broken" {\n  component "Only component" as ONLY\n  ONLY ..> UNKNOWN : "Missing target"\n}');
-    await click("#render-btn");
+    await sleep(350);
     assert(await evaluate(`document.querySelector("#render-status").textContent.includes("Unknown target element UNKNOWN")`), "invalid UML DSL did not report the failing construct");
     assert(await count("#architecture-stage .uml-node") === before, "invalid UML DSL replaced the last valid canvas");
     assert(await evaluate(`document.querySelector("#plantuml-source").value.includes("UNKNOWN")`), "invalid UML DSL draft was not retained for correction");
     assert(await evaluate(`activeArchitectureDiagram().sourceDraft.includes("UNKNOWN")`), "invalid UML DSL draft was not persisted separately from the valid model");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
-    await click("#render-btn");
+    await sleep(350);
     assert(await evaluate(`document.querySelector("#render-status").textContent`) === "2 entities · 1 connectors", "valid UML DSL did not report the applied native model");
   });
 

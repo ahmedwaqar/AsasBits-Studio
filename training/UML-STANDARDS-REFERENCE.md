@@ -8,6 +8,8 @@ AsasBits Studio uses notation compatible with UML 2.5.1 for UML model elements a
 
 This is a notation and semantic-alignment claim, not a claim that AsasBits Studio is an OMG-certified UML interchange implementation or that a diagram establishes compliance with an automotive or avionics standard.
 
+Native architecture verification evaluates AsasBits model consistency, directed graph reachability, traceability, and explicitly authored constraint assertions. These checks are deterministic engineering checks over the current project model. They are not an implementation of the complete UML/OCL semantics, temporal model checking, formal proof, certification, or standards conformity assessment.
+
 ## Notation traceability
 
 | AsasBits notation | Standards basis | Why the shape is appropriate |
@@ -23,6 +25,7 @@ This is a notation and semantic-alignment claim, not a claim that AsasBits Studi
 | Process | SAE AS5506D AADL process plus UML active classifier presentation | The AADL label supplies the protected-address-space semantics; active-class side bars make runtime autonomy recognizable in a UML diagram. |
 | Thread | SAE AS5506D AADL thread and OMG MARTE schedulable-resource concepts | The AADL label supplies schedulable execution semantics; active-class side bars distinguish it from passive structure. |
 | Task | AUTOSAR Classic Platform OS/RTE plus UML active classifier presentation | The AUTOSAR label identifies an OS scheduling context rather than a generic UML Activity. |
+| Constraint | OMG UML 2.5.1 Constraints | Braced constraint notation identifies a condition attached to the model; an optional AsasBits assertion expression makes a defined subset executable. |
 
 ## Normative and industry references
 

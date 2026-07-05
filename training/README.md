@@ -8,7 +8,7 @@ After completing the course, a learner should be able to:
 
 1. Explain the difference between a hazard, hazardous situation, hazardous event, safety function, and safety requirement.
 2. Describe why the AMR operating zone is part of the safety analysis.
-3. Build a basic AMR architecture model in the AsasBits UML DSL.
+3. Build and verify a basic AMR architecture model with native constraints and the AsasBits UML DSL.
 4. Catalogue operational situations and hazards.
 5. Estimate a target SIL for an AMR safety function with the app's C/F/P/W risk graph.
 6. Record a component-level failure mode in the FMEA worksheet.
@@ -31,6 +31,8 @@ After completing the course, a learner should be able to:
 Allow approximately 4 to 5 hours for the complete course.
 
 For a deeper interview path, continue with the [`Robotic Cell Engineering Practicum`](robotic-cell-practicum.md) and the [`Critical Systems Lifecycle Interview Practicum`](lifecycle-interview-practicum.md).
+
+For focused practice with executable constraints, passing rules, deliberate violations, semantic findings, and verification reports, use the [`Native Architecture Verification Workshop`](architecture-verification-workshop.md).
 
 ## Prerequisites
 
@@ -98,9 +100,9 @@ An AMR is a powered mobile robot that can operate automatically within an intend
 
 For this course, analyze a warehouse AMR that transports a 150 kg tote between storage and packing stations. It travels through shared aisles and a blind intersection. Pedestrians may enter the route during normal operation.
 
-In **Architecture**, paste the content of [`examples/warehouse-amr.uml`](examples/warehouse-amr.uml), then select **Apply source**.
+In **Architecture**, paste the content of [`examples/warehouse-amr.uml`](examples/warehouse-amr.uml). Valid source applies automatically after a short pause.
 
-The DSL declarations render as automatically positioned native shapes and connectors and define the component context. Use **Layout**, drag shapes, or enter exact geometry in the inspector to refine the presentation.
+The DSL declarations render as automatically positioned native shapes and connectors and define the component context. Select a layout mode, drag shapes, or enter exact geometry in the inspector to refine the presentation.
 
 Expected result: seven architecture components appear under **Components defined in architecture**.
 

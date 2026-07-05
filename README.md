@@ -6,7 +6,7 @@ It keeps architecture, operational context, hazards, risk and integrity assessme
 
 ## Core Capabilities
 
-- Model system architecture with the native AsasBits UML DSL and visual editor.
+- Model system architecture with the native AsasBits UML DSL and visual editor, then verify semantics, paths, traceability, and executable constraints.
 - Catalogue operating situations and hazards.
 - Perform ISO 26262 HARA, AMR SIL estimation, quantitative PFH/PFDavg analysis, FMEA, FMEDA, and qualitative fault-tree analysis.
 - Link safety goals and requirements to hazards and architecture components.
@@ -45,6 +45,7 @@ Opening `index.html` directly provides the analysis workspace and native UML ren
 - [Application reference](docs/README.md) — feature screenshots, workspace instructions, calculations, validation, testing, and project structure.
 - [AsasBits UML DSL guide](training/UML-DSL-GUIDE.md) — architecture syntax, examples, workflow, and troubleshooting.
 - [UML standards reference](training/UML-STANDARDS-REFERENCE.md) — notation sources and reviewer-ready guidance.
+- [Architecture verification workshop](training/architecture-verification-workshop.md) — guided passing rules, deliberate violations, repairs, and report review.
 - [Training overview](training/README.md) — introductory AMR safety course and links to advanced practicums.
 - [Developer tools](tools/README.md) — standalone fault-tree parser instructions.
 

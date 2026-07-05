@@ -19,8 +19,8 @@ diagram "Collaborative robot cell" {
 
 1. Open **Architecture**.
 2. Enter or paste DSL into **Architecture source**.
-3. Select **Apply source**. Valid source also applies automatically after a short pause.
-4. Choose a layout mode and select **Layout** if the initial arrangement needs improvement.
+3. Wait briefly while valid source applies automatically. Invalid source remains as an editable draft and leaves the last valid canvas unchanged.
+4. Choose a layout mode to rearrange the diagram immediately if the initial arrangement needs improvement.
 5. Drag shapes with the mouse or edit X, Y, width, and height in the inspector.
 
 Manual layout does not add coordinates or sizes to the DSL. Geometry is stored as editor view state and remains associated with each stable alias.
@@ -193,7 +193,7 @@ The DSL has no position or size syntax. The Architecture editor owns presentatio
 
 - New entities are positioned automatically using the selected layout mode.
 - Existing aliases retain their current geometry when source is reapplied.
-- **Layout** arranges the complete diagram using the selected algorithm.
+- Selecting a **layout mode** immediately arranges the complete diagram using that algorithm.
 - Mouse dragging adjusts a shape interactively.
 - Inspector fields provide exact X, Y, width, and height values.
 - Connector endpoints can be dragged and reconnected directly on the canvas.
@@ -309,7 +309,7 @@ diagram "Robot safety states" {
 
 The source editor and canvas operate on one semantic model:
 
-- **Apply source** parses text into native entities and relationships.
+- Valid source changes parse automatically into native entities and relationships after a short pause.
 - **Palette insertion** adds an entity and regenerates concise source.
 - **Inspector editing** updates names, aliases, documentation, and relationships.
 - **Dragging and geometry fields** update view state only.
@@ -319,6 +319,41 @@ The source editor and canvas operate on one semantic model:
 
 Invalid text is retained as a separate draft. It does not replace the last valid canvas. Correct the line-specific error and apply again.
 
+## Native architecture verification
+
+Use **Architecture rules > Add constraint** in the inspector to create a visual constraint, enter its assertion, severity, and failure message, then select **Verify architecture** in the Native model verification card. Verification is manual and non-blocking: failed rules do not prevent editing, saving, or exporting the workspace.
+
+Executable rules are stored on visual UML constraint elements:
+
+```text
+constraint "Independent stop path" as STOP_PATH {
+  assert "reachable(SCANNER, ROBOT, \"interfaceConnector\")"
+  severity "error"
+  message "A protective-stop path must reach the robot controller."
+}
+```
+
+`severity` accepts `error` (the default), `warning`, or `info`. A constraint without `assert` remains a visual annotation and is reported as skipped.
+
+The sandboxed expression language supports parentheses, `not`, `and`, `or`, numeric comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), and these functions:
+
+| Function | Meaning |
+| --- | --- |
+| `exists(alias)` | The alias is defined in the current diagram. |
+| `kind(alias, kind)` | The element has the requested native UML kind. |
+| `stereotype(alias, value)` | The element has the requested stereotype. |
+| `connected(source, target[, kind])` | A directed relationship exists. |
+| `reachable(source, target[, kind])` | A directed path exists, optionally restricted to one relationship kind. |
+| `elementCount([kind])` | Count all elements or elements of one kind. |
+| `connectionCount([kind])` | Count all relationships or relationships of one kind. |
+| `hasTrace(alias, recordType)` | The component is referenced by a `requirement`, `hazard`, `fmea`, `fmeda`, or `faultTree` record. |
+| `allTraced(kind, recordType)` | Every element of the kind has the requested trace. |
+| `noDeadEnds()` | Every non-terminal executable element has an outgoing relationship. |
+
+Deeper semantic checks also identify invalid endpoints, self-references, missing initial or terminal nodes, unexpected flow kinds, unreachable state/activity elements, and dead ends. JSON and printable HTML exports are timestamped snapshots of the current run; they are review aids, not approved lifecycle evidence.
+
+Verification operates on the current model graph. It checks state/activity reachability but does not simulate execution, prove timing behavior, or perform temporal model checking.
+
 ## Troubleshooting
 
 | Message or symptom | Resolution |
@@ -326,10 +361,10 @@ Invalid text is retained as a separate draft. It does not replace the last valid
 | `Expected: diagram "Diagram name" {` | Add or correct the outer diagram declaration. |
 | `Duplicate element alias` | Give every entity a unique alias, ignoring case. |
 | `Unknown source element` or `Unknown target element` | Define the referenced alias or correct the arrow endpoint. |
-| `Unsupported element property` | Use a stereotype, member line, `doc`, or `body`. |
+| `Unsupported element property` | Use a stereotype, member line, `doc`, `body`, or constraint-only `assert`, `severity`, and `message`. |
 | `Element ... is missing a closing brace` | Close the entity block before the next declaration. |
 | `Diagram is missing a closing brace` | Add the final `}`. |
-| Shapes overlap | Select a layout mode and apply **Layout**, then drag or use inspector geometry fields. |
+| Shapes overlap | Select another layout mode, then drag or use inspector geometry fields for further refinement. |
 | Reapplying source moves a renamed entity | Keep its alias stable; geometry is matched by alias. |
 | Invalid source does not change the canvas | This is intentional. Correct the retained draft and apply again. |
 

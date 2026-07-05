@@ -194,12 +194,14 @@ See the dedicated [`AsasBits UML DSL guide`](../training/UML-DSL-GUIDE.md) for t
 - Drag shapes directly on the canvas with smooth, zoom-aware movement.
 - Edit names, aliases, kind, documentation, and connector labels in the inspector.
 - Type freely in inspector property fields; edits are captured as drafts and committed without rebuilding the field on every keystroke.
+- Add executable constraints from the inspector, where rule syntax and examples remain visible beside the assertion fields.
 - Drag from native connection ports to another shape, choose the relationship type from the canvas toolbar, and reconnect selected connector endpoints in place.
 - Connectors use rounded orthogonal routing and remain anchored as shapes move. UML interface connectors are native shape-to-shape edges with ball-and-socket notation rendered directly on the route, not intermediary shapes.
 - Use relationship types such as dependency, association, realization, aggregation, composition, delegation, and interface connectors; edit their type, label, source, and destination in the inspector.
 - Use layout modes such as layered left-to-right, hierarchical top-to-bottom, service flow, C4 nested, radial, matrix, and compact.
 - Use undo, redo, keyboard delete, and zoom controls while refining the model.
 - Review validation warnings for unsupported element kinds, missing names, missing relationship endpoints, and diagram-specific notation issues.
+- Run **Verify architecture** beside the native verifier results to evaluate semantic findings and constraint assertions, then export JSON or printable HTML snapshots.
 
 The architecture model and its DSL source are stored in the active AsasBits Studio workspace. Compatible legacy interface-connector shapes with two incident edges are migrated into one native connector. Component-like UML elements automatically define reusable architecture references for FMEA rows, FMEDA rows, quantitative safety inputs, requirements, and fault-tree basic events. A derived PlantUML representation remains in project data for backward compatibility, but it is not the editor's source of truth.
 
@@ -225,6 +227,18 @@ diagram "Collaborative robot cell" {
 Entity declarations use `<kind> "<name>" as <alias>`. Supported kinds come from the native UML palette, including `component`, `subsystem`, `class`, `node`, `artifact`, `port`, actors, activities, states, packages, notes, and constraints. The real-time software palette adds profile-qualified `process` and `thread` elements with SAE AADL semantics, an AUTOSAR `task`, and a UML deployment `executable`; see the DSL guide for their precise meanings and notation.
 
 Relationships use familiar arrows such as `A -- B`, `A ..> B`, and `A --|> B`; prefix special kinds such as `interface A -> B`. The DSL contains no coordinates or sizes. New shapes are positioned automatically, while mouse dragging and X/Y/width/height inspector fields update separate editor view state keyed by stable alias. The autocomplete menu inserts complete domain constructs with `ArrowUp` / `ArrowDown` and `Enter` or `Tab`.
+
+Executable constraint example:
+
+```text
+constraint "Protective stop path" as STOP_PATH {
+  assert "reachable(SCANNER, ROBOT) and connected(SCANNER, PLC, \"interfaceConnector\")"
+  severity "error"
+  message "The scanner must reach the robot through the protective-stop architecture."
+}
+```
+
+To see a useful violation, reverse or remove one relationship on that path and run verification again. A false error-severity rule reports **fail**; a malformed expression or unknown alias reports **error**. See the [`Native Architecture Verification Workshop`](../training/architecture-verification-workshop.md) for topology, count, Boolean, traceability, state/activity, and report-export exercises.
 
 ### Operational Situations And Hazards
 

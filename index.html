@@ -420,8 +420,6 @@
               <button class="button secondary small" id="architecture-undo-btn">Undo</button>
               <button class="button secondary small" id="architecture-redo-btn">Redo</button>
               <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
-              <button class="button secondary small" id="architecture-layout-btn">Layout</button>
-              <button class="button primary small" id="render-btn">Apply source</button>
             </div>
           </div>
           <div class="architecture-native-grid">
@@ -443,6 +441,11 @@
                 <div class="card-header"><div><p class="eyebrow">Inspector</p><h3>Selected element</h3></div></div>
                 <div id="architecture-inspector"></div>
               </section>
+              <section class="component-panel native architecture-rules-panel">
+                <div class="card-header"><div><p class="eyebrow">Architecture rules</p><h3>Executable constraints</h3></div><button class="button secondary small" id="architecture-add-constraint-btn" type="button">Add constraint</button></div>
+                <p class="rule-format-help">Rules use functions such as <code>connected(A, B)</code>, <code>reachable(A, B, "controlFlow")</code>, or <code>elementCount("component") &gt;= 2</code>. Combine checks with <code>not</code>, <code>and</code>, and <code>or</code>.</p>
+                <div id="architecture-constraint-list"></div>
+              </section>
               <section class="component-panel native">
                 <div class="card-header"><div><p class="eyebrow">Outline</p><h3>Model elements</h3></div></div>
                 <div id="architecture-outline"></div>
@@ -450,8 +453,13 @@
             </aside>
           </div>
         </section>
+        <section class="diagram-card architecture-verification-card" id="architecture-verification-panel">
+          <div class="card-header"><div><p class="eyebrow">Native model verification</p><h3>Semantic checks and assertions</h3></div><div class="toolbar-actions"><button class="button primary small" id="architecture-verify-btn">Verify architecture</button><button class="button secondary small" id="architecture-export-verification-json" disabled>Export JSON</button><button class="button secondary small" id="architecture-export-verification-html" disabled>Export HTML</button></div></div>
+          <div id="architecture-verification-summary" class="verification-empty">Select <strong>Verify architecture</strong> to check the current valid model.</div>
+          <div id="architecture-verification-results" class="architecture-verification-results"></div>
+        </section>
         <section class="diagram-card architecture-notation-card">
-          <div class="card-header"><div><p class="eyebrow">AsasBits UML DSL</p><h3>Architecture source</h3></div><span class="render-status" id="render-status">Source defines canvas</span></div>
+          <div class="card-header"><div><p class="eyebrow">AsasBits UML DSL</p><h3>Architecture source</h3></div><span class="render-status" id="render-status">Changes apply automatically</span></div>
           <div class="plantuml-editor">
             <textarea id="plantuml-source" spellcheck="false" autocomplete="off" aria-autocomplete="list" aria-controls="plantuml-completions" aria-expanded="false"></textarea>
             <div class="completion-menu" id="plantuml-completions" role="listbox" aria-label="UML DSL completions" hidden></div>

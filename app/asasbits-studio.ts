@@ -1,5 +1,6 @@
 import { architectureAlias, architectureComponentsFromDiagram, architectureWorkspaceFromPlantUml, normalizeLegacyInterfaceConnectors, plantUmlFromArchitectureDiagram } from "./architecture-model";
 import { parseArchitectureDsl, serializeArchitectureDsl } from "./architecture-dsl";
+import { verifyArchitecture, type VerificationReport } from "./architecture-verifier";
 import { UML_PALETTE_GROUPS, UML_RELATIONSHIP_KINDS, applyAutoLayout, createElement, createRelationship, renderSvg, validateDiagram } from "./uml-core.js";
 
 // Application configuration and persisted project formats.
@@ -254,6 +255,7 @@ let architectureSourceTimer: ReturnType<typeof setTimeout>;
 let architectureDrag: { id: string; pointerId: number; startX: number; startY: number; x: number; y: number; latestX: number; latestY: number; moved: boolean; remembered: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
 let architectureConnection: { pointerId: number; relationshipId: string; endpoint: "source" | "target"; fixedElementId: string; fixedSide: string; point: { x: number; y: number }; targetId: string; targetSide: string; moved: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
 let architectureSuppressClick = false;
+let architectureVerification: VerificationReport | null = null;
 
 // Shared DOM and presentation helpers.
 const $ = <T extends Element = any>(selector: string, parent: ParentNode = document): T => parent.querySelector(selector) as T;
@@ -281,6 +283,12 @@ function migrateWorkspace(workspace, defaults = blankWorkspace()) {
   if (!workspace.architecture?.diagrams?.length) workspace.architecture = architectureWorkspaceFromPlantUml(workspace.plantuml || "@startuml\n@enduml");
   workspace.architecture.diagrams.forEach(diagram => {
     normalizeLegacyInterfaceConnectors(diagram);
+    diagram.elements?.filter(element => element.kind === "constraint").forEach(element => {
+      element.properties ||= {};
+      element.properties.assertion ??= "";
+      element.properties.severity ??= "error";
+      element.properties.message ??= "";
+    });
     diagram.source ||= serializeArchitectureDsl(diagram);
   });
   workspace.architecture.activeDiagramId ||= workspace.architecture.diagrams[0]?.id;
@@ -468,13 +476,13 @@ function persistState() {
   workspace.data = structuredClone(state); workspace.updatedAt = new Date().toISOString();
   persistRegistry(); localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
-function save() { persistState(); renderAll(); }
+function save() { invalidateArchitectureVerification(); persistState(); renderAll(); }
 function switchWorkspace(id, historyMode: string | false = "push") {
   if (notepadDirty) saveNotepad();
   refreshWorkspaceRegistry();
   if (!workspaceRegistry.workspaces.some(workspace => workspace.id === id)) return;
   openWorkspaceInTab(id);
-  setActiveWorkspaceId(id, historyMode); state = migrateWorkspace(structuredClone(activeWorkspace().data)); faultTreeEditorLayer = "All"; localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); renderAll();
+  setActiveWorkspaceId(id, historyMode); state = migrateWorkspace(structuredClone(activeWorkspace().data)); faultTreeEditorLayer = "All"; architectureVerification = null; localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); renderAll();
 }
 function createWorkspace(name, data = blankWorkspace()) {
   refreshWorkspaceRegistry();
@@ -994,6 +1002,7 @@ function setActiveArchitectureDiagram(diagram) {
   if (index >= 0) state.architecture.diagrams[index] = diagram; else state.architecture.diagrams.push(diagram);
   state.architecture.activeDiagramId = diagram.id;
 }
+function invalidateArchitectureVerification() { architectureVerification = null; }
 function syncArchitectureContext(diagram = activeArchitectureDiagram(), { updateSource = true } = {}) {
   if (diagram.elements?.length) {
     state.components = architectureComponentsFromDiagram(diagram);
@@ -1027,6 +1036,7 @@ function applyArchitectureSource(source = ($("#plantuml-source") as HTMLTextArea
     parsed.source = source;
     delete (parsed as any).sourceDraft;
     setActiveArchitectureDiagram(parsed);
+    invalidateArchitectureVerification();
     if (architectureSelectedId && !parsed.elements.some(element => element.id === architectureSelectedId) && !parsed.relationships.some(rel => `edge:${rel.id}` === architectureSelectedId)) architectureSelectedId = "";
     syncArchitectureContext(parsed, { updateSource: false });
     persistState();
@@ -1054,6 +1064,7 @@ function mutateArchitecture(mutator, { updateSource = true } = {}) {
   const diagram = structuredClone(activeArchitectureDiagram());
   mutator(diagram);
   diagram.revision = (diagram.revision || 0) + 1;
+  invalidateArchitectureVerification();
   setActiveArchitectureDiagram(diagram);
   syncArchitectureContext(diagram, { updateSource });
   persistState();
@@ -1075,12 +1086,16 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
   if (selected && target.id === "architecture-element-width" && numericValue >= 20) selected.view.width = numericValue;
   if (selected && target.id === "architecture-element-height" && numericValue >= 20) selected.view.height = numericValue;
   if (selected && target.id === "architecture-element-docs") { selected.properties ||= {}; selected.properties.documentation = target.value; selected.properties.body = target.value; }
+  if (selected?.kind === "constraint" && target.id === "architecture-constraint-assertion") { selected.properties ||= {}; selected.properties.assertion = target.value; }
+  if (selected?.kind === "constraint" && target.id === "architecture-constraint-severity") { selected.properties ||= {}; selected.properties.severity = target.value; }
+  if (selected?.kind === "constraint" && target.id === "architecture-constraint-message") { selected.properties ||= {}; selected.properties.message = target.value; }
   if (rel && target.id === "architecture-edge-label") rel.label = target.value;
   if (rel && target.id === "architecture-edge-kind") rel.kind = target.value;
   if (rel && target.id === "architecture-edge-source") { rel.source = target.value; rel.route.sourceSide = ""; }
   if (rel && target.id === "architecture-edge-target") { rel.target = target.value; rel.route.targetSide = ""; }
   if (!selected && !rel) return false;
   diagram.revision = (diagram.revision || 0) + 1;
+  invalidateArchitectureVerification();
   syncArchitectureContext(diagram, { updateSource: !geometryField });
   persistState();
   return true;
@@ -1999,10 +2014,47 @@ function renderArchitecture() {
     $("#architecture-inspector").innerHTML = `<label><span>Connector label</span><input id="architecture-edge-label" value="${esc(selectedRelationship.label || "")}" /></label><label><span>Connector type</span><select id="architecture-edge-kind">${UML_RELATIONSHIP_KINDS.map(kind => `<option value="${esc(kind)}" ${kind === selectedRelationship.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Source</span><select id="architecture-edge-source">${sourceOptions}</select></label><label><span>Destination</span><select id="architecture-edge-target">${targetOptions}</select></label><button class="button secondary small" id="architecture-delete-selection">Delete connector</button>`;
   } else if (selectedElement) {
     const targets = diagram.elements.filter(element => element.id !== selectedElement.id);
-    $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label><div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><label><span>Documentation</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label><div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${UML_RELATIONSHIP_KINDS.map(kind => `<option value="${esc(kind)}">${esc(kind)}</option>`).join("")}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
+    const assertionFields = selectedElement.kind === "constraint" ? `<div class="constraint-verification-fields"><div class="constraint-rule-guide"><strong>Rule format</strong><p>Reference stable aliases from the outline. Functions return true/false or a count.</p><code>reachable(SCANNER, ROBOT)</code><code>connected(PLC, ROBOT, "dependency")</code><code>elementCount("component") &gt;= 2</code><p>Combine expressions with <code>not</code>, <code>and</code>, <code>or</code>, and parentheses.</p></div><label><span>Assertion</span><textarea id="architecture-constraint-assertion" placeholder='e.g. reachable(SCANNER, ROBOT, "interfaceConnector")'>${esc(selectedElement.properties?.assertion || "")}</textarea></label><label><span>Failure severity</span><select id="architecture-constraint-severity">${["error", "warning", "info"].map(value => `<option value="${value}" ${value === (selectedElement.properties?.severity || "error") ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Failure message</span><textarea id="architecture-constraint-message" placeholder="Explain the violated rule and the expected architecture.">${esc(selectedElement.properties?.message || "")}</textarea></label></div>` : "";
+    $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label><div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><label><span>Documentation</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${assertionFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${UML_RELATIONSHIP_KINDS.map(kind => `<option value="${esc(kind)}">${esc(kind)}</option>`).join("")}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
   } else {
     $("#architecture-inspector").innerHTML = `<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
   }
+  const constraints = diagram.elements.filter(element => element.kind === "constraint");
+  $("#architecture-constraint-list").innerHTML = constraints.length ? constraints.map(element => `<button type="button" class="${element.id === architectureSelectedId ? "active" : ""}" data-select-constraint="${esc(element.id)}"><strong>${esc(element.name)}</strong><span>${esc(element.properties?.assertion || "Visual constraint — no executable rule")}</span></button>`).join("") : `<p class="dialog-copy">No constraints yet. Add one, then define its assertion in the inspector.</p>`;
+  renderArchitectureVerification();
+}
+
+function verificationModelLabel(id: string) {
+  const diagram = activeArchitectureDiagram();
+  const element = diagram.elements.find(item => item.id === id);
+  if (element) return element.taggedValues?.alias || element.name;
+  const relationship = diagram.relationships.find(item => item.id === id);
+  return relationship ? relationship.label || relationship.kind : id;
+}
+function renderArchitectureVerification() {
+  const jsonButton = $("#architecture-export-verification-json") as HTMLButtonElement;
+  const htmlButton = $("#architecture-export-verification-html") as HTMLButtonElement;
+  jsonButton.disabled = !architectureVerification; htmlButton.disabled = !architectureVerification;
+  if (!architectureVerification) {
+    $("#architecture-verification-summary").className = "verification-empty";
+    $("#architecture-verification-summary").innerHTML = "Select <strong>Verify architecture</strong> to check the current valid model.";
+    $("#architecture-verification-results").innerHTML = "";
+    return;
+  }
+  const { summary } = architectureVerification;
+  $("#architecture-verification-summary").className = "verification-summary";
+  $("#architecture-verification-summary").innerHTML = `<span><strong>${summary.pass}</strong> passed</span><span><strong>${summary.warning}</strong> warnings</span><span><strong>${summary.fail}</strong> failed</span><span><strong>${summary.error}</strong> errors</span><small>${esc(new Date(architectureVerification.generatedAt).toLocaleString())}</small>`;
+  $("#architecture-verification-results").innerHTML = architectureVerification.results.map(result => `<article class="verification-result ${result.status}"><button type="button" class="verification-result-main" data-verification-select="${esc(result.constraintId || result.referencedModelIds[0] || "")}"><span class="verification-status">${esc(result.status)}</span><span><strong>${esc(result.title)}</strong><small>${esc(result.message)}</small>${result.rule ? `<code>${esc(result.rule)}</code>` : ""}</span></button>${result.referencedModelIds.length ? `<div class="verification-references">${result.referencedModelIds.map(id => `<button type="button" data-verification-select="${esc(id)}">${esc(verificationModelLabel(id))}</button>`).join("")}</div>` : ""}</article>`).join("") || `<p class="verification-empty">No semantic findings or executable constraints were found.</p>`;
+}
+function downloadArchitectureVerification(kind: "json" | "html") {
+  if (!architectureVerification) return;
+  const report = architectureVerification;
+  const slug = String(report.diagram.name || "architecture").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "architecture";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(report.diagram.name)} verification</title><style>body{font:14px system-ui;margin:40px;color:#17211f}h1{margin-bottom:4px}.meta{color:#52615e}.summary{display:flex;gap:18px;margin:24px 0}.result{border:1px solid #ccd5d2;border-left:5px solid #64748b;margin:10px 0;padding:12px}.result.pass{border-left-color:#16836f}.result.warning{border-left-color:#b7791f}.result.fail,.result.error{border-left-color:#b42318}code{display:block;background:#f4f6f5;padding:8px;margin-top:8px;white-space:pre-wrap}@media print{body{margin:16mm}}</style></head><body><h1>${esc(report.diagram.name)} verification</h1><p class="meta">${esc(report.workspace.name || "Workspace")} · revision ${report.diagram.revision} · ${esc(report.generatedAt)}</p><div class="summary"><strong>${report.summary.pass} passed</strong><strong>${report.summary.warning} warnings</strong><strong>${report.summary.fail} failed</strong><strong>${report.summary.error} errors</strong></div>${report.results.map(result => `<section class="result ${result.status}"><strong>${esc(result.status.toUpperCase())} · ${esc(result.title)}</strong><p>${esc(result.message)}</p>${result.rule ? `<code>${esc(result.rule)}</code>` : ""}</section>`).join("")}</body></html>`;
+  const content = kind === "json" ? JSON.stringify(report, null, 2) : html;
+  const blob = new Blob([content], { type: kind === "json" ? "application/json" : "text/html" });
+  const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `${slug}-verification.${kind}` });
+  link.click(); URL.revokeObjectURL(link.href);
 }
 // Builder UI: populate builder selects and handle insertion of DSL snippets
 function renderFaultTreeBuilder() {
@@ -2936,6 +2988,28 @@ $("#architecture-outline").addEventListener("click", event => {
   const target = eventElement(event).closest<HTMLElement>("[data-select-architecture]");
   if (target) { architectureSelectedId = target.dataset.selectArchitecture || ""; renderArchitecture(); }
 });
+$("#architecture-add-constraint-btn").addEventListener("click", () => {
+  mutateArchitecture(diagram => {
+    const used = new Set(diagram.elements.map(element => String(element.taggedValues?.alias || "").toLowerCase()));
+    let alias = "RULE";
+    for (let suffix = 2; used.has(alias.toLowerCase()); suffix++) alias = `RULE_${suffix}`;
+    const constraint = createElement("constraint", "Architecture constraint", 140 + diagram.elements.length * 24, 130 + diagram.elements.length * 20);
+    constraint.taggedValues.alias = alias;
+    constraint.properties.assertion = "";
+    constraint.properties.severity = "error";
+    constraint.properties.message = "";
+    diagram.elements.push(constraint);
+    diagram.modelElementIds.push(constraint.id);
+    architectureSelectedId = constraint.id;
+  });
+  requestAnimationFrame(() => ($("#architecture-constraint-assertion") as HTMLTextAreaElement)?.focus());
+});
+$("#architecture-constraint-list").addEventListener("click", event => {
+  const target = eventElement(event).closest<HTMLElement>("[data-select-constraint]");
+  if (!target) return;
+  architectureSelectedId = target.dataset.selectConstraint || "";
+  renderArchitecture();
+});
 $("#architecture-inspector").addEventListener("input", event => {
   const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   if (!target.id) return;
@@ -2968,20 +3042,39 @@ $("#architecture-inspector").addEventListener("click", event => {
     deleteArchitectureSelection();
   }
 });
-$("#architecture-layout-btn").addEventListener("click", () => mutateArchitecture(diagram => Object.assign(diagram, applyAutoLayout(diagram, ($("#architecture-layout") as HTMLSelectElement).value)), { updateSource: false }));
+$("#architecture-layout").addEventListener("change", event => mutateArchitecture(diagram => Object.assign(diagram, applyAutoLayout(diagram, (event.target as HTMLSelectElement).value)), { updateSource: false }));
+$("#architecture-verify-btn").addEventListener("click", () => {
+  if (!applyArchitectureSource(($("#plantuml-source") as HTMLTextAreaElement).value)) return;
+  const workspace = activeWorkspace();
+  architectureVerification = verifyArchitecture(activeArchitectureDiagram(), state, { workspaceId: workspace.id, workspaceName: workspace.name });
+  renderArchitectureVerification();
+  $("#architecture-verification-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+});
+$("#architecture-export-verification-json").addEventListener("click", () => downloadArchitectureVerification("json"));
+$("#architecture-export-verification-html").addEventListener("click", () => downloadArchitectureVerification("html"));
+$("#architecture-verification-results").addEventListener("click", event => {
+  const target = eventElement(event).closest<HTMLElement>("[data-verification-select]");
+  const id = target?.dataset.verificationSelect;
+  if (!id) return;
+  const diagram = activeArchitectureDiagram();
+  architectureSelectedId = diagram.relationships.some(item => item.id === id) ? `edge:${id}` : id;
+  renderArchitecture();
+});
 $("#architecture-undo-btn").addEventListener("click", () => {
   const previous = architectureHistory.pop(); if (!previous) return;
   architectureFuture.push(structuredClone(activeArchitectureDiagram()));
-  setActiveArchitectureDiagram(previous); syncArchitectureContext(previous); persistState(); renderArchitecture();
+  setActiveArchitectureDiagram(previous); invalidateArchitectureVerification(); syncArchitectureContext(previous); persistState(); renderArchitecture();
 });
 $("#architecture-redo-btn").addEventListener("click", () => {
   const next = architectureFuture.pop(); if (!next) return;
   architectureHistory.push(structuredClone(activeArchitectureDiagram()));
-  setActiveArchitectureDiagram(next); syncArchitectureContext(next); persistState(); renderArchitecture();
+  setActiveArchitectureDiagram(next); invalidateArchitectureVerification(); syncArchitectureContext(next); persistState(); renderArchitecture();
 });
 $("#architecture-zoom-in").addEventListener("click", () => { architectureZoom = Math.min(1.8, Math.round((architectureZoom + 0.1) * 10) / 10); renderArchitecture(); });
 $("#architecture-zoom-out").addEventListener("click", () => { architectureZoom = Math.max(0.5, Math.round((architectureZoom - 0.1) * 10) / 10); renderArchitecture(); });
 $("#plantuml-source").addEventListener("input", () => {
+  invalidateArchitectureVerification();
+  renderArchitectureVerification();
   plantumlCompletionIndex = 0;
   architectureSourceDraft = ($("#plantuml-source") as HTMLTextAreaElement).value;
   activeArchitectureDiagram().sourceDraft = architectureSourceDraft;
@@ -3195,11 +3288,6 @@ $("#fault-tree-analysis").addEventListener("change", event => {
 $("#fault-tree-analysis").addEventListener("click", event => {
   const target = eventElement(event).closest<HTMLElement>("[data-fault-tree-go-to-line]");
   if (target) focusFaultTreeLine(Number(target.dataset.faultTreeGoToLine));
-});
-
-$("#render-btn").addEventListener("click", () => {
-  clearTimeout(architectureSourceTimer);
-  applyArchitectureSource(($("#plantuml-source") as HTMLTextAreaElement).value);
 });
 
 // Portable project export.
