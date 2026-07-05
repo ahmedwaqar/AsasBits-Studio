@@ -12,6 +12,7 @@ export type VerificationResult = {
   message: string;
   rule?: string;
   constraintId?: string;
+  governedModelId?: string;
   referencedModelIds: string[];
   source?: { alias?: string };
 };
@@ -27,7 +28,7 @@ export type VerificationReport = {
 };
 
 type Token = { type: "identifier" | "string" | "number" | "operator" | "punctuation" | "eof"; value: string; position: number };
-type EvaluationContext = { diagram: any; workspace: any; aliases: Map<string, any>; references: Set<string> };
+type EvaluationContext = { diagram: any; workspace: any; aliases: Map<string, any>; references: Set<string>; target?: any };
 
 export class ArchitectureAssertionError extends Error {
   position: number;
@@ -87,7 +88,8 @@ function traceRecords(workspace: any, alias: string, recordType: string) {
 
 function resolveElement(value: any, context: EvaluationContext) {
   const alias = String(value);
-  const element = context.aliases.get(alias.toLowerCase());
+  const element = alias.toLowerCase() === "self" ? context.target : context.aliases.get(alias.toLowerCase());
+  if (alias.toLowerCase() === "self" && !element) throw new ArchitectureAssertionError("SELF is only available to a component-scoped constraint");
   if (!element) throw new ArchitectureAssertionError(`Unknown architecture alias "${alias}"`);
   context.references.add(element.id);
   return element;
@@ -98,7 +100,9 @@ function invoke(name: string, args: any[], context: EvaluationContext): any {
   const lower = name.toLowerCase();
   if (lower === "exists") {
     if (args.length !== 1) throw new ArchitectureAssertionError("exists expects one alias");
-    const element = context.aliases.get(String(args[0]).toLowerCase());
+    const requested = String(args[0]).toLowerCase();
+    const element = requested === "self" ? context.target : context.aliases.get(requested);
+    if (requested === "self" && !context.target) throw new ArchitectureAssertionError("SELF is only available to a component-scoped constraint");
     if (element) context.references.add(element.id);
     return Boolean(element);
   }
@@ -154,15 +158,18 @@ function invoke(name: string, args: any[], context: EvaluationContext): any {
     if (args.length) throw new ArchitectureAssertionError("noDeadEnds expects no arguments");
     const terminalKinds = new Set(["end", "finalState"]);
     const flowKinds = diagram.type === "activity" ? new Set(["controlFlow", "objectFlow", "interruptFlow"]) : diagram.type === "state" ? new Set(["controlFlow", "interruptFlow"]) : null;
-    return (diagram.elements || []).filter((element: any) => !terminalKinds.has(element.kind) && !["note", "constraint", "swimlane", "activityFrame"].includes(element.kind)).every((element: any) => (diagram.relationships || []).some((rel: any) => rel.source === element.id && (!flowKinds || flowKinds.has(rel.kind))));
+    return (diagram.elements || []).filter((element: any) => !terminalKinds.has(element.kind) && !["note", "swimlane", "activityFrame"].includes(element.kind)).every((element: any) => (diagram.relationships || []).some((rel: any) => rel.source === element.id && (!flowKinds || flowKinds.has(rel.kind))));
   }
   throw new ArchitectureAssertionError(`Unknown assertion function "${name}"`);
 }
 
-export function evaluateArchitectureAssertion(source: string, diagram: any, workspace: any = {}) {
+export function evaluateArchitectureAssertion(source: string, diagram: any, workspace: any = {}, options: { targetAlias?: string } = {}) {
   const tokens = tokenize(String(source || "")); let index = 0;
   const references = new Set<string>();
-  const context: EvaluationContext = { diagram, workspace, aliases: new Map((diagram.elements || []).map((element: any) => [elementAlias(element).toLowerCase(), element])), references };
+  const aliases = new Map<string, any>((diagram.elements || []).map((element: any) => [elementAlias(element).toLowerCase(), element]));
+  const target = options.targetAlias ? aliases.get(options.targetAlias.toLowerCase()) : undefined;
+  if (options.targetAlias && !target) throw new ArchitectureAssertionError(`Unknown governed component alias "${options.targetAlias}"`);
+  const context: EvaluationContext = { diagram, workspace, aliases, references, target };
   const peek = () => tokens[index];
   const take = (value?: string) => { const token = tokens[index]; if (value && token.value.toLowerCase() !== value.toLowerCase()) throw new ArchitectureAssertionError(`Expected "${value}"`, token.position); index++; return token; };
   const parsePrimary = (): any => {
@@ -220,27 +227,31 @@ function semanticVerification(diagram: any): VerificationResult[] {
         if (!reachable.has(rel.target)) { reachable.add(rel.target); queue.push(rel.target); }
       }
     }
-    elements.filter((element: any) => ![...startKinds, ...endKinds, "note", "constraint", "swimlane", "activityFrame"].includes(element.kind) && !reachable.has(element.id)).forEach((element: any) => add(`unreachable-${element.id}`, "warning", "Unreachable model element", `${element.name} cannot be reached from an initial node.`, [element.id]));
-    elements.filter((element: any) => reachable.has(element.id) && !terminals.has(element.id) && !["note", "constraint", "swimlane", "activityFrame"].includes(element.kind) && !relationships.some((rel: any) => rel.source === element.id && flowKinds.has(rel.kind))).forEach((element: any) => add(`dead-end-${element.id}`, "warning", "Unexpected dead end", `${element.name} has no outgoing executable flow.`, [element.id]));
+    elements.filter((element: any) => ![...startKinds, ...endKinds, "note", "swimlane", "activityFrame"].includes(element.kind) && !reachable.has(element.id)).forEach((element: any) => add(`unreachable-${element.id}`, "warning", "Unreachable model element", `${element.name} cannot be reached from an initial node.`, [element.id]));
+    elements.filter((element: any) => reachable.has(element.id) && !terminals.has(element.id) && !["note", "swimlane", "activityFrame"].includes(element.kind) && !relationships.some((rel: any) => rel.source === element.id && flowKinds.has(rel.kind))).forEach((element: any) => add(`dead-end-${element.id}`, "warning", "Unexpected dead end", `${element.name} has no outgoing executable flow.`, [element.id]));
   }
   return results;
 }
 
 export function verifyArchitecture(diagram: any, workspaceContext: any = {}, metadata: { workspaceId?: string; workspaceName?: string; generatedAt?: string } = {}): VerificationReport {
   const results = semanticVerification(diagram);
-  for (const constraint of (diagram.elements || []).filter((element: any) => element.kind === "constraint")) {
-    const expression = String(constraint.properties?.assertion || "").trim(); const alias = elementAlias(constraint);
+  const scopedRules = [
+    ...(diagram.properties?.constraints || []).map((constraint: any) => ({ constraint, target: null })),
+    ...(diagram.elements || []).flatMap((target: any) => (target.properties?.constraints || []).map((constraint: any) => ({ constraint, target })))
+  ];
+  for (const { constraint, target } of scopedRules) {
+    const expression = String(constraint.assertion || "").trim(); const alias = String(constraint.id || ""); const targetAlias = target ? elementAlias(target) : "";
     if (!expression) {
-      results.push({ id: `constraint-${constraint.id}`, kind: "assertion", status: "pass", severity: "info", title: constraint.name, message: "Visual constraint has no executable assertion and was skipped.", constraintId: constraint.id, referencedModelIds: [constraint.id], source: { alias } });
+      results.push({ id: `constraint-${constraint.id}`, kind: "assertion", status: "pass", severity: "info", title: constraint.name, message: "Constraint has no executable assertion and was skipped.", constraintId: constraint.id, governedModelId: target?.id, referencedModelIds: target ? [target.id] : [], source: { alias } });
       continue;
     }
-    const severity: VerificationSeverity = ["warning", "info"].includes(constraint.properties?.severity) ? constraint.properties.severity : "error";
+    const severity: VerificationSeverity = ["warning", "info"].includes(constraint.severity) ? constraint.severity : "error";
     try {
-      const evaluated = evaluateArchitectureAssertion(expression, diagram, workspaceContext);
+      const evaluated = evaluateArchitectureAssertion(expression, diagram, workspaceContext, { targetAlias });
       const status: VerificationStatus = evaluated.value ? "pass" : severity === "warning" || severity === "info" ? "warning" : "fail";
-      results.push({ id: `constraint-${constraint.id}`, kind: "assertion", status, severity, title: constraint.name, message: evaluated.value ? "Assertion passed." : constraint.properties?.message || "Architecture assertion failed.", rule: expression, constraintId: constraint.id, referencedModelIds: [constraint.id, ...evaluated.referencedModelIds], source: { alias } });
+      results.push({ id: `constraint-${constraint.id}`, kind: "assertion", status, severity, title: targetAlias ? `${constraint.name} · ${targetAlias}` : constraint.name, message: evaluated.value ? "Assertion passed." : constraint.message || "Architecture assertion failed.", rule: expression, constraintId: constraint.id, governedModelId: target?.id, referencedModelIds: [...new Set([...(target ? [target.id] : []), ...evaluated.referencedModelIds])], source: { alias } });
     } catch (error) {
-      results.push({ id: `constraint-${constraint.id}`, kind: "assertion", status: "error", severity: "error", title: constraint.name, message: error.message || "Assertion could not be evaluated.", rule: expression, constraintId: constraint.id, referencedModelIds: [constraint.id], source: { alias } });
+      results.push({ id: `constraint-${constraint.id}`, kind: "assertion", status: "error", severity: "error", title: constraint.name, message: error.message || "Assertion could not be evaluated.", rule: expression, constraintId: constraint.id, governedModelId: target?.id, referencedModelIds: target ? [target.id] : [], source: { alias } });
     }
   }
   const summary = { total: results.length, pass: 0, warning: 0, fail: 0, error: 0 };

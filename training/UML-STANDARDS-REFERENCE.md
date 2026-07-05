@@ -25,7 +25,7 @@ Native architecture verification evaluates AsasBits model consistency, directed 
 | Process | SAE AS5506D AADL process plus UML active classifier presentation | The AADL label supplies the protected-address-space semantics; active-class side bars make runtime autonomy recognizable in a UML diagram. |
 | Thread | SAE AS5506D AADL thread and OMG MARTE schedulable-resource concepts | The AADL label supplies schedulable execution semantics; active-class side bars distinguish it from passive structure. |
 | Task | AUTOSAR Classic Platform OS/RTE plus UML active classifier presentation | The AUTOSAR label identifies an OS scheduling context rather than a generic UML Activity. |
-| Constraint | OMG UML 2.5.1 Constraints | Braced constraint notation identifies a condition attached to the model; an optional AsasBits assertion expression makes a defined subset executable. |
+| Component constraint | OMG UML 2.5.1 Constraints | A constraint is stored as a semantic property of its governed component, not as a separate shape; an optional AsasBits assertion expression makes a defined subset executable. |
 
 ## Normative and industry references
 

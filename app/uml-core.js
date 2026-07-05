@@ -6,8 +6,7 @@ export const UML_ELEMENT_KINDS = [
   "entity", "lifeline", "activation", "frame", "message", "activity",
   "activityObject", "activityFrame", "interruptibleRegion", "signalSend",
   "signalReceive", "guard", "decision", "merge", "start", "end",
-  "initialState", "finalState", "state", "forkJoin", "swimlane", "note",
-  "constraint"
+  "initialState", "finalState", "state", "forkJoin", "swimlane", "note"
 ];
 
 export const UML_PALETTE_GROUPS = [
@@ -17,7 +16,7 @@ export const UML_PALETTE_GROUPS = [
   { name: "Sequence", kinds: ["lifeline", "activation", "frame", "message"] },
   { name: "Activity", kinds: ["start", "activity", "activityObject", "decision", "merge", "forkJoin", "swimlane", "interruptibleRegion", "signalSend", "signalReceive", "guard", "activityFrame", "end"] },
   { name: "State", kinds: ["initialState", "state", "finalState"] },
-  { name: "Annotation", kinds: ["note", "constraint"] }
+  { name: "Annotation", kinds: ["note"] }
 ];
 
 export const UML_RELATIONSHIP_KINDS = [
@@ -67,7 +66,6 @@ const DEFAULT_SHAPES = {
   task: [220, 104],
   executableSoftware: [210, 116],
   note: [180, 110],
-  constraint: [170, 74],
   object: [190, 86]
 };
 
@@ -103,9 +101,7 @@ export function createElement(kind, name, x, y, width, height) {
       multiplicity: "",
       documentation: "",
       body: "",
-      assertion: "",
-      severity: "error",
-      message: ""
+      constraints: []
     },
     validation: [],
     view: { x, y, width: width || defaultWidth, height: height || defaultHeight, z: 1, collapsed: false, style: { textScale: 1 } }
@@ -132,9 +128,9 @@ export function validateDiagram(diagram) {
   for (const element of diagram.elements || []) {
     if (!UML_ELEMENT_KINDS.includes(element.kind)) warnings.push({ elementId: element.id, message: `Unsupported UML element kind: ${element.kind}` });
     if (!element.name?.trim()) warnings.push({ elementId: element.id, message: "UML element should have a name" });
-    if (diagram.type === "sequence" && !["lifeline", "activation", "message", "frame", "note", "constraint"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Sequence diagrams should use lifelines, activations, messages, frames, and notes" });
-    if (diagram.type === "component" && !["component", "subsystem", "process", "thread", "task", "executableSoftware", "port", "interfaceConnector", "package", "artifact", "note", "constraint"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Component diagrams should use structural or profiled real-time software elements, ports, interfaces, and annotations" });
-    if (diagram.type === "activity" && !["start", "end", "activity", "activityObject", "activityFrame", "interruptibleRegion", "signalSend", "signalReceive", "guard", "decision", "merge", "forkJoin", "swimlane", "note", "constraint"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Activity diagrams should use actions, objects, decisions, merges, fork/join bars, swimlanes, regions, signals, guards, notes, and start/end nodes" });
+    if (diagram.type === "sequence" && !["lifeline", "activation", "message", "frame", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Sequence diagrams should use lifelines, activations, messages, frames, and notes" });
+    if (diagram.type === "component" && !["component", "subsystem", "process", "thread", "task", "executableSoftware", "port", "interfaceConnector", "package", "artifact", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Component diagrams should use structural or profiled real-time software elements, ports, interfaces, and annotations" });
+    if (diagram.type === "activity" && !["start", "end", "activity", "activityObject", "activityFrame", "interruptibleRegion", "signalSend", "signalReceive", "guard", "decision", "merge", "forkJoin", "swimlane", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Activity diagrams should use actions, objects, decisions, merges, fork/join bars, swimlanes, regions, signals, guards, notes, and start/end nodes" });
     if (diagram.type === "component" && element.kind === "component" && !element.stereotype && !element.view?.style?.showComponentIcon) warnings.push({ elementId: element.id, message: "Component shapes should include a <<component>> stereotype or component icon" });
   }
   for (const rel of diagram.relationships || []) {
@@ -748,12 +744,6 @@ function renderElement(el) {
       ${textBlock(body.length ? body : [el.name], { x: 14, y: 32, width: w - 28, lineHeight: Math.max(15, 17 * textScale), maxLines: Math.max(1, Math.floor((h - 28) / Math.max(15, 17 * textScale))), textScale })}
     </g>`;
   }
-  if (el.kind === "constraint") {
-    return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
-      <rect x="0" y="0" width="${w}" height="${h}" rx="4" fill="#ffffff" stroke="#233044" stroke-width="2" stroke-dasharray="7 5"/>
-      <text x="${w / 2}" y="${h / 2 + 5}" text-anchor="middle" class="node-title">{${esc(truncateText(el.name, maxCharsFor(w - 28, textScale, 8)))}}</text>
-    </g>`;
-  }
   return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
     <rect x="0" y="0" width="${w}" height="${h}" rx="4" fill="#ffffff" stroke="#233044" stroke-width="2"/>
     ${centeredBody(h / 2)}
@@ -849,7 +839,7 @@ export function parseNotation(text, type = "class") {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   for (const line of lines) {
     if (line.startsWith("@") || line.startsWith("'")) continue;
-    const classMatch = line.match(/^(class|abstractclass|interface|interfaceconnector|enumeration|enum|datatype|object|activityobject|package|component|subsystem|process|thread|task|executable|executablesoftware|node|artifact|actor|usecase|boundary|control|entity|lifeline|activation|frame|message|activity|activityframe|interruptibleregion|signalsend|signalreceive|guard|decision|merge|start|end|initialstate|finalstate|state|forkjoin|swimlane|note|constraint)\s+"?([^"{]+)"?/i);
+    const classMatch = line.match(/^(class|abstractclass|interface|interfaceconnector|enumeration|enum|datatype|object|activityobject|package|component|subsystem|process|thread|task|executable|executablesoftware|node|artifact|actor|usecase|boundary|control|entity|lifeline|activation|frame|message|activity|activityframe|interruptibleregion|signalsend|signalreceive|guard|decision|merge|start|end|initialstate|finalstate|state|forkjoin|swimlane|note)\s+"?([^"{]+)"?/i);
     if (classMatch) {
       const kindMap = { usecase: "useCase", abstractclass: "abstractClass", interfaceconnector: "interfaceConnector", enum: "enumeration", datatype: "dataType", node: "deploymentNode", executable: "executableSoftware", executablesoftware: "executableSoftware", activityobject: "activityObject", activityframe: "activityFrame", interruptibleregion: "interruptibleRegion", signalsend: "signalSend", signalreceive: "signalReceive", initialstate: "initialState", finalstate: "finalState", forkjoin: "forkJoin" };
       const kind = kindMap[classMatch[1].toLowerCase()] || classMatch[1].toLowerCase();

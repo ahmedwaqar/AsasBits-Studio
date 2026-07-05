@@ -224,17 +224,20 @@ diagram "Collaborative robot cell" {
 }
 ```
 
-Entity declarations use `<kind> "<name>" as <alias>`. Supported kinds come from the native UML palette, including `component`, `subsystem`, `class`, `node`, `artifact`, `port`, actors, activities, states, packages, notes, and constraints. The real-time software palette adds profile-qualified `process` and `thread` elements with SAE AADL semantics, an AUTOSAR `task`, and a UML deployment `executable`; see the DSL guide for their precise meanings and notation.
+Entity declarations use `<kind> "<name>" as <alias>`. Supported kinds come from the native UML palette, including `component`, `subsystem`, `class`, `node`, `artifact`, `port`, actors, activities, states, packages, and notes. Constraints are properties nested inside component declarations rather than palette entities or canvas shapes. The real-time software palette adds profile-qualified `process` and `thread` elements with SAE AADL semantics, an AUTOSAR `task`, and a UML deployment `executable`; see the DSL guide for their precise meanings and notation.
 
 Relationships use familiar arrows such as `A -- B`, `A ..> B`, and `A --|> B`; prefix special kinds such as `interface A -> B`. The DSL contains no coordinates or sizes. New shapes are positioned automatically, while mouse dragging and X/Y/width/height inspector fields update separate editor view state keyed by stable alias. The autocomplete menu inserts complete domain constructs with `ArrowUp` / `ArrowDown` and `Enter` or `Tab`.
 
 Executable constraint example:
 
 ```text
-constraint "Protective stop path" as STOP_PATH {
-  assert "reachable(SCANNER, ROBOT) and connected(SCANNER, PLC, \"interfaceConnector\")"
-  severity "error"
-  message "The scanner must reach the robot through the protective-stop architecture."
+component "Safety scanner" as SCANNER {
+  doc "Detects protective-field intrusion."
+  constraint "Protective stop path" {
+    assert "reachable(SELF, ROBOT) and connected(SELF, PLC, \"interfaceConnector\")"
+    severity "error"
+    message "The scanner must reach the robot through the protective-stop architecture."
+  }
 }
 ```
 

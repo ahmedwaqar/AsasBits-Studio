@@ -44,7 +44,7 @@ function send(method, params = {}) {
 }
 async function evaluate(expression) {
   const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(response.exceptionDetails.text);
+  if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
   return response.result.value;
 }
 const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -866,27 +866,32 @@ try {
   });
 
   await test("architecture inspector creates and explains executable constraints", async () => {
-    await click("#architecture-add-constraint-btn");
+    await evaluate(`(() => { architectureSelectedId = activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "TEST_CTRL").id; renderArchitecture(); })()`);
+    const shapeCount = await count("#architecture-stage .uml-node");
+    await click("[data-add-component-constraint]");
     assert(await count("#architecture-constraint-assertion") === 1, "Add constraint did not open constraint fields in the inspector");
-    assert(await evaluate(`document.querySelector(".constraint-rule-guide").textContent.includes("reachable")`), "constraint inspector does not explain the rule format");
-    assert(await evaluate(`document.querySelector(".rule-format-help").textContent.includes("elementCount")`), "architecture rule panel does not show rule examples");
-    await fill("#architecture-element-name", "Controller exists");
-    await fill("#architecture-constraint-assertion", "exists(TEST_CTRL)");
+    assert(await evaluate(`document.querySelector(".constraint-rule-guide").textContent.includes("SELF") && document.querySelector(".constraint-rule-guide").textContent.includes("connected")`), "constraint inspector does not explain the component rule format");
+    await fill("#architecture-constraint-name", "Controller exists");
+    await fill("#architecture-constraint-assertion", "exists(SELF)");
     await fill("#architecture-constraint-message", "The controller alias must remain in the architecture.");
     await evaluate(`document.querySelector("#architecture-constraint-message").dispatchEvent(new Event("change", { bubbles: true }))`);
-    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('assert "exists(TEST_CTRL)"')`), "inspector constraint was not synchronized into source");
-    assert(await count("#architecture-constraint-list button") === 1, "new constraint was not listed in Architecture rules");
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('constraint "Controller exists"') && document.querySelector("#plantuml-source").value.includes('assert "exists(SELF)"')`), "component constraint was not synchronized into its component source block");
+    assert(await count("#architecture-stage .uml-node") === shapeCount, "component constraint incorrectly created a diagram shape");
+    assert(await evaluate(`activeArchitectureDiagram().elements.some(element => element.kind === "constraint")`) === false, "constraint remains in the UML element collection");
+    await evaluate(`(() => { architectureSelectedId = activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "TEST_CTRL").id; renderArchitecture(); })()`);
+    await fill("#architecture-element-alias", "TEST_CONTROLLER");
+    assert(await evaluate(`activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "TEST_CONTROLLER").properties.constraints.length`) === 1, "component constraint was lost when its component alias changed");
     assert(await count("#render-btn") === 0, "redundant Apply source button is still present");
   });
 
   await test("native architecture verification evaluates and exports constraint assertions", async () => {
-    await fill("#plantuml-source", 'diagram component "Verified architecture" {\n  component "Scanner" as SCANNER\n  component "Safety PLC" as PLC\n  component "Robot" as ROBOT\n  interface SCANNER -> PLC : "protective field"\n  dependency PLC -> ROBOT : "safe stop"\n  constraint "Stop path exists" as STOP_PATH {\n    assert "reachable(SCANNER, ROBOT) and connected(SCANNER, PLC, \\"interfaceConnector\\")"\n    message "Protective stop path is incomplete."\n  }\n  constraint "Reverse path absent" as REVERSE_PATH {\n    assert "connected(ROBOT, SCANNER)"\n    severity "warning"\n    message "Reverse path is intentionally absent."\n  }\n}');
+    await fill("#plantuml-source", 'diagram component "Verified architecture" {\n  component "Scanner" as SCANNER {\n    constraint "Stop path exists" {\n      assert "reachable(SELF, ROBOT) and connected(SELF, PLC, \\"interfaceConnector\\")"\n      message "Protective stop path is incomplete."\n    }\n  }\n  component "Safety PLC" as PLC\n  component "Robot" as ROBOT {\n    constraint "Reverse path absent" {\n      assert "connected(SELF, SCANNER)"\n      severity "warning"\n      message "Reverse path is intentionally absent."\n    }\n  }\n  interface SCANNER -> PLC : "protective field"\n  dependency PLC -> ROBOT : "safe stop"\n}');
     await click("#architecture-verify-btn");
     assert(await evaluate(`architectureVerification.format`) === "asasbits-architecture-verification", "verification report format is incorrect");
     assert(await evaluate(`architectureVerification.summary.pass`) === 1, "passing assertion was not reported");
     assert(await evaluate(`architectureVerification.summary.warning`) === 1, "warning assertion was not reported");
     assert(await count("#architecture-verification-results .verification-result") === 2, "verification results were not rendered");
-    assert(await evaluate(`activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "STOP_PATH").properties.assertion.includes("reachable")`), "constraint assertion was not stored in the native model");
+    assert(await evaluate(`activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "SCANNER").properties.constraints[0].assertion.includes("reachable")`), "constraint assertion was not stored on its component");
     await click('[data-verification-select]:not([data-verification-select=""])');
     assert(await count("#architecture-constraint-assertion") === 1, "verification result did not select its constraint");
     await fill("#architecture-constraint-message", "Updated reviewer guidance.");

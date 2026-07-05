@@ -115,7 +115,7 @@ export function plantUmlFromArchitectureDiagram(diagram) {
   const alias = element => element?.taggedValues?.alias || architectureAlias(element?.name || "component");
   const lines = ["@startuml", `title ${diagram?.name || "System architecture"}`];
   for (const element of diagram?.elements || []) {
-    if (element.kind === "note" || element.kind === "constraint") {
+    if (element.kind === "note") {
       lines.push(`note "${String(element.properties?.body || element.name).replace(/"/g, "'")}" as ${alias(element)}`);
       continue;
     }

@@ -25,6 +25,7 @@ Create a blank project and open **Architecture**. Paste this model into **Archit
 
 ```text
 diagram component "Warehouse AMR protective stop" {
+  subsystem "Protective-stop architecture" as SYSTEM
   component "Safety scanner" as SCANNER
   component "Safety PLC" as PLC
   component "Drive controller" as DRIVE
@@ -36,26 +37,28 @@ diagram component "Warehouse AMR protective stop" {
 }
 ```
 
-Expected result: four components and three directed relationships appear. Select different layout modes and confirm that each selection immediately rearranges the same semantic model.
+Expected result: one system boundary, four components, and three directed relationships appear. Select different layout modes and confirm that each selection immediately rearranges the same semantic model.
 
 ## 2. Add the first rule from the inspector
 
-Under **Architecture rules**, select **Add constraint**. In the selected constraint inspector, enter:
+Select the `SCANNER` component on the canvas or outline, then select **Add constraint to component** in its inspector. Enter:
 
 | Field | Value |
 | --- | --- |
 | Name | `Protective stop path exists` |
 | Alias | `STOP_PATH` |
-| Assertion | `reachable(SCANNER, BRAKE)` |
+| Assertion | `reachable(SELF, BRAKE)` |
 | Failure severity | `error` |
 | Failure message | `The scanner must have a directed protective-stop path to the brake.` |
 
-The source now contains an equivalent constraint block automatically:
+The source now contains the constraint inside the governed component block; no additional canvas shape appears:
 
 ```text
-constraint "Protective stop path exists" as STOP_PATH {
-  assert "reachable(SCANNER, BRAKE)"
-  message "The scanner must have a directed protective-stop path to the brake."
+component "Safety scanner" as SCANNER {
+  constraint "Protective stop path exists" {
+    assert "reachable(SELF, BRAKE)"
+    message "The scanner must have a directed protective-stop path to the brake."
+  }
 }
 ```
 
@@ -65,11 +68,11 @@ Expected result: `Protective stop path exists` passes.
 
 ## 3. Verify a specific interface
 
-Add another constraint:
+Select `SCANNER` and add another constraint. Its component block will contain:
 
 ```text
-constraint "Scanner uses a safety interface" as SCANNER_INTERFACE {
-  assert "connected(SCANNER, PLC, \"interfaceConnector\")"
+constraint "Scanner uses a safety interface" {
+  assert "connected(SELF, PLC, \"interfaceConnector\")"
   severity "error"
   message "SCANNER must connect directly to PLC through an interface connector."
 }
@@ -99,7 +102,7 @@ BRAKE ..> DRIVE : "incorrect reversed demand"
 
 Run verification.
 
-Expected violation: `reachable(SCANNER, BRAKE)` fails. Select the failed result and use its reference chips to inspect the constraint and related model elements.
+Expected violation: `reachable(SELF, BRAKE)` fails for the governed `SCANNER` component. Select the failed result and use its reference chips to inspect the constraint and related model elements.
 
 Restore the correct direction:
 
@@ -111,22 +114,22 @@ Verify that the path assertion passes again.
 
 ## 5. Apply count and Boolean rules
 
-Add these constraints one at a time:
+Attach the count rule to the `SYSTEM` boundary component: the constraint belongs to that model element while its rule evaluates a property of the overall architecture. Attach the combined rule to `PLC`; `SELF` then resolves to `PLC`. Attach the negative rule to `PLC` as well:
 
 ```text
-constraint "Architecture has multiple protective components" as COMPONENT_COUNT {
+constraint "Architecture has multiple protective components" {
   assert "elementCount(\"component\") >= 4"
   severity "warning"
   message "The protective-stop example expects at least four components."
 }
 
-constraint "PLC exists and brake is reachable" as COMBINED_RULE {
-  assert "exists(PLC) and (kind(PLC, \"component\") and reachable(PLC, BRAKE))"
+constraint "PLC exists and brake is reachable" {
+  assert "exists(SELF) and (kind(SELF, \"component\") and reachable(SELF, BRAKE))"
   severity "error"
   message "PLC must remain a component with a path to BRAKE."
 }
 
-constraint "No reverse scanner command" as NEGATIVE_RULE {
+constraint "No reverse scanner command" {
   assert "not connected(PLC, SCANNER)"
   severity "warning"
   message "The baseline does not permit a PLC-to-scanner command relationship."
@@ -139,10 +142,10 @@ Violation exercise: add `PLC ..> SCANNER : "configuration command"`. The negativ
 
 ## 6. Detect authoring errors
 
-Add this deliberately malformed rule:
+Attach this deliberately malformed rule to any component:
 
 ```text
-constraint "Bad alias demonstration" as BAD_ALIAS {
+constraint "Bad alias demonstration" {
   assert "connected(UNKNOWN_SENSOR, PLC)"
   message "This message is not reached because the rule cannot be evaluated."
 }
@@ -166,8 +169,8 @@ Repair the alias or delete the demonstration constraint before continuing.
 Create a Safety requirement allocated to `PLC`. Then add:
 
 ```text
-constraint "PLC has a requirement" as PLC_REQUIREMENT {
-  assert "hasTrace(PLC, \"requirement\")"
+constraint "PLC has a requirement" {
+  assert "hasTrace(SELF, \"requirement\")"
   message "PLC needs at least one allocated safety requirement."
 }
 ```

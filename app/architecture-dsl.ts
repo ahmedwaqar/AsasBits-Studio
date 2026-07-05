@@ -88,23 +88,41 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
 
   element.properties.attributes = [];
   element.properties.operations = [];
+  element.properties.constraints = [];
   for (let index = start + 1; index < lines.length; index++) {
     const line = lines[index].trim();
     if (!line || isComment(line)) continue;
     if (line === "}") return { element, end: index };
-    const property = line.match(/^(stereotype|attribute|operation|documentation|doc|body|assert|severity|message)\s+("(?:\\.|[^"\\])*")$/i);
+    const property = line.match(/^(stereotype|attribute|operation|documentation|doc|body)\s+("(?:\\.|[^"\\])*")$/i);
+    const constraint = line.match(/^constraint\s+("(?:\\.|[^"\\])*")\s*\{$/i);
     const textScale = line.match(/^textScale\s+(\d+(?:\.\d+)?)$/i);
     const stereotype = line.match(/^<<(.+)>>$/);
     const member = line.match(/^([+\-#~]?\s*[A-Za-z_][^{}]*)$/);
     if (property) {
       const value = unquote(property[2]);
       const key = property[1].toLowerCase() === "doc" ? "documentation" : property[1].toLowerCase();
-      if (["assert", "severity", "message"].includes(key) && kind !== "constraint") throw new ArchitectureDslError(`${property[1]} is only supported on constraint elements`, index + 1);
       if (key === "stereotype") element.stereotype = value;
       else if (key === "attribute") element.properties.attributes.push(value);
       else if (key === "operation") element.properties.operations.push(value);
-      else if (key === "assert") element.properties.assertion = value;
       else element.properties[key] = value;
+      continue;
+    }
+    if (constraint) {
+      const name = unquote(constraint[1]);
+      const previous = prior?.properties?.constraints?.find(item => item.name === name) || prior?.properties?.constraints?.[element.properties.constraints.length];
+      const rule = { id: previous?.id || crypto.randomUUID(), name, assertion: "", severity: "error", message: "" };
+      let closed = false;
+      for (let ruleIndex = index + 1; ruleIndex < lines.length; ruleIndex++) {
+        const ruleLine = lines[ruleIndex].trim();
+        if (!ruleLine || isComment(ruleLine)) continue;
+        if (ruleLine === "}") { index = ruleIndex; closed = true; break; }
+        const ruleProperty = ruleLine.match(/^(assert|severity|message)\s+("(?:\\.|[^"\\])*")$/i);
+        if (!ruleProperty) throw new ArchitectureDslError("Expected assert, severity, or message in component constraint", ruleIndex + 1);
+        const key = ruleProperty[1].toLowerCase() === "assert" ? "assertion" : ruleProperty[1].toLowerCase();
+        rule[key] = unquote(ruleProperty[2]);
+      }
+      if (!closed) throw new ArchitectureDslError(`Constraint ${name} is missing a closing brace`, index + 1);
+      element.properties.constraints.push(rule);
       continue;
     }
     if (stereotype) { element.stereotype = stereotype[1].trim(); continue; }
@@ -171,6 +189,7 @@ export function parseArchitectureDsl(source: string, existingDiagram = null) {
     modelElementIds: [],
     elements: [],
     relationships: [],
+    properties: structuredClone(existingDiagram?.properties || { constraints: [] }),
     view: structuredClone(existingDiagram?.view || { viewport: { x: 0, y: 0, zoom: 1 }, style: { theme: "asasbits", grid: true, layoutMode: "left-right" }, nodes: {}, edges: {} }),
     validationStatus: "unchecked",
     revision: (existingDiagram?.revision || 0) + 1,
@@ -240,9 +259,13 @@ export function serializeArchitectureDsl(diagram) {
     (properties.operations || []).forEach(value => propertyLines.push(value));
     if (properties.documentation) propertyLines.push(`doc ${quote(properties.documentation)}`);
     if (properties.body && properties.body !== properties.documentation) propertyLines.push(`body ${quote(properties.body)}`);
-    if (element.kind === "constraint" && properties.assertion) propertyLines.push(`assert ${quote(properties.assertion)}`);
-    if (element.kind === "constraint" && properties.severity && properties.severity !== "error") propertyLines.push(`severity ${quote(properties.severity)}`);
-    if (element.kind === "constraint" && properties.message) propertyLines.push(`message ${quote(properties.message)}`);
+    (properties.constraints || []).forEach(constraint => {
+      propertyLines.push(`constraint ${quote(constraint.name || "Constraint")} {`);
+      if (constraint.assertion) propertyLines.push(`  assert ${quote(constraint.assertion)}`);
+      if (constraint.severity && constraint.severity !== "error") propertyLines.push(`  severity ${quote(constraint.severity)}`);
+      if (constraint.message) propertyLines.push(`  message ${quote(constraint.message)}`);
+      propertyLines.push("}");
+    });
     const declaration = `  ${sourceElementKind(element.kind)} ${quote(element.name)} as ${alias}`;
     if (!propertyLines.length) lines.push(declaration);
     else lines.push(`${declaration} {`, ...propertyLines.map(line => `    ${line}`), "  }");

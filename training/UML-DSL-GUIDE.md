@@ -80,7 +80,7 @@ Supported entity kinds are:
 | Sequence | `lifeline`, `activation`, `frame`, `message` |
 | Activity | `start`, `activity`, `activityObject`, `decision`, `merge`, `forkJoin`, `swimlane`, `interruptibleRegion`, `signalSend`, `signalReceive`, `guard`, `activityFrame`, `end` |
 | State | `initialState`, `state`, `finalState` |
-| Annotation | `note`, `constraint` |
+| Annotation | `note` |
 
 `node` renders as a UML deployment node. Interfaces are native relationships, not intermediary entity shapes.
 
@@ -321,19 +321,22 @@ Invalid text is retained as a separate draft. It does not replace the last valid
 
 ## Native architecture verification
 
-Use **Architecture rules > Add constraint** in the inspector to create a visual constraint, enter its assertion, severity, and failure message, then select **Verify architecture** in the Native model verification card. Verification is manual and non-blocking: failed rules do not prevent editing, saving, or exporting the workspace.
+Select a UML component and use **Add constraint** in its inspector. Constraints are semantic properties of that component and are kept separate from its description; they do not create shapes on the canvas. Enter the rule, severity, and failure message, then select **Verify architecture** in the Native model verification card. Verification is manual and non-blocking: failed rules do not prevent editing, saving, or exporting the workspace.
 
-Executable rules are stored on visual UML constraint elements:
+Executable rules are nested in the governed component:
 
 ```text
-constraint "Independent stop path" as STOP_PATH {
-  assert "reachable(SCANNER, ROBOT, \"interfaceConnector\")"
-  severity "error"
-  message "A protective-stop path must reach the robot controller."
+component "Safety scanner" as SCANNER {
+  doc "Detects entry into the protective field."
+  constraint "Independent stop path" {
+    assert "reachable(SELF, ROBOT, \"interfaceConnector\")"
+    severity "error"
+    message "A protective-stop path must reach the robot controller."
+  }
 }
 ```
 
-`severity` accepts `error` (the default), `warning`, or `info`. A constraint without `assert` remains a visual annotation and is reported as skipped.
+Within a component constraint, `SELF` resolves to the containing component. `severity` accepts `error` (the default), `warning`, or `info`. A constraint without `assert` remains descriptive metadata and is reported as skipped. To express a property of the complete architecture, place the constraint on the component or subsystem that represents the architecture boundary.
 
 The sandboxed expression language supports parentheses, `not`, `and`, `or`, numeric comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), and these functions:
 
@@ -361,7 +364,7 @@ Verification operates on the current model graph. It checks state/activity reach
 | `Expected: diagram "Diagram name" {` | Add or correct the outer diagram declaration. |
 | `Duplicate element alias` | Give every entity a unique alias, ignoring case. |
 | `Unknown source element` or `Unknown target element` | Define the referenced alias or correct the arrow endpoint. |
-| `Unsupported element property` | Use a stereotype, member line, `doc`, `body`, or constraint-only `assert`, `severity`, and `message`. |
+| `Unsupported element property` | Use a stereotype, member line, `doc`, `body`, or a nested component `constraint` containing `assert`, `severity`, and `message`. |
 | `Element ... is missing a closing brace` | Close the entity block before the next declaration. |
 | `Diagram is missing a closing brace` | Add the final `}`. |
 | Shapes overlap | Select another layout mode, then drag or use inspector geometry fields for further refinement. |
