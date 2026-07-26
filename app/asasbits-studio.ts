@@ -812,32 +812,22 @@ const silBands = {
 
 // Architecture DSL completion state and behavior.
 const plantumlCompletions = [
-  ["diagram", 'diagram "$0" {\n}', "diagram declaration"],
+  ["@startuml", "@startuml\ntitle $0\n\n@enduml", "PlantUML document"],
+  ["title", "title $0", "PlantUML diagram title"],
   ["component", 'component "$0" as COMPONENT', "component entity"],
-  ["subsystem", 'subsystem "$0" as SUBSYSTEM', "subsystem entity"],
   ["class", 'class "$0" as CLASS {\n  + id: UUID\n  + validate(): Result\n}', "class entity"],
   ["node", 'node "$0" as NODE', "deployment node"],
-  ["port", 'port "$0" as PORT', "port entity"],
   ["artifact", 'artifact "$0" as ARTIFACT', "artifact entity"],
-  ["process", 'process "$0" as PROCESS', "AADL protected address space"],
-  ["thread", 'thread "$0" as THREAD', "AADL schedulable execution unit"],
-  ["task", 'task "$0" as TASK', "AUTOSAR OS scheduling container"],
-  ["executable", 'executable "$0" as EXECUTABLE', "deployable UML artifact"],
-  ["note", 'note "$0" as NOTE {\n  body "Note text"\n}', "annotation entity"],
-  ["interface", 'interface SOURCE -> TARGET : "$0"', "native interface connector"],
+  ["state", 'state "$0" as STATE', "PlantUML state"],
+  ["participant", 'participant "$0" as PARTICIPANT', "PlantUML sequence participant"],
+  ["start", "start\n:$0;\nstop", "PlantUML activity flow"],
   ["dependency", 'SOURCE ..> TARGET : "$0"', "dependency connector"],
   ["association", 'SOURCE -- TARGET : "$0"', "association connector"],
   ["generalization", 'SOURCE --|> TARGET : "$0"', "generalization connector"],
-  ["variable", "variable $0: boolean = false shared", "typed behavioral variable"],
-  ["event", "event $0", "typed runtime event"],
-  ["resource", "resource $0 capacity 1", "shared execution resource"],
-  ["invariant", 'invariant "always $0"', "bounded safety property"],
-  ["guarantee", 'guarantee "eventually[<= 100 ms] $0"', "bounded component guarantee"],
-  ["bounds", "bounds {\n  maxStates 5000\n  maxTransitions 20000\n  maxTime 60 s\n  maxLoopVisits 100\n  maxQueueDepth 100\n  wallClock 5 s\n}", "bounded exploration limits"],
-  ["architecturelimits", "architectureLimits {\n  scheduling deterministic-priority\n  capacity 1\n  eventLatency 0 ms\n  sharedResourcePolicy mutex\n  concurrency 1\n}", "runtime architecture semantics"],
-  ["transition", 'controlFlow SOURCE -> TARGET {\n  guard "$0"\n  effect "variable = true"\n  duration 1 ms\n  deadline 10 ms\n  priority 0\n}', "executable transition"],
+  ["simulation", 'simulation {\n  variable $0: boolean = false shared\n  architecture {\n    scheduling deterministic-priority\n    capacity 1\n    eventLatency 0 ms\n    sharedResourcePolicy mutex\n    concurrency 1\n  }\n}', "AsasBits simulation extension"],
+  ["behavior", 'behavior "$0" for SOURCE --> TARGET {\n  guard "condition"\n  effect "variable = true"\n  duration 1 ms\n  deadline 10 ms\n  priority 0\n}', "AsasBits transition behavior extension"],
   ["stereotype", '<<$0>>', "element stereotype"],
-  ["documentation", 'doc "$0"', "element documentation"]
+  ["legacy diagram", 'diagram "$0" {\n}', "legacy AsasBits diagram"]
 ].map(([label, insert, detail]) => ({ label, insert, detail }));
 let plantumlMatches = [];
 let plantumlCompletionIndex = 0;
@@ -2351,6 +2341,7 @@ function renderArchitecture() {
   const selectedRelationship = diagram.relationships.find(rel => `edge:${rel.id}` === architectureSelectedId);
   $("#architecture-diagram-title").textContent = diagram.name || "System architecture";
   $("#architecture-diagram-meta").textContent = `${diagram.type} diagram · ${diagram.elements.length} elements · ${diagram.relationships.length} relationships`;
+  $("#architecture-convert-plantuml-btn").hidden = diagram.sourceFormat === "plantuml-asasbits-v1";
   const layoutSelect = $("#architecture-layout") as HTMLSelectElement;
   if (diagram.view?.style?.layoutMode && [...layoutSelect.options].some(option => option.value === diagram.view.style.layoutMode)) layoutSelect.value = diagram.view.style.layoutMode;
   $("#architecture-palette-group").innerHTML = UML_PALETTE_GROUPS.map(group => `<option value="${esc(group.name)}" ${group.name === architecturePaletteGroup ? "selected" : ""}>${esc(group.name)}</option>`).join("");
@@ -3622,6 +3613,25 @@ $("#architecture-redo-btn").addEventListener("click", () => {
   const next = architectureFuture.pop(); if (!next) return;
   architectureHistory.push(structuredClone(activeArchitectureDiagram()));
   setActiveArchitectureDiagram(next); invalidateArchitectureVerification(); syncArchitectureContext(next); persistState(); renderArchitecture();
+});
+$("#architecture-convert-plantuml-btn").addEventListener("click", () => {
+  const current = activeArchitectureDiagram();
+  if (current.sourceFormat === "plantuml-asasbits-v1") return;
+  const candidate = structuredClone(current);
+  candidate.sourceFormat = "plantuml-asasbits-v1";
+  try {
+    const source = serializeArchitectureDsl(candidate);
+    const converted = parseArchitectureDsl(source, current);
+    rememberArchitecture();
+    converted.source = source;
+    setActiveArchitectureDiagram(converted);
+    syncArchitectureContext(converted, { updateSource: false });
+    invalidateSimulationPlayback("Source converted. Run simulation to start again.");
+    persistState();
+    renderArchitecture();
+  } catch (error) {
+    alert(`PlantUML conversion was not applied: ${error.message || error}`);
+  }
 });
 $("#architecture-zoom-in").addEventListener("click", () => { architectureZoom = Math.min(2.5, Math.round((architectureZoom + 0.1) * 10) / 10); renderArchitecture(); });
 $("#architecture-zoom-out").addEventListener("click", () => { architectureZoom = Math.max(0.1, Math.round((architectureZoom - 0.1) * 10) / 10); renderArchitecture(); });

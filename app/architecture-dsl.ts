@@ -195,7 +195,7 @@ function inferDiagramType(elements) {
   return "component";
 }
 
-export function parseArchitectureDsl(source: string, existingDiagram = null) {
+function parseLegacyArchitectureDsl(source: string, existingDiagram = null) {
   const lines = String(source || "").split(/\r?\n/);
   const firstContent = lines.findIndex(line => line.trim() && !isComment(line));
   if (firstContent < 0) throw new ArchitectureDslError("Expected a UML diagram declaration", 1);
@@ -272,7 +272,181 @@ export function parseArchitectureDsl(source: string, existingDiagram = null) {
   return diagram;
 }
 
-export function serializeArchitectureDsl(diagram) {
+type PlantRelationship = { source: string; target: string; operator: string; label: string; kind: string; behavior?: string[]; behaviorId?: string };
+
+function plantAlias(value: string) {
+  return value.trim().replace(/^"|"$/g, "").replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+function parsePlantUmlDsl(source: string, existingDiagram = null) {
+  const rawLines = String(source || "").split(/\r?\n/);
+  const first = rawLines.findIndex(line => line.trim() && !isComment(line));
+  if (first < 0 || !/^@startuml(?:\s+.*)?$/i.test(rawLines[first].trim())) throw new ArchitectureDslError("Expected @startuml", Math.max(1, first + 1));
+  let last = -1;
+  for (let index = rawLines.length - 1; index >= 0; index--) if (/^@enduml\s*$/i.test(rawLines[index].trim())) { last = index; break; }
+  if (last < 0) throw new ArchitectureDslError("PlantUML document is missing @enduml", rawLines.length);
+
+  let name = "UML diagram";
+  const declarations: string[] = [];
+  const relationships: PlantRelationship[] = [];
+  const simulation: string[] = [];
+  const elementAliases = new Set<string>();
+  const initialAliases = new Set<string>();
+  const finalAliases = new Set<string>();
+  const participants = new Set<string>();
+  const behaviorByKey = new Map<string, { id: string; lines: string[] }[]>();
+  let activityCurrent = "";
+  let activityIndex = 0;
+  const activityStack: Array<{ decision: string; branchEnd: string }> = [];
+  const addElement = (kind: string, display: string, alias: string) => {
+    if (elementAliases.has(alias.toLowerCase())) return;
+    elementAliases.add(alias.toLowerCase());
+    declarations.push(`${kind} ${quote(display)} as ${alias}`);
+  };
+  const addFlow = (sourceAlias: string, targetAlias: string, label = "", kind = "controlFlow", operator = "-->") => {
+    relationships.push({ source: sourceAlias, target: targetAlias, operator, label, kind });
+  };
+  const ensureEndpoint = (token: string, role: "source" | "target") => {
+    if (token !== "[*]") return token;
+    const alias = role === "source" ? `ASASBITS_INITIAL_${initialAliases.size + 1}` : `ASASBITS_FINAL_${finalAliases.size + 1}`;
+    if (role === "source") {
+      initialAliases.add(alias);
+      addElement("initialState", "Initial", alias);
+    } else {
+      finalAliases.add(alias);
+      addElement("finalState", "Final", alias);
+    }
+    return alias;
+  };
+  const readBlock = (start: number) => {
+    const content: string[] = []; let depth = 0;
+    for (let index = start; index < last; index++) {
+      const text = rawLines[index].trim();
+      depth += (text.match(/\{/g) || []).length;
+      depth -= (text.match(/\}/g) || []).length;
+      if (index > start && depth > 0) content.push(text);
+      if (depth === 0) return { content, end: index };
+    }
+    throw new ArchitectureDslError("Extension block is missing a closing brace", start + 1);
+  };
+
+  for (let index = first + 1; index < last; index++) {
+    const raw = rawLines[index]; const text = raw.trim();
+    if (!text || isComment(text)) continue;
+    if (text === "}") continue;
+    const title = text.match(/^title\s+(.+)$/i);
+    if (title) { name = title[1].trim().replace(/^"|"$/g, ""); continue; }
+    if (/^(left to right direction|top to bottom direction|hide\b|show\b|skinparam\b|scale\b)/i.test(text)) continue;
+    if (/^simulation\s*\{$/i.test(text)) {
+      const block = readBlock(index);
+      simulation.push(...block.content.map(line => line.replace(/^architecture\s*\{$/i, "architectureLimits {")));
+      index = block.end; continue;
+    }
+    const behaviorHeader = text.match(/^behavior\s+"([^"]+)"\s+for\s+([A-Za-z][A-Za-z0-9_.-]*)\s+(?:-->|->|\.\.>)\s+([A-Za-z][A-Za-z0-9_.-]*)\s*\{$/i);
+    if (behaviorHeader) {
+      const block = readBlock(index); const key = `${behaviorHeader[2].toLowerCase()}->${behaviorHeader[3].toLowerCase()}`;
+      const list = behaviorByKey.get(key) || []; list.push({ id: behaviorHeader[1], lines: block.content }); behaviorByKey.set(key, list);
+      index = block.end; continue;
+    }
+    const participant = text.match(/^(participant|boundary|control|entity|database|collections|queue)\s+(?:"([^"]+)"|([A-Za-z][A-Za-z0-9_.-]*))(?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?/i);
+    if (participant) {
+      const display = participant[2] || participant[3]; const alias = participant[4] || plantAlias(display);
+      participants.add(alias.toLowerCase()); addElement("lifeline", display, alias); continue;
+    }
+    if (/^(activate|deactivate|destroy|autonumber|return)\b/i.test(text)) continue;
+    const bracketComponent = text.match(/^\[([^\]]+)\](?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?$/);
+    if (bracketComponent) {
+      const display = bracketComponent[1]; addElement("component", display, bracketComponent[2] || plantAlias(display)); continue;
+    }
+    const standardElement = text.match(/^(component|node|artifact|package|class|abstract\s+class|enum|interface|actor|usecase|state|activity|decision|merge|forkJoin|initialState|finalState|note)\s+(?:"([^"]+)"|\[([^\]]+)\]|([A-Za-z][A-Za-z0-9_.-]*))(?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?(?:\s+<<([^>]+)>>)?\s*(\{)?$/i);
+    if (standardElement) {
+      const keyword = standardElement[1].toLowerCase().replace(/\s+/g, "");
+      const display = standardElement[2] || standardElement[3] || standardElement[4];
+      const alias = standardElement[5] || plantAlias(display);
+      const kind = ({ abstractclass: "abstractClass", enum: "enumeration", usecase: "useCase", interface: "port" } as any)[keyword] || keyword;
+      addElement(kind, display, alias);
+      const properties = standardElement[6] ? [`<<${standardElement[6]}>>`] : [];
+      if (standardElement[7] && kind !== "package") {
+        const block = readBlock(index); properties.push(...block.content); index = block.end;
+      }
+      if (properties.length) declarations[declarations.length - 1] += ` {\n${properties.map(value => `  ${value}`).join("\n")}\n}`;
+      continue;
+    }
+    if (/^start$/i.test(text)) {
+      const alias = `ASASBITS_START_${++activityIndex}`; addElement("start", "Start", alias); activityCurrent = alias; continue;
+    }
+    if (/^(stop|end)$/i.test(text)) {
+      const alias = `ASASBITS_END_${++activityIndex}`; addElement("end", "End", alias);
+      if (activityCurrent) addFlow(activityCurrent, alias); activityCurrent = alias; continue;
+    }
+    const action = text.match(/^:([\s\S]+);$/);
+    if (action) {
+      const alias = `ACTION_${++activityIndex}`; addElement("activity", action[1].trim(), alias);
+      if (activityCurrent) addFlow(activityCurrent, alias); activityCurrent = alias; continue;
+    }
+    const decision = text.match(/^if\s*\((.+)\)\s+then(?:\s*\(([^)]*)\))?/i);
+    if (decision) {
+      const alias = `DECISION_${++activityIndex}`; addElement("decision", decision[1].trim(), alias);
+      if (activityCurrent) addFlow(activityCurrent, alias);
+      activityStack.push({ decision: alias, branchEnd: "" }); activityCurrent = alias; continue;
+    }
+    const elseBranch = text.match(/^else(?:\s*\(([^)]*)\))?/i);
+    if (elseBranch && activityStack.length) {
+      activityStack.at(-1)!.branchEnd = activityCurrent; activityCurrent = activityStack.at(-1)!.decision; continue;
+    }
+    if (/^endif$/i.test(text) && activityStack.length) {
+      const branch = activityStack.pop()!; const merge = `MERGE_${++activityIndex}`; addElement("merge", "Merge", merge);
+      if (branch.branchEnd) addFlow(branch.branchEnd, merge); if (activityCurrent) addFlow(activityCurrent, merge);
+      activityCurrent = merge; continue;
+    }
+    const relationship = text.match(/^(?:(interface|delegation|include|extend|controlFlow|objectFlow|interruptFlow|message)\s+)?(\[\*\]|[A-Za-z][A-Za-z0-9_.-]*)\s+(-->|->|\.\.>|--|--\|>|\.\.\|>|o--|\*--)\s+(\[\*\]|[A-Za-z][A-Za-z0-9_.-]*)(?:\s*:\s*(.+))?$/i);
+    if (relationship) {
+      const sourceAlias = ensureEndpoint(relationship[2], "source"); const targetAlias = ensureEndpoint(relationship[4], "target");
+      const stateContext = relationship[2] === "[*]" || relationship[4] === "[*]" || declarations.some(line => /^(?:state|initialState|finalState)\b/.test(line));
+      if (stateContext) {
+        if (!elementAliases.has(sourceAlias.toLowerCase())) addElement("state", sourceAlias, sourceAlias);
+        if (!elementAliases.has(targetAlias.toLowerCase())) addElement("state", targetAlias, targetAlias);
+      }
+      const explicitKind = relationship[1] ? normalizeRelationshipKind(relationship[1]) || relationship[1] : "";
+      const isBehavioral = relationship[2] === "[*]" || relationship[4] === "[*]" || elementAliases.has(sourceAlias.toLowerCase()) && elementAliases.has(targetAlias.toLowerCase()) && ([...initialAliases, ...finalAliases].includes(sourceAlias) || [...initialAliases, ...finalAliases].includes(targetAlias) || participants.has(sourceAlias.toLowerCase()) || participants.has(targetAlias.toLowerCase()) || declarations.some(line => /^(?:state|initialState|finalState|activity|start|end|decision|merge)\b/.test(line)));
+      addFlow(sourceAlias, targetAlias, (relationship[5] || "").trim(), explicitKind || (participants.size ? "message" : isBehavioral ? "controlFlow" : ""), relationship[3]);
+      continue;
+    }
+    throw new ArchitectureDslError(`Unsupported PlantUML statement: ${text}`, index + 1);
+  }
+
+  for (const relationship of relationships) {
+    const key = `${relationship.source.toLowerCase()}->${relationship.target.toLowerCase()}`;
+    const extension = behaviorByKey.get(key)?.shift();
+    if (extension) { relationship.behavior = extension.lines; relationship.behaviorId = extension.id; }
+  }
+  const unresolved = [...behaviorByKey.values()].flat();
+  if (unresolved.length) throw new ArchitectureDslError(`Behavior "${unresolved[0].id}" does not match a PlantUML transition`, 1);
+  const inferredType = participants.size ? "sequence" : declarations.some(line => /^(?:start|end|activity|decision|merge)\b/.test(line)) ? "activity" : declarations.some(line => /^(?:state|initialState|finalState)\b/.test(line)) ? "state" : "";
+  const legacy = [`diagram${inferredType ? ` ${inferredType}` : ""} ${quote(name)} {`,
+    ...simulation.map(line => `  ${line}`),
+    ...declarations.flatMap(line => line.split("\n").map(part => `  ${part}`)),
+    ...relationships.map(relationship => {
+      const prefix = relationship.kind ? `${relationship.kind} ` : "";
+      const label = relationship.label ? ` : ${quote(relationship.label.replace(/^"|"$/g, ""))}` : "";
+      const declaration = `  ${prefix}${relationship.source} ${relationship.operator} ${relationship.target}${label}`;
+      return relationship.behavior?.length ? `${declaration} {\n${relationship.behavior.map(line => `    ${line}`).join("\n")}\n  }` : declaration;
+    }), "}"].join("\n");
+  const diagram = parseLegacyArchitectureDsl(legacy, existingDiagram);
+  relationships.forEach((relationship, index) => {
+    if (relationship.behaviorId && diagram.relationships[index]) diagram.relationships[index].taggedValues.alias = relationship.behaviorId;
+  });
+  diagram.source = source;
+  (diagram as any).sourceFormat = "plantuml-asasbits-v1";
+  return diagram;
+}
+
+export function parseArchitectureDsl(source: string, existingDiagram = null) {
+  const first = String(source || "").split(/\r?\n/).find(line => line.trim() && !isComment(line))?.trim() || "";
+  return /^@startuml\b/i.test(first) ? parsePlantUmlDsl(source, existingDiagram) : parseLegacyArchitectureDsl(source, existingDiagram);
+}
+
+function serializeLegacyArchitectureDsl(diagram) {
   const aliasById = new Map<string, string>();
   const usedAliases = new Set<string>();
   const elementAlias = (element, index) => {
@@ -324,4 +498,70 @@ export function serializeArchitectureDsl(diagram) {
   });
   lines.push("}");
   return lines.join("\n");
+}
+
+function serializePlantUmlDsl(diagram) {
+  const aliasById = new Map<string, string>();
+  const used = new Set<string>();
+  const aliasFor = (element, index) => {
+    const base = String(element.taggedValues?.alias || `E${index + 1}`).replace(/[^A-Za-z0-9_-]/g, "_");
+    const root = /^[A-Za-z]/.test(base) ? base : `E_${base}`; let alias = root;
+    for (let suffix = 2; used.has(alias.toLowerCase()); suffix++) alias = `${root}_${suffix}`;
+    used.add(alias.toLowerCase()); aliasById.set(element.id, alias); return alias;
+  };
+  const aliases = (diagram.elements || []).map(aliasFor);
+  const lines = ["@startuml", `title ${diagram.name || "UML diagram"}`];
+  if (diagram.behaviorDeclarations?.length) {
+    lines.push("", "simulation {");
+    diagram.behaviorDeclarations.forEach(declaration => {
+      const normalized = String(declaration).replace(/^architectureLimits\s*\{/i, "architecture {");
+      lines.push(...normalized.split(/\r?\n/).map(line => `  ${line}`));
+    });
+    lines.push("}");
+  }
+  const hiddenKinds = new Set(["initialState", "finalState", "start", "end"]);
+  (diagram.elements || []).forEach((element, index) => {
+    if (hiddenKinds.has(element.kind)) return;
+    const alias = aliases[index];
+    const keyword = ({ abstractClass: "abstract class", enumeration: "enum", useCase: "usecase", deploymentNode: "node", lifeline: "participant", executableSoftware: "artifact" } as any)[element.kind] || element.kind;
+    let declaration = `${keyword} ${quote(element.name)} as ${alias}`;
+    if (element.stereotype && element.stereotype !== element.kind) declaration += ` <<${element.stereotype}>>`;
+    const properties = element.properties || {};
+    const detailLines = [...(properties.attributes || []), ...(properties.operations || [])];
+    if (properties.documentation) detailLines.push(`doc ${quote(properties.documentation)}`);
+    if (properties.body && properties.body !== properties.documentation) detailLines.push(`body ${quote(properties.body)}`);
+    (properties.behavior || []).forEach(value => detailLines.push(value));
+    (properties.constraints || []).forEach(constraint => {
+      detailLines.push(`constraint ${quote(constraint.name || "Constraint")} {`);
+      if (constraint.assertion) detailLines.push(`  assert ${quote(constraint.assertion)}`);
+      if (constraint.severity && constraint.severity !== "error") detailLines.push(`  severity ${quote(constraint.severity)}`);
+      if (constraint.message) detailLines.push(`  message ${quote(constraint.message)}`);
+      detailLines.push("}");
+    });
+    if (detailLines.length) lines.push("", `${declaration} {`, ...detailLines.map(member => `  ${member}`), "}");
+    else lines.push("", declaration);
+  });
+  (diagram.relationships || []).forEach(relationship => {
+    const sourceElement = diagram.elements.find(element => element.id === relationship.source);
+    const targetElement = diagram.elements.find(element => element.id === relationship.target);
+    if (!sourceElement || !targetElement) return;
+    const source = ["initialState", "start"].includes(sourceElement.kind) ? "[*]" : aliasById.get(sourceElement.id);
+    const target = ["finalState", "end"].includes(targetElement.kind) ? "[*]" : aliasById.get(targetElement.id);
+    if (!source || !target) return;
+    const behavioral = ["controlFlow", "objectFlow", "interruptFlow", "message"].includes(relationship.kind);
+    const operator = behavioral ? "-->" : ({ association: "--", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--" } as any)[relationship.kind] || "-->";
+    const customPrefix = !behavioral && !["association", "dependency", "generalization", "realization", "aggregation", "composition"].includes(relationship.kind) ? `${sourceRelationshipKind(relationship.kind)} ` : "";
+    lines.push("", `${customPrefix}${source} ${operator} ${target}${relationship.label ? ` : ${relationship.label}` : ""}`);
+    const behavior = relationship.taggedValues?.behavior || [];
+    if (behavior.length) {
+      const behaviorId = relationship.taggedValues?.alias || relationship.id;
+      lines.push(`behavior ${quote(behaviorId)} for ${source} --> ${target} {`, ...behavior.map(value => `  ${value}`), "}");
+    }
+  });
+  lines.push("@enduml");
+  return lines.join("\n");
+}
+
+export function serializeArchitectureDsl(diagram) {
+  return diagram?.sourceFormat === "plantuml-asasbits-v1" ? serializePlantUmlDsl(diagram) : serializeLegacyArchitectureDsl(diagram);
 }

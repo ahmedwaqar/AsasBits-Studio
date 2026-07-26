@@ -421,6 +421,7 @@
             <div class="toolbar-actions">
               <button class="button secondary small" id="architecture-undo-btn">Undo</button>
               <button class="button secondary small" id="architecture-redo-btn">Redo</button>
+              <button class="button secondary small" id="architecture-convert-plantuml-btn" title="Convert this legacy source to PlantUML-first syntax">Convert to PlantUML</button>
               <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
             </div>
           </div>
@@ -458,7 +459,7 @@
           <div id="architecture-verification-results" class="architecture-verification-results"></div>
         </section>
         <section class="diagram-card architecture-notation-card">
-          <div class="card-header"><div><p class="eyebrow">AsasBits UML DSL</p><h3>Architecture source</h3></div><span class="render-status" id="render-status">Changes apply automatically</span></div>
+          <div class="card-header"><div><p class="eyebrow">PlantUML + AsasBits extensions</p><h3>Architecture source</h3></div><span class="render-status" id="render-status">Changes apply automatically</span></div>
           <div class="plantuml-editor">
             <textarea id="plantuml-source" spellcheck="false" autocomplete="off" aria-autocomplete="list" aria-controls="plantuml-completions" aria-expanded="false"></textarea>
             <div class="completion-menu" id="plantuml-completions" role="listbox" aria-label="UML DSL completions" hidden></div>

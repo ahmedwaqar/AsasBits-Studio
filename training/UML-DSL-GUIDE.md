@@ -1,20 +1,21 @@
-# AsasBits UML DSL guide
+# PlantUML and AsasBits extension guide
 
-AsasBits UML DSL is the source language for the native Architecture editor. Its syntax is intentionally close to PlantUML: declare named UML entities, give them short aliases, and connect those aliases with arrows. The app handles shape position, size, routing, and layout separately.
+The Architecture editor accepts familiar PlantUML syntax and adds explicit AsasBits blocks for simulation and safety-analysis information that PlantUML does not define. The app handles shape position, size, routing, and layout separately.
 
 Use the DSL to describe **what the architecture means**. Use the canvas and inspector to decide **how the diagram is arranged**.
 
 ## Quick start
 
-```text
-diagram "Collaborative robot cell" {
-  component "Safety PLC" as PLC
-  component "Robot controller" as CTRL
-  component "Area scanner" as SCAN
+```plantuml
+@startuml
+title Collaborative robot cell
+component "Safety PLC" as PLC
+component "Robot controller" as CTRL
+component "Area scanner" as SCAN
 
-  interface SCAN -> PLC : "Protective-field status"
-  PLC ..> CTRL : "Safe-stop command"
-}
+SCAN --> PLC : Protective-field status
+PLC ..> CTRL : Safe-stop command
+@enduml
 ```
 
 1. Open **Architecture**.
@@ -25,24 +26,24 @@ diagram "Collaborative robot cell" {
 
 Manual layout does not add coordinates or sizes to the DSL. Geometry is stored as editor view state and remains associated with each stable alias.
 
-## Diagram declaration
+## PlantUML document
 
 Wrap the model in one diagram block:
 
-```text
-diagram "Warehouse AMR" {
-  component "Fleet manager" as FLEET
-}
+```plantuml
+@startuml
+title Warehouse AMR
+component "Fleet manager" as FLEET
+@enduml
 ```
 
-The quoted text is the diagram name. Blank lines are allowed. Comments begin with `#` or `'`:
+Use `@startuml` and `@enduml` as the document boundary and `title` for the diagram name. Blank lines are allowed. Comments begin with `'`. Existing projects using `diagram "Name" { ... }` remain supported as legacy AsasBits sources and are not rewritten merely by opening them.
 
 ```text
-# Safety-related control path
 ' Reviewed with the controls team
 ```
 
-Older sources using `uml component "Name" {` remain readable, but new source is serialized with the simpler `diagram "Name" {` form.
+New projects and PlantUML sources serialize using the PlantUML document form. AsasBits-specific `simulation` and `behavior` blocks are described below.
 
 ## Entities
 
@@ -207,7 +208,48 @@ This separation keeps architecture text concise while allowing a carefully revie
 
 ## Executable behavior and bounded analysis
 
-State-machine, activity, and sequence diagrams become executable when their runtime semantics are declared. Existing diagrams remain valid visual UML models, but the Simulation workspace reports missing information before allowing analysis.
+State-machine, activity, and sequence diagrams become executable when their runtime semantics are declared. Existing diagrams remain valid visual UML models, but the integrated Architecture simulator reports missing information before allowing execution.
+
+Keep the diagram itself in familiar PlantUML and add only the information PlantUML does not define:
+
+```plantuml
+@startuml
+title Protective stop
+state "Running" as RUNNING
+state "Stopped" as STOPPED
+[*] --> RUNNING
+RUNNING --> STOPPED : intrusion
+STOPPED --> [*]
+
+simulation {
+  variable stopped: boolean = false shared
+  event intrusion
+  resource controller capacity 1
+  guarantee "eventually[<= 100 ms] stopped == true"
+  architecture {
+    scheduling deterministic-priority
+    capacity 1
+    eventLatency 0 ms
+    sharedResourcePolicy mutex
+    concurrency 1
+  }
+}
+
+behavior "protective-stop" for RUNNING --> STOPPED {
+  on intrusion
+  guard "stopped == false"
+  effect "stopped = true"
+  reads stopped
+  writes stopped
+  acquire controller
+  deadline 100 ms
+  duration 20 ms
+  priority 100
+}
+@enduml
+```
+
+The legacy form below remains supported for existing projects and migration testing:
 
 ```text
 diagram state "Protective stop" {

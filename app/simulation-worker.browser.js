@@ -118,7 +118,7 @@ function compileBehaviorModel(source, diagram) {
         }
         continue;
       }
-      match = text.match(/^architectureLimits\s*\{$/i);
+      match = text.match(/^(?:architectureLimits|architecture)\s*\{$/i);
       if (match) {
         for (index++;index < lines.length && lines[index].trim() !== "}"; index++) {
           const limitRaw = lines[index];
@@ -133,9 +133,11 @@ function compileBehaviorModel(source, diagram) {
         }
         continue;
       }
-      const relationship = text.match(new RegExp(`^(?:controlFlow|objectFlow|interruptFlow|message)?\\s*(${identifier})\\s+(?:->|\\.\\.>)\\s+(${identifier})(?:\\s*:\\s*.*?)?\\s*\\{$`, "i"));
+      const relationship = text.match(new RegExp(`^(?:(?:controlFlow|objectFlow|interruptFlow|message)?\\s*(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier})(?:\\s*:\\s*.*?)?|behavior\\s+"[^"]+"\\s+for\\s+(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier}))\\s*\\{$`, "i"));
       if (relationship) {
-        const key = `${relationship[1].toLowerCase()}->${relationship[2].toLowerCase()}`;
+        const sourceAlias = relationship[1] || relationship[3];
+        const targetAlias = relationship[2] || relationship[4];
+        const key = `${sourceAlias.toLowerCase()}->${targetAlias.toLowerCase()}`;
         const detail = { source: span(line, raw, "transition"), effects: [], reads: [], writes: [], acquires: [], releases: [], emits: [] };
         for (index++;index < lines.length && lines[index].trim() !== "}"; index++) {
           const propertyRaw = lines[index];

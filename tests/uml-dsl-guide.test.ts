@@ -5,9 +5,9 @@ import { compileBehaviorModel } from "../app/behavior-analysis";
 import { renderSvg, validateDiagram } from "../app/uml-core.js";
 
 const guide = readFileSync(new URL("../training/UML-DSL-GUIDE.md", import.meta.url), "utf8");
-const examples = [...guide.matchAll(/```text\n([\s\S]*?)```/g)]
+const examples = [...guide.matchAll(/```(?:text|plantuml)\n([\s\S]*?)```/g)]
   .map(match => match[1].trim())
-  .filter(source => /^(?:diagram|uml)\b/.test(source));
+  .filter(source => /^(?:diagram|uml|@startuml)\b/.test(source));
 
 function semanticSnapshot(diagram: any) {
   const aliases = new Map(diagram.elements.map(element => [element.id, element.taggedValues.alias]));

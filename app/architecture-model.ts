@@ -51,7 +51,9 @@ export function architectureDiagramFromPlantUml(source = "@startuml\n@enduml", n
     relationships,
     view: { viewport: { x: 0, y: 0, zoom: 1 }, style: { theme: "asasbits", grid: true, layoutMode: "left-right" }, nodes: {}, edges: {} },
     validationStatus: "unchecked",
-    revision: 1
+    revision: 1,
+    source,
+    sourceFormat: "plantuml-asasbits-v1"
   };
 }
 

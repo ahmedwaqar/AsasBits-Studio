@@ -285,7 +285,9 @@ try {
   await test("save preserves current UML DSL editor changes", async () => {
     await click('[data-view="architecture"]');
     const existingSource = await evaluate(`document.querySelector("#plantuml-source").value`);
-    await fill("#plantuml-source", existingSource.replace(/\n}\s*$/, '\n  # Explicit save test\n}'));
+    await fill("#plantuml-source", existingSource.includes("@enduml")
+      ? existingSource.replace(/\n@enduml\s*$/i, "\n' Explicit save test\n@enduml")
+      : existingSource.replace(/\n}\s*$/, "\n  # Explicit save test\n}"));
     await evaluate(`(() => {
       window.prompt = (_message, value) => value || "Cobot safety case";
       const saveDirectory = {
@@ -960,6 +962,12 @@ try {
     assert(await count("#architecture-stage .interface-assembly") === 1, "UML DSL interface did not render as a native connector");
     assert(await evaluate(`(() => { const [first, second] = activeArchitectureDiagram().elements; return Number.isFinite(first.view.x) && Number.isFinite(second.view.x) && (first.view.x !== second.view.x || first.view.y !== second.view.y); })()`), "UML DSL entities were not positioned automatically");
     assert(!await evaluate(`/\bat\s+-?\d|\bsize\s+\d/.test(document.querySelector("#plantuml-source").value)`), "UML DSL exposed canvas geometry in source");
+    assert(!await evaluate(`document.querySelector("#architecture-convert-plantuml-btn").hidden`), "legacy diagram does not offer PlantUML conversion");
+    await click("#architecture-convert-plantuml-btn");
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.startsWith("@startuml")`), "legacy diagram was not converted to PlantUML-first syntax");
+    assert(await count("#architecture-stage .uml-node") === 2, "PlantUML conversion changed the canvas model");
+    await click("#architecture-undo-btn");
+    assert(await evaluate(`activeArchitectureDiagram().sourceFormat === undefined && document.querySelector("#plantuml-source").value.startsWith("diagram")`), "conversion cannot be undone back to the legacy source");
   });
 
   await test("UML simulation runs directly on the architecture canvas", async () => {
@@ -996,6 +1004,50 @@ try {
     assert(await count("#architecture-stage .uml-edge.simulation-eligible") === 2, "valid nondeterministic branches are not highlighted");
     await evaluate(`document.querySelector("#architecture-stage .uml-edge.simulation-eligible").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
     assert(await evaluate(`simulationState.trace.length`) === 1, "clicking a highlighted connector did not select the branch");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+  });
+
+  await test("PlantUML state syntax and AsasBits extensions drive the integrated simulator", async () => {
+    await fill("#plantuml-source", `@startuml
+title PlantUML stop behavior
+state "Monitoring" as MONITORING
+state "Safe State" as SAFE
+[*] --> MONITORING
+MONITORING --> SAFE : stopDemand
+SAFE --> [*]
+
+simulation {
+  variable stopped: boolean = false shared
+  event stopDemand
+  architecture {
+    scheduling deterministic-priority
+    capacity 1
+    eventLatency 0 ms
+    sharedResourcePolicy mutex
+    concurrency 1
+  }
+}
+
+behavior "stop-transition" for MONITORING --> SAFE {
+  guard "stopped == false"
+  effect "stopped = true"
+  writes stopped
+  duration 2 ms
+  deadline 10 ms
+  priority 10
+}
+@enduml`);
+    await sleep(350);
+    assert(await evaluate(`activeArchitectureDiagram().sourceFormat`) === "plantuml-asasbits-v1", "PlantUML source format was not detected");
+    assert(await count("#architecture-stage .uml-node") === 4, "PlantUML initial, states, and final nodes did not render");
+    await click("#architecture-simulation-reset");
+    await click("#architecture-simulation-step");
+    await click("#architecture-simulation-step");
+    assert(await evaluate(`simulationState.variables.stopped`) === true, "PlantUML-bound behavior did not update simulation data");
+    await evaluate(`mutateArchitecture(diagram => { diagram.elements.find(element => element.taggedValues.alias === "SAFE").name = "Verified Safe State"; });`);
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.startsWith("@startuml") && document.querySelector("#plantuml-source").value.includes('state "Verified Safe State" as SAFE')`), "canvas editing did not preserve PlantUML-first serialization");
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('behavior "stop-transition" for MONITORING --> SAFE')`), "canvas editing discarded the AsasBits behavior binding");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
     await sleep(350);
   });
