@@ -865,6 +865,26 @@ try {
     assert(!await evaluate(`/\bat\s+-?\d|\bsize\s+\d/.test(document.querySelector("#plantuml-source").value)`), "UML DSL exposed canvas geometry in source");
   });
 
+  await test("UML simulator preflights, steps, and explores behavior in a worker", async () => {
+    await fill("#plantuml-source", 'diagram state "Stop behavior" {\n  variable stopped: boolean = false shared\n  guarantee "eventually[<= 100 ms] stopped == true"\n  bounds {\n    maxStates 100\n    maxTransitions 200\n    maxTime 500 ms\n    maxLoopVisits 10\n    maxQueueDepth 10\n    wallClock 1 s\n  }\n  architectureLimits {\n    scheduling deterministic-priority\n    capacity 1\n    eventLatency 0 ms\n    sharedResourcePolicy mutex\n    concurrency 1\n  }\n  initialState "Initial" as INITIAL\n  state "Running" as RUNNING\n  finalState "Stopped" as STOPPED\n  controlFlow INITIAL -> RUNNING {\n    duration 1 ms\n    priority 10\n  }\n  controlFlow RUNNING -> STOPPED {\n    guard "stopped == false"\n    effect "stopped = true"\n    writes stopped\n    duration 5 ms\n    deadline 10 ms\n  }\n}');
+    await sleep(350);
+    await click('[data-view="simulation"]');
+    await evaluate(`compileSimulation(true); renderSimulation();`);
+    assert(await evaluate(`document.querySelector("#simulation-engine-status").textContent`) === "Ready", `behavior model did not pass simulator preflight: ${await evaluate(`JSON.stringify(simulationDiagnostics)`)}`);
+    assert(await evaluate(`simulationDiagnostics.every(item => item.severity !== "error")`), "executable behavior has blocking diagnostics");
+    await click("#simulation-step-btn");
+    await click("#simulation-step-btn");
+    assert(await evaluate(`simulationState.variables.stopped`) === true, "simulation did not apply the transition effect");
+    assert(await evaluate(`simulationState.trace.length`) === 2, "simulation trace did not record deterministic steps");
+    await click("#simulation-explore-btn");
+    await retry(async () => { assert(await evaluate(`simulationReport?.format`) === "asasbits-behavior-analysis", "worker analysis did not return a versioned report"); });
+    assert(await evaluate(`simulationReport.coverage.exploredStates`) > 0, "bounded exploration did not report state coverage");
+    assert(await evaluate(`simulationReport.limitations.some(item => item.includes("within the reported bounds"))`), "analysis report does not disclose bounded completeness");
+    await click('[data-view="architecture"]');
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+  });
+
   await test("architecture inspector creates and explains executable constraints", async () => {
     await evaluate(`(() => { architectureSelectedId = activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "TEST_CTRL").id; renderArchitecture(); })()`);
     const shapeCount = await count("#architecture-stage .uml-node");

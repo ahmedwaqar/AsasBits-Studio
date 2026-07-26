@@ -96,6 +96,7 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
     const property = line.match(/^(stereotype|attribute|operation|documentation|doc|body)\s+("(?:\\.|[^"\\])*")$/i);
     const constraint = line.match(/^constraint\s+("(?:\\.|[^"\\])*")\s*\{$/i);
     const textScale = line.match(/^textScale\s+(\d+(?:\.\d+)?)$/i);
+    const behaviorProperty = line.match(/^(entry|exit)\s+.+$/i);
     const stereotype = line.match(/^<<(.+)>>$/);
     const member = line.match(/^([+\-#~]?\s*[A-Za-z_][^{}]*)$/);
     if (property) {
@@ -134,6 +135,7 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
       element.view.style.textScale = Number(textScale[1]);
       continue;
     }
+    if (behaviorProperty) continue;
     throw new ArchitectureDslError("Unsupported element property", index + 1);
   }
   throw new ArchitectureDslError(`Element ${alias} is missing a closing brace`, start + 1);
@@ -164,6 +166,22 @@ function parseRelationship(line: string, lineNumber: number) {
   const rawLabel = (match[4] || "").trim();
   const label = rawLabel.startsWith('"') ? unquote(rawLabel) : rawLabel;
   return { line: lineNumber, kind: explicitKind || relationshipOperators[match[2]], authoredAlias: "", label, sourceAlias: source.alias, sourceSide: source.side, targetAlias: target.alias, targetSide: target.side };
+}
+
+function isBehaviorDeclaration(line: string) {
+  return /^(?:variable|constant|clock|event|resource|assumption|guarantee|invariant)\b/i.test(line)
+    || /^(?:bounds|architectureLimits)\s*\{$/i.test(line);
+}
+
+function skipBehaviorBlock(lines: string[], start: number) {
+  if (!lines[start].trim().endsWith("{")) return start;
+  let depth = 0;
+  for (let index = start; index < lines.length; index++) {
+    depth += (lines[index].match(/\{/g) || []).length;
+    depth -= (lines[index].match(/\}/g) || []).length;
+    if (depth === 0) return index;
+  }
+  throw new ArchitectureDslError("Behavior block is missing a closing brace", start + 1);
 }
 
 function inferDiagramType(elements) {
@@ -211,8 +229,17 @@ export function parseArchitectureDsl(source: string, existingDiagram = null) {
       index = parsedElement.end;
       continue;
     }
-    const relationship = parseRelationship(line, index + 1);
-    if (relationship) { relationshipRows.push(relationship); continue; }
+    const relationshipBlock = line.endsWith("{") ? line.slice(0, -1).trim() : line;
+    const relationship = parseRelationship(relationshipBlock, index + 1);
+    if (relationship) {
+      relationshipRows.push(relationship);
+      if (line.endsWith("{")) index = skipBehaviorBlock(lines, index);
+      continue;
+    }
+    if (isBehaviorDeclaration(line)) {
+      index = skipBehaviorBlock(lines, index);
+      continue;
+    }
     throw new ArchitectureDslError("Expected a UML entity or relationship declaration", index + 1);
   }
   if (!closed) throw new ArchitectureDslError("Diagram is missing a closing brace", lines.length);

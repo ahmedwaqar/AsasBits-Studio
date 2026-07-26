@@ -201,6 +201,80 @@ The DSL has no position or size syntax. The Architecture editor owns presentatio
 
 This separation keeps architecture text concise while allowing a carefully reviewed visual layout. If source adds one new entity, existing manually positioned entities remain fixed and the new entity receives an automatic position.
 
+## Executable behavior and bounded analysis
+
+State-machine, activity, and sequence diagrams become executable when their runtime semantics are declared. Existing diagrams remain valid visual UML models, but the Simulation workspace reports missing information before allowing analysis.
+
+```text
+diagram state "Protective stop" {
+  variable stopped: boolean = false shared
+  event intrusion
+  resource controller capacity 1
+
+  guarantee "eventually[<= 100 ms] stopped == true"
+  invariant "always not state(HAZARD)"
+
+  bounds {
+    maxStates 5000
+    maxTransitions 20000
+    maxTime 60 s
+    maxLoopVisits 100
+    maxQueueDepth 100
+    wallClock 5 s
+  }
+
+  architectureLimits {
+    scheduling deterministic-priority
+    capacity 1
+    eventLatency 0 ms
+    sharedResourcePolicy mutex
+    concurrency 1
+  }
+
+  initialState "Initial" as INITIAL
+  state "Running" as RUNNING
+  state "Stopped" as STOPPED
+  finalState "Complete" as COMPLETE
+
+  controlFlow INITIAL -> RUNNING {
+    duration 1 ms
+    priority 10
+  }
+  interruptFlow RUNNING -> STOPPED {
+    on intrusion
+    guard "stopped == false"
+    effect "stopped = true"
+    reads stopped
+    writes stopped
+    acquire controller
+    deadline 100 ms
+    duration 20 ms
+    priority 100
+  }
+  controlFlow STOPPED -> COMPLETE {
+    release controller
+  }
+}
+```
+
+Diagram-level declarations:
+
+- `variable NAME: boolean|number|string = VALUE [shared]` declares mutable state.
+- `constant` uses the same typed syntax for immutable model input; `clock NAME` declares a logical-time value.
+- `event NAME [: PAYLOAD_TYPE]` declares an event used across state, activity, and sequence diagrams.
+- `resource NAME capacity N` declares synchronization capacity.
+- `assumption`, `guarantee`, and `invariant` declare monitored properties.
+- `bounds` limits state count, transitions, logical time, loop visits, queue depth, and analysis wall-clock time.
+- `architectureLimits` declares scheduling, capacity, event latency, shared-resource policy, and concurrency.
+
+Executable flow blocks accept `on`, `after`, `guard`, `effect`, `deadline`, `priority`, `duration`, `reads`, `writes`, `acquire`, `release`, and `emit`. Sequence messages additionally accept `expected true` and `forbidden true`.
+
+Temporal monitors support `always EXPR`, `eventually[<= DURATION] EXPR`, `LEFT until RIGHT`, and `after EVENT eventually[<= DURATION] EXPR`. Expressions can reference typed variables plus `state(ALIAS)` and `event(NAME)`.
+
+Logical time uses `ms`, `s`, or `min`. Events at the same timestamp are ordered by priority and then stable model ID for manual simulation. Equal-priority alternatives are explored as separate branches during bounded analysis. Results marked **complete within bounds** are not unrestricted mathematical proofs; an **inconclusive** result means an exploration limit or cancellation prevented completeness.
+
+Preflight diagnostics identify missing initial nodes, unresolved events and variables, ambiguous writers, guard overlap or gaps, missing timing, and missing architecture semantics. Each finding records its source line and associated model element. Analysis reports include the model hash and revision, seed, bounds, scheduling policy, coverage, replayable counterexamples, and explicit limitations.
+
 ## Example: safety component diagram
 
 ```text

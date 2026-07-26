@@ -409,6 +409,51 @@
         <section class="card assurance-audit"><div class="card-header"><div><p class="eyebrow">Accountability</p><h3>Audit trail</h3></div></div><div id="assurance-audit"></div></section>
       </section>
 
+      <section class="view" id="simulation-view">
+        <div class="catalog-intro compact">
+          <div><p class="eyebrow">Bounded dynamic analysis</p><h2>UML simulation</h2><p>Execute state-machine, activity, and sequence behavior with deterministic logical time. Findings are exhaustive only within the displayed bounds and are not an unrestricted formal proof.</p></div>
+          <div class="simulation-actions">
+            <button class="button secondary" id="simulation-reset-btn">Reset</button>
+            <button class="button secondary" id="simulation-step-btn">Step</button>
+            <button class="button primary" id="simulation-run-btn">Run</button>
+            <button class="button secondary" id="simulation-explore-btn">Explore all branches</button>
+            <button class="button secondary" id="simulation-cancel-btn" disabled>Cancel</button>
+          </div>
+        </div>
+        <section class="simulation-config card">
+          <div class="card-header"><div><p class="eyebrow">Execution configuration</p><h3>Scenario and analysis bounds</h3></div><span id="simulation-engine-status" class="status planned">Not compiled</span></div>
+          <div class="simulation-config-grid">
+            <label><span>Diagram</span><select id="simulation-diagram"></select></label>
+            <label><span>Seed</span><input id="simulation-seed" type="number" min="1" value="1"></label>
+            <label><span>Maximum states</span><input id="simulation-max-states" type="number" min="1"></label>
+            <label><span>Maximum transitions</span><input id="simulation-max-transitions" type="number" min="1"></label>
+            <label><span>Maximum logical time (ms)</span><input id="simulation-max-time" type="number" min="0"></label>
+            <label><span>Wall-clock budget (ms)</span><input id="simulation-wall-clock" type="number" min="100"></label>
+          </div>
+        </section>
+        <div class="simulation-grid">
+          <section class="card simulation-runtime">
+            <div class="card-header"><div><p class="eyebrow">Live execution</p><h3>Runtime state</h3></div><strong id="simulation-time">0 ms</strong></div>
+            <div id="simulation-runtime-state" class="simulation-state-grid"></div>
+            <div class="card-header simulation-subhead"><div><p class="eyebrow">Available nondeterminism</p><h3>Enabled branches</h3></div></div>
+            <div id="simulation-branches"></div>
+          </section>
+          <section class="card simulation-preflight">
+            <div class="card-header"><div><p class="eyebrow">Model readiness</p><h3>Preflight diagnostics</h3></div><span id="simulation-preflight-count" class="count-badge">0</span></div>
+            <div id="simulation-diagnostics"></div>
+          </section>
+        </div>
+        <section class="card simulation-trace-card">
+          <div class="card-header"><div><p class="eyebrow">Reproducible evidence</p><h3>Execution trace</h3></div></div>
+          <div id="simulation-trace" class="simulation-trace"></div>
+        </section>
+        <section class="card simulation-analysis-card">
+          <div class="card-header"><div><p class="eyebrow">Bounded exploration</p><h3>Analysis dashboard</h3></div><div class="toolbar-actions"><button class="button secondary small" id="simulation-export-json" disabled>Export JSON</button><button class="button secondary small" id="simulation-export-html" disabled>Export HTML</button></div></div>
+          <div id="simulation-progress" class="verification-empty">Run bounded exploration to analyze reachability, timing, races, invariants, assumptions, and guarantees.</div>
+          <div id="simulation-findings"></div>
+        </section>
+      </section>
+
       <section class="view" id="architecture-view">
         <div class="catalog-intro compact">
           <div><p class="eyebrow">Native UML architecture</p><h2>System architecture</h2><p>Model components and interfaces directly in the safety workspace. The architecture context feeds requirements, FMEA, FMEDA, quantitative safety, and fault-tree starter generation.</p></div>
