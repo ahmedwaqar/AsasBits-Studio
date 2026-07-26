@@ -6,7 +6,7 @@
     "build": "bun scripts/build-app.ts",
     "check": "tsc --noEmit",
     "screenshots": "bun scripts/capture-feature-snapshots.js",
-    "test:unit": "bun test tests/architecture-verifier.test.ts tests/behavior-analysis.test.ts",
+    "test:unit": "bun test tests/architecture-verifier.test.ts tests/behavior-analysis.test.ts tests/uml-dsl-guide.test.ts",
     "test": "bun run test:unit && bun tests/browser-smoke.js"
   },
   "devDependencies": {

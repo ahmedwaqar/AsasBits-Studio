@@ -66,4 +66,30 @@ td strong{font-size:13px;line-height:1.4}
 .architecture-canvas{cursor:grab;scrollbar-color:#b7c8c2 #edf2ef;scrollbar-width:thin}.architecture-stage{touch-action:none;user-select:none}.architecture-stage svg{overflow:visible}.architecture-stage.is-dragging,.architecture-stage.is-dragging .uml-node{cursor:grabbing}.architecture-stage.is-dragging{will-change:transform}.architecture-stage .uml-node{transition:filter .12s ease}.architecture-stage .uml-node:hover{filter:drop-shadow(0 8px 10px rgba(31,60,54,.16))}
 .architecture-stage.is-connecting,.architecture-stage.is-connecting .uml-node{cursor:crosshair}.connector-tool{align-items:center;display:flex;gap:6px;margin:0}.connector-tool span{color:var(--muted);font-size:9px;font-weight:800;text-transform:uppercase}.connector-tool select{border:1px solid var(--line);border-radius:5px;font-size:10px;padding:5px 24px 5px 7px;width:auto}
 .architecture-workbench{height:720px;min-height:680px}.architecture-native-grid{height:calc(100% - 54px);min-height:0}.architecture-canvas-card,.architecture-canvas{min-height:0}
+.canvas-status{background:none;border:0;cursor:default;font:inherit;padding:0;text-align:left}.canvas-status.is-actionable{cursor:pointer;text-decoration:underline;text-underline-offset:3px}.architecture-simulation-controls{align-items:center;border-right:1px solid var(--line);display:flex;gap:6px;margin-right:2px;padding-right:9px}.architecture-simulation-controls label{align-items:center;display:flex;gap:5px}.architecture-simulation-controls label span{color:var(--muted);font-size:9px;font-weight:800;text-transform:uppercase}.architecture-simulation-controls select{border:1px solid var(--line);border-radius:5px;font-size:10px;padding:5px}.architecture-simulation-controls strong{color:var(--teal);font-family:"DM Mono";font-size:10px;min-width:48px}.architecture-stage .uml-node.simulation-active,#architecture-detached-stage .uml-node.simulation-active{filter:drop-shadow(0 0 9px rgba(20,148,118,.8))}.architecture-stage .uml-node.simulation-active>rect,.architecture-stage .uml-node.simulation-active>circle,.architecture-stage .uml-node.simulation-active>ellipse,.architecture-stage .uml-node.simulation-active>polygon,.architecture-stage .uml-node.simulation-active>path,#architecture-detached-stage .uml-node.simulation-active>rect,#architecture-detached-stage .uml-node.simulation-active>circle,#architecture-detached-stage .uml-node.simulation-active>ellipse,#architecture-detached-stage .uml-node.simulation-active>polygon,#architecture-detached-stage .uml-node.simulation-active>path{stroke:#0a8f70!important;stroke-width:4!important}.uml-node.simulation-final{filter:drop-shadow(0 0 8px rgba(36,104,173,.75))}.uml-edge.simulation-completed .edge-path{stroke:#7ab8a7;stroke-width:3}.uml-edge.simulation-eligible{cursor:pointer;filter:drop-shadow(0 0 5px rgba(221,139,28,.8))}.uml-edge.simulation-eligible .edge-path{stroke:#d17b08;stroke-width:5}.uml-edge.simulation-traversing .edge-path{stroke:#0a8f70;stroke-width:5}.simulation-control-token{fill:#0a8f70;stroke:#fff;stroke-width:3}.simulation-data-token{fill:#fff7df;stroke:#c56f00;stroke-width:2}.simulation-data-label{fill:#805000;font-size:11px;font-weight:800;paint-order:stroke;stroke:#fff;stroke-width:4px}.architecture-canvas-card.simulation-blocked .architecture-canvas{box-shadow:inset 0 0 0 2px rgba(180,35,24,.35)}@media(max-width:1350px){.architecture-simulation-controls label,.architecture-simulation-controls strong{display:none}.architecture-simulation-controls{padding-right:6px}.connector-tool{display:none}}
+
+/* Keep canvas tools inside the center pane, including when either side pane is resized. */
+.architecture-native-grid{min-width:0;overflow:hidden}
+.architecture-canvas-card{container-type:inline-size;grid-template-rows:minmax(42px,auto) minmax(0,1fr);overflow:hidden}
+.architecture-canvas{max-width:100%;min-width:0;overscroll-behavior:contain}
+.architecture-inspector,.architecture-palette{box-sizing:border-box;min-width:0}
+.canvas-topline{box-sizing:border-box;gap:10px;min-width:0;padding:6px 10px}
+.canvas-status{flex:1 1 130px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zoom-tools{flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;max-width:100%;min-width:0}
+.zoom-tools>*{flex:0 0 auto}
+.architecture-simulation-controls{flex-wrap:wrap}
+.architecture-detached-toolbar{gap:12px}
+.architecture-detached-toolbar>.toolbar-actions{flex-wrap:wrap;justify-content:flex-end}
+
+@container (max-width:900px){
+  .canvas-topline{align-items:stretch;display:grid;grid-template-columns:minmax(0,1fr)}
+  .canvas-status{width:100%}
+  .zoom-tools{justify-content:flex-start;width:100%}
+  .connector-tool{display:none}
+}
+@container (max-width:620px){
+  .architecture-simulation-controls{border-right:0;margin-right:0;padding-right:0;width:100%}
+  .architecture-simulation-controls label span,.architecture-simulation-controls strong{display:none}
+  .zoom-tools{gap:5px}
+}
 .architecture-geometry-fields{display:grid;gap:8px;grid-template-columns:1fr 1fr}.architecture-geometry-fields label{margin-top:0}

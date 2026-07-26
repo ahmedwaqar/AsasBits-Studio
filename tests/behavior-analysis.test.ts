@@ -78,7 +78,7 @@ describe("behavior DSL and deterministic simulation", () => {
     state = stepSimulation(model, state);
     expect(state.time).toBe(1);
     state = stepSimulation(model, state);
-    expect(state.time).toBe(15);
+    expect(state.time).toBe(16);
     expect(state.variables.stopped).toBe(true);
     expect(state.trace.map(item => item.message)).toEqual(["INITIAL → RUNNING", "RUNNING → STOPPED"]);
   });
@@ -144,5 +144,113 @@ describe("behavior preflight and race analysis", () => {
     const report = analyzeBehavior(compiled.model, compiled.diagnostics);
     expect(report.findings.some(item => item.title === "Data race")).toBe(true);
     expect(report.findings.some(item => item.title === "Event ordering race")).toBe(true);
+  });
+
+  test("evaluates after delays relative to each state entry in cyclic models", () => {
+    const cyclic = `diagram state "Relative timers" {
+  architectureLimits {
+    scheduling deterministic-priority
+    concurrency 1
+  }
+  initialState "Initial" as INITIAL
+  state "A" as A
+  state "B" as B
+  finalState "Done" as DONE
+  controlFlow INITIAL -> A {
+    duration 10 ms
+  }
+  controlFlow A -> B {
+    after 5 ms
+    duration 2 ms
+    priority 10
+  }
+  controlFlow B -> A {
+    duration 3 ms
+  }
+  controlFlow A -> DONE {
+    after 5 ms
+    duration 1 ms
+    priority 10
+  }
+}`;
+    const diagram = parseArchitectureDsl(cyclic);
+    const { model } = compileBehaviorModel(cyclic, diagram);
+    const transition = (source, target) => model.transitions.find(item => item.sourceAlias === source && item.targetAlias === target)!.id;
+    let state = createInitialSimulationState(model);
+    state = stepSimulation(model, state, transition("INITIAL", "A"));
+    expect(state.time).toBe(10);
+    state = stepSimulation(model, state, transition("A", "B"));
+    expect(state.time).toBe(17);
+    state = stepSimulation(model, state, transition("B", "A"));
+    expect(state.time).toBe(20);
+    state = stepSimulation(model, state, transition("A", "DONE"));
+    expect(state.time).toBe(26);
+  });
+
+  test("explores a complex timed model and reports races, deadline misses, and unreachable hazards", () => {
+    const complex = `diagram state "Redundant safety controller" {
+  variable command: number = 0 shared
+  variable stopped: boolean = false shared
+  guarantee "eventually[<= 100 ms] stopped == true"
+  bounds {
+    maxStates 500
+    maxTransitions 2000
+    maxTime 200 ms
+    maxLoopVisits 20
+    maxQueueDepth 20
+    wallClock 2 s
+  }
+  architectureLimits {
+    scheduling deterministic-priority
+    capacity 2
+    eventLatency 0 ms
+    sharedResourcePolicy mutex
+    concurrency 2
+  }
+  initialState "Boot" as BOOT
+  state "Monitoring" as MONITORING
+  state "Channel A stop" as CHANNEL_A
+  state "Channel B stop" as CHANNEL_B
+  state "Hazardous motion" as HAZARD
+  finalState "Stopped" as STOPPED
+  controlFlow BOOT -> MONITORING {
+    duration 5 ms
+  }
+  interruptFlow MONITORING -> CHANNEL_A {
+    after 30 ms
+    effect "command = 1"
+    writes command
+    duration 10 ms
+    deadline 35 ms
+    priority 100
+  }
+  interruptFlow MONITORING -> CHANNEL_B {
+    after 30 ms
+    effect "command = 2"
+    writes command
+    duration 8 ms
+    deadline 35 ms
+    priority 100
+  }
+  controlFlow CHANNEL_A -> STOPPED {
+    effect "stopped = true"
+    writes stopped
+    duration 5 ms
+  }
+  controlFlow CHANNEL_B -> STOPPED {
+    effect "stopped = true"
+    writes stopped
+    duration 5 ms
+  }
+}`;
+    const diagram = parseArchitectureDsl(complex);
+    const compiled = compileBehaviorModel(complex, diagram);
+    const report = analyzeBehavior(compiled.model, compiled.diagnostics);
+    expect(report.coverage.exploredStates).toBeGreaterThan(4);
+    expect(report.findings.some(item => item.title === "Data race")).toBe(true);
+    expect(report.findings.some(item => item.title === "Event ordering race")).toBe(true);
+    expect(report.findings.some(item => item.title === "Deadline missed")).toBe(true);
+    expect(report.findings.some(item => item.title === "Unreachable model element" && item.message.includes("Hazardous motion"))).toBe(true);
+    expect(report.findings.filter(item => item.status === "violated").every(item => !["Data race", "Event ordering race", "Deadline missed"].includes(item.title) || Boolean(item.counterexample))).toBe(true);
   });
 });

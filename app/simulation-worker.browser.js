@@ -326,10 +326,10 @@ function applyEffect(effect, state) {
     state.variables[match[1]] = Number(current) + (match[2] === "+=" ? 1 : -1) * Number(value);
 }
 function createInitialSimulationState(model) {
-  return { time: 0, active: [...model.initialStateIds], variables: Object.fromEntries(model.variables.map((variable) => [variable.name, variable.initial])), queue: [], resources: Object.fromEntries(model.resources.map((resource) => [resource.name, []])), trace: [], steps: 0, visits: {} };
+  return { time: 0, active: [...model.initialStateIds], enteredAt: Object.fromEntries(model.initialStateIds.map((id) => [id, 0])), variables: Object.fromEntries(model.variables.map((variable) => [variable.name, variable.initial])), queue: [], resources: Object.fromEntries(model.resources.map((resource) => [resource.name, []])), trace: [], steps: 0, visits: {} };
 }
 function enabledTransitions(model, state) {
-  return model.transitions.filter((transition) => state.active.includes(transition.sourceId) && (!transition.event || state.queue.some((event) => event.name === transition.event && event.at <= state.time)) && (transition.after === undefined || state.time >= transition.after) && (!transition.guard || evalExpression(transition.guard, state, model, transition.event)) && transition.acquires.every((resource) => (state.resources[resource]?.length || 0) < (model.resources.find((item) => item.name === resource)?.capacity || 1))).sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+  return model.transitions.filter((transition) => state.active.includes(transition.sourceId) && (!transition.event || state.queue.some((event) => event.name === transition.event && event.at <= state.time)) && (transition.after === undefined || state.time - (state.enteredAt[transition.sourceId] || 0) >= transition.after) && (!transition.guard || evalExpression(transition.guard, state, model, transition.event)) && transition.acquires.every((resource) => (state.resources[resource]?.length || 0) < (model.resources.find((item) => item.name === resource)?.capacity || 1))).sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
 }
 function simulationBranches(model, state) {
   const enabled = enabledTransitions(model, state);
@@ -338,15 +338,18 @@ function simulationBranches(model, state) {
   const priority = enabled[0].priority;
   return enabled.filter((item) => item.priority === priority);
 }
+function nextSimulationWakeTime(model, state) {
+  const delayed = model.transitions.filter((item) => state.active.includes(item.sourceId) && item.after !== undefined).map((item) => (state.enteredAt[item.sourceId] || 0) + item.after).filter((time) => time > state.time);
+  const queued = state.queue.filter((item) => item.at > state.time).map((item) => item.at);
+  return Math.min(...delayed, ...queued);
+}
 function stepSimulation(model, input, transitionId) {
   const state = structuredClone(input);
   let candidates = simulationBranches(model, state);
   if (transitionId)
     candidates = candidates.filter((candidate) => candidate.id === transitionId);
   if (!candidates.length) {
-    const future = model.transitions.filter((item) => state.active.includes(item.sourceId) && item.after !== undefined && item.after > state.time).map((item) => item.after);
-    const queued = state.queue.filter((item) => item.at > state.time).map((item) => item.at);
-    const nextTime = Math.min(...future, ...queued);
+    const nextTime = nextSimulationWakeTime(model, state);
     if (Number.isFinite(nextTime)) {
       state.time = nextTime;
       return stepSimulation(model, state, transitionId);
@@ -370,13 +373,15 @@ function stepSimulation(model, input, transitionId) {
   state.queue.sort((a, b) => a.at - b.at || b.priority - a.priority || a.stableId.localeCompare(b.stableId));
   state.time += transition.duration;
   state.active = state.active.filter((id) => id !== transition.sourceId).concat(transition.targetId);
+  delete state.enteredAt[transition.sourceId];
+  state.enteredAt[transition.targetId] = state.time;
   state.steps++;
   state.visits[transition.id] = (state.visits[transition.id] || 0) + 1;
   state.trace.push({ index: state.trace.length, time: state.time, transitionId: transition.id, sourceId: transition.sourceId, targetId: transition.targetId, event: transition.event, variables: structuredClone(state.variables), message: `${transition.sourceAlias} → ${transition.targetAlias}`, source: transition.source });
   return state;
 }
 function stateKey(state) {
-  return JSON.stringify([state.time, [...state.active].sort(), state.variables, state.queue, state.resources]);
+  return JSON.stringify([state.time, [...state.active].sort(), state.enteredAt, state.variables, state.queue, state.resources]);
 }
 function hashText(source) {
   let hash = 2166136261;
@@ -441,6 +446,13 @@ function analyzeBehavior(model, diagnostics = [], options = {}) {
     }
     const branches = simulationBranches(model, state);
     if (!branches.length) {
+      const nextTime = nextSimulationWakeTime(model, state);
+      if (Number.isFinite(nextTime) && nextTime <= model.bounds.maxTime) {
+        const advanced = structuredClone(state);
+        advanced.time = nextTime;
+        queue.push(advanced);
+        continue;
+      }
       if (!state.active.every((id) => model.finalStateIds.includes(id)))
         findings.push({ id: `deadlock-${hashText(key)}`, category: "reachability", status: "violated", title: "Deadlock or unexpected terminal configuration", message: `Execution stopped at ${state.time} ms outside a final node.`, modelIds: state.active, counterexample: state.trace });
       continue;
@@ -457,8 +469,9 @@ function analyzeBehavior(model, diagnostics = [], options = {}) {
     for (const branch of branches) {
       const next = stepSimulation(model, state, branch.id);
       exploredTransitions++;
-      if (branch.deadline !== undefined && next.time - state.time > branch.deadline)
-        findings.push({ id: `deadline-${branch.id}-${state.steps}`, category: "timing", status: "violated", title: "Deadline missed", message: `${branch.sourceAlias} → ${branch.targetAlias} completed in ${next.time - state.time} ms; deadline is ${branch.deadline} ms.`, modelIds: [branch.id], source: branch.source, counterexample: next.trace });
+      const responseTime = next.time - (state.enteredAt[branch.sourceId] ?? state.time);
+      if (branch.deadline !== undefined && responseTime > branch.deadline)
+        findings.push({ id: `deadline-${branch.id}-${state.steps}`, category: "timing", status: "violated", title: "Deadline missed", message: `${branch.sourceAlias} → ${branch.targetAlias} completed ${responseTime} ms after entering its source state; deadline is ${branch.deadline} ms.`, modelIds: [branch.id], source: branch.source, counterexample: next.trace });
       if (next.time > model.bounds.maxTime || (next.visits[branch.id] || 0) > model.bounds.maxLoopVisits || next.queue.length > model.bounds.maxQueueDepth) {
         boundReached = true;
         continue;

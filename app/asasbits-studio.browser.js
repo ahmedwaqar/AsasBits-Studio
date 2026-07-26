@@ -1067,6 +1067,7 @@ function parseElement(lines, start, existingDiagram, placementIndex) {
   element.properties.attributes = [];
   element.properties.operations = [];
   element.properties.constraints = [];
+  element.properties.behavior = [];
   for (let index = start + 1;index < lines.length; index++) {
     const line = lines[index].trim();
     if (!line || isComment(line))
@@ -1117,6 +1118,10 @@ function parseElement(lines, start, existingDiagram, placementIndex) {
       element.properties.constraints.push(rule);
       continue;
     }
+    if (behaviorProperty) {
+      element.properties.behavior.push(line);
+      continue;
+    }
     if (stereotype) {
       element.stereotype = stereotype[1].trim();
       continue;
@@ -1129,8 +1134,6 @@ function parseElement(lines, start, existingDiagram, placementIndex) {
       element.view.style.textScale = Number(textScale[1]);
       continue;
     }
-    if (behaviorProperty)
-      continue;
     throw new ArchitectureDslError("Unsupported element property", index + 1);
   }
   throw new ArchitectureDslError(`Element ${alias} is missing a closing brace`, start + 1);
@@ -1211,6 +1214,7 @@ function parseArchitectureDsl(source, existingDiagram = null) {
     elements: [],
     relationships: [],
     properties: structuredClone(existingDiagram?.properties || { constraints: [] }),
+    behaviorDeclarations: [],
     view: structuredClone(existingDiagram?.view || { viewport: { x: 0, y: 0, zoom: 1 }, style: { theme: "asasbits", grid: true, layoutMode: "left-right" }, nodes: {}, edges: {} }),
     validationStatus: "unchecked",
     revision: (existingDiagram?.revision || 0) + 1,
@@ -1240,13 +1244,19 @@ function parseArchitectureDsl(source, existingDiagram = null) {
     const relationshipBlock = line.endsWith("{") ? line.slice(0, -1).trim() : line;
     const relationship = parseRelationship(relationshipBlock, index + 1);
     if (relationship) {
+      if (line.endsWith("{")) {
+        const end = skipBehaviorBlock(lines, index);
+        relationship.behavior = lines.slice(index + 1, end).map((value) => value.trim()).filter((value) => value && !isComment(value));
+        index = end;
+      }
       relationshipRows.push(relationship);
-      if (line.endsWith("{"))
-        index = skipBehaviorBlock(lines, index);
       continue;
     }
     if (isBehaviorDeclaration(line)) {
-      index = skipBehaviorBlock(lines, index);
+      const end = skipBehaviorBlock(lines, index);
+      diagram.behaviorDeclarations.push(lines.slice(index, end + 1).map((value) => value.trim()).join(`
+`));
+      index = end;
       continue;
     }
     throw new ArchitectureDslError("Expected a UML entity or relationship declaration", index + 1);
@@ -1269,6 +1279,8 @@ function parseArchitectureDsl(source, existingDiagram = null) {
     if (prior?.id)
       relationship.id = prior.id;
     relationship.taggedValues = { ...prior?.taggedValues || {}, alias: row.authoredAlias || prior?.taggedValues?.alias || `R${diagram.relationships.length + 1}` };
+    if (row.behavior?.length)
+      relationship.taggedValues.behavior = row.behavior;
     relationship.route = structuredClone(prior?.route || relationship.route);
     if (row.sourceSide)
       relationship.route.sourceSide = row.sourceSide;
@@ -1292,7 +1304,11 @@ function serializeArchitectureDsl(diagram) {
     return alias;
   };
   const elementAliases2 = (diagram?.elements || []).map(elementAlias);
-  const lines = [`diagram ${quote(diagram?.name || "System architecture")} {`];
+  const explicitType = diagram?.type ? ` ${diagram.type}` : "";
+  const lines = [`diagram${explicitType} ${quote(diagram?.name || "System architecture")} {`];
+  (diagram?.behaviorDeclarations || []).forEach((declaration) => {
+    lines.push(...String(declaration).split(/\r?\n/).map((line) => `  ${line}`), "");
+  });
   (diagram?.elements || []).forEach((element, index) => {
     const alias = elementAliases2[index];
     const properties = element.properties || {};
@@ -1305,6 +1321,7 @@ function serializeArchitectureDsl(diagram) {
       propertyLines.push(`doc ${quote(properties.documentation)}`);
     if (properties.body && properties.body !== properties.documentation)
       propertyLines.push(`body ${quote(properties.body)}`);
+    (properties.behavior || []).forEach((value) => propertyLines.push(value));
     (properties.constraints || []).forEach((constraint) => {
       propertyLines.push(`constraint ${quote(constraint.name || "Constraint")} {`);
       if (constraint.assertion)
@@ -1328,7 +1345,12 @@ function serializeArchitectureDsl(diagram) {
       return;
     const operator = { association: "--", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--" }[relationship.kind] || "->";
     const prefix = ["association", "dependency", "generalization", "realization", "aggregation", "composition"].includes(relationship.kind) ? "" : `${sourceRelationshipKind(relationship.kind)} `;
-    lines.push(`  ${prefix}${source} ${operator} ${target}${relationship.label ? ` : ${quote(relationship.label)}` : ""}`);
+    const declaration = `  ${prefix}${source} ${operator} ${target}${relationship.label ? ` : ${quote(relationship.label)}` : ""}`;
+    const behavior = relationship.taggedValues?.behavior || [];
+    if (behavior.length)
+      lines.push(`${declaration} {`, ...behavior.map((line) => `    ${line}`), "  }");
+    else
+      lines.push(declaration);
   });
   lines.push("}");
   return lines.join(`
@@ -2006,10 +2028,10 @@ function applyEffect(effect, state) {
     state.variables[match[1]] = Number(current) + (match[2] === "+=" ? 1 : -1) * Number(value);
 }
 function createInitialSimulationState(model) {
-  return { time: 0, active: [...model.initialStateIds], variables: Object.fromEntries(model.variables.map((variable) => [variable.name, variable.initial])), queue: [], resources: Object.fromEntries(model.resources.map((resource) => [resource.name, []])), trace: [], steps: 0, visits: {} };
+  return { time: 0, active: [...model.initialStateIds], enteredAt: Object.fromEntries(model.initialStateIds.map((id2) => [id2, 0])), variables: Object.fromEntries(model.variables.map((variable) => [variable.name, variable.initial])), queue: [], resources: Object.fromEntries(model.resources.map((resource) => [resource.name, []])), trace: [], steps: 0, visits: {} };
 }
 function enabledTransitions(model, state) {
-  return model.transitions.filter((transition) => state.active.includes(transition.sourceId) && (!transition.event || state.queue.some((event) => event.name === transition.event && event.at <= state.time)) && (transition.after === undefined || state.time >= transition.after) && (!transition.guard || evalExpression(transition.guard, state, model, transition.event)) && transition.acquires.every((resource) => (state.resources[resource]?.length || 0) < (model.resources.find((item) => item.name === resource)?.capacity || 1))).sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+  return model.transitions.filter((transition) => state.active.includes(transition.sourceId) && (!transition.event || state.queue.some((event) => event.name === transition.event && event.at <= state.time)) && (transition.after === undefined || state.time - (state.enteredAt[transition.sourceId] || 0) >= transition.after) && (!transition.guard || evalExpression(transition.guard, state, model, transition.event)) && transition.acquires.every((resource) => (state.resources[resource]?.length || 0) < (model.resources.find((item) => item.name === resource)?.capacity || 1))).sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
 }
 function simulationBranches(model, state) {
   const enabled = enabledTransitions(model, state);
@@ -2018,15 +2040,18 @@ function simulationBranches(model, state) {
   const priority = enabled[0].priority;
   return enabled.filter((item) => item.priority === priority);
 }
+function nextSimulationWakeTime(model, state) {
+  const delayed = model.transitions.filter((item) => state.active.includes(item.sourceId) && item.after !== undefined).map((item) => (state.enteredAt[item.sourceId] || 0) + item.after).filter((time) => time > state.time);
+  const queued = state.queue.filter((item) => item.at > state.time).map((item) => item.at);
+  return Math.min(...delayed, ...queued);
+}
 function stepSimulation(model, input, transitionId) {
   const state = structuredClone(input);
   let candidates = simulationBranches(model, state);
   if (transitionId)
     candidates = candidates.filter((candidate) => candidate.id === transitionId);
   if (!candidates.length) {
-    const future = model.transitions.filter((item) => state.active.includes(item.sourceId) && item.after !== undefined && item.after > state.time).map((item) => item.after);
-    const queued = state.queue.filter((item) => item.at > state.time).map((item) => item.at);
-    const nextTime = Math.min(...future, ...queued);
+    const nextTime = nextSimulationWakeTime(model, state);
     if (Number.isFinite(nextTime)) {
       state.time = nextTime;
       return stepSimulation(model, state, transitionId);
@@ -2050,13 +2075,15 @@ function stepSimulation(model, input, transitionId) {
   state.queue.sort((a, b) => a.at - b.at || b.priority - a.priority || a.stableId.localeCompare(b.stableId));
   state.time += transition.duration;
   state.active = state.active.filter((id2) => id2 !== transition.sourceId).concat(transition.targetId);
+  delete state.enteredAt[transition.sourceId];
+  state.enteredAt[transition.targetId] = state.time;
   state.steps++;
   state.visits[transition.id] = (state.visits[transition.id] || 0) + 1;
   state.trace.push({ index: state.trace.length, time: state.time, transitionId: transition.id, sourceId: transition.sourceId, targetId: transition.targetId, event: transition.event, variables: structuredClone(state.variables), message: `${transition.sourceAlias} → ${transition.targetAlias}`, source: transition.source });
   return state;
 }
 function stateKey(state) {
-  return JSON.stringify([state.time, [...state.active].sort(), state.variables, state.queue, state.resources]);
+  return JSON.stringify([state.time, [...state.active].sort(), state.enteredAt, state.variables, state.queue, state.resources]);
 }
 function hashText(source) {
   let hash = 2166136261;
@@ -2121,6 +2148,13 @@ function analyzeBehavior(model, diagnostics = [], options = {}) {
     }
     const branches = simulationBranches(model, state);
     if (!branches.length) {
+      const nextTime = nextSimulationWakeTime(model, state);
+      if (Number.isFinite(nextTime) && nextTime <= model.bounds.maxTime) {
+        const advanced = structuredClone(state);
+        advanced.time = nextTime;
+        queue.push(advanced);
+        continue;
+      }
       if (!state.active.every((id2) => model.finalStateIds.includes(id2)))
         findings.push({ id: `deadlock-${hashText(key)}`, category: "reachability", status: "violated", title: "Deadlock or unexpected terminal configuration", message: `Execution stopped at ${state.time} ms outside a final node.`, modelIds: state.active, counterexample: state.trace });
       continue;
@@ -2137,8 +2171,9 @@ function analyzeBehavior(model, diagnostics = [], options = {}) {
     for (const branch of branches) {
       const next = stepSimulation(model, state, branch.id);
       exploredTransitions++;
-      if (branch.deadline !== undefined && next.time - state.time > branch.deadline)
-        findings.push({ id: `deadline-${branch.id}-${state.steps}`, category: "timing", status: "violated", title: "Deadline missed", message: `${branch.sourceAlias} → ${branch.targetAlias} completed in ${next.time - state.time} ms; deadline is ${branch.deadline} ms.`, modelIds: [branch.id], source: branch.source, counterexample: next.trace });
+      const responseTime = next.time - (state.enteredAt[branch.sourceId] ?? state.time);
+      if (branch.deadline !== undefined && responseTime > branch.deadline)
+        findings.push({ id: `deadline-${branch.id}-${state.steps}`, category: "timing", status: "violated", title: "Deadline missed", message: `${branch.sourceAlias} → ${branch.targetAlias} completed ${responseTime} ms after entering its source state; deadline is ${branch.deadline} ms.`, modelIds: [branch.id], source: branch.source, counterexample: next.trace });
       if (next.time > model.bounds.maxTime || (next.visits[branch.id] || 0) > model.bounds.maxLoopVisits || next.queue.length > model.bounds.maxQueueDepth) {
         boundReached = true;
         continue;
@@ -2474,11 +2509,9 @@ var architectureVerification = null;
 var simulationModel = null;
 var simulationState = null;
 var simulationDiagnostics = [];
-var simulationReport = null;
-var simulationWorker = null;
 var simulationRunning = false;
 var simulationTimer = null;
-var simulationRequestId = "";
+var simulationPlayback = { mode: "idle", speed: 1, diagramId: "", traversedRelationshipId: "", completedRelationshipIds: [], eligibleBranchIds: [], changedData: [], message: "" };
 var $ = (selector, parent = document) => parent.querySelector(selector);
 var $$ = (selector, parent = document) => [...parent.querySelectorAll(selector)];
 var esc2 = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
@@ -2669,6 +2702,8 @@ function requestedWorkspaceId() {
 }
 function requestedView() {
   const view = new URLSearchParams(location.search).get("view");
+  if (view === "simulation")
+    return "architecture";
   return featureById(view)?.id || "overview";
 }
 function activeView() {
@@ -2983,7 +3018,6 @@ function projectArtifactDefinitions() {
     { id: "diagram-svg", label: "Active UML diagram · SVG", fileName: `${diagramSlug}.svg`, type: "image/svg+xml", content: () => renderSvg(diagram, { includeMetadata: true }) },
     { id: "diagram-json", label: "Active UML diagram · JSON", fileName: `${diagramSlug}.diagram.json`, type: "application/json", content: () => json(diagram) },
     { id: "architecture-verification", label: "Architecture verification report", fileName: `${diagramSlug}-verification.json`, type: "application/json", available: Boolean(architectureVerification), content: () => json(architectureVerification) },
-    { id: "behavior-analysis", label: "Behavior analysis report", fileName: `${diagramSlug}-behavior-analysis.json`, type: "application/json", available: Boolean(simulationReport), content: () => json(simulationReport) },
     { id: "fault-tree", label: "Fault tree DSL", fileName: "fault-tree.ft", type: "text/plain", content: () => state.faultTree.dsl },
     { id: "hazards", label: "Hazard catalogue · JSON", fileName: "hazards.json", type: "application/json", content: () => json(state.hazards) },
     { id: "requirements", label: "Safety requirements · JSON", fileName: "requirements.json", type: "application/json", content: () => json(state.requirements) },
@@ -3726,6 +3760,16 @@ function setActiveArchitectureDiagram(diagram) {
     state.architecture.diagrams.push(diagram);
   state.architecture.activeDiagramId = diagram.id;
 }
+function invalidateSimulationPlayback(message = "") {
+  simulationRunning = false;
+  if (simulationTimer)
+    clearTimeout(simulationTimer);
+  simulationTimer = null;
+  simulationModel = null;
+  simulationState = null;
+  simulationDiagnostics = [];
+  simulationPlayback = { ...simulationPlayback, mode: "idle", diagramId: "", traversedRelationshipId: "", completedRelationshipIds: [], eligibleBranchIds: [], changedData: [], message };
+}
 function invalidateArchitectureVerification() {
   architectureVerification = null;
 }
@@ -3766,6 +3810,7 @@ function applyArchitectureSource(source = $("#plantuml-source").value, { remembe
     parsed.source = source;
     delete parsed.sourceDraft;
     setActiveArchitectureDiagram(parsed);
+    invalidateSimulationPlayback("Model changed. Run simulation to start again.");
     invalidateArchitectureVerification();
     if (architectureSelectedId && !parsed.elements.some((element) => element.id === architectureSelectedId) && !parsed.relationships.some((rel) => `edge:${rel.id}` === architectureSelectedId))
       architectureSelectedId = "";
@@ -3795,6 +3840,7 @@ function mutateArchitecture(mutator, { updateSource = true } = {}) {
   rememberArchitecture();
   const diagram = structuredClone(activeArchitectureDiagram());
   mutator(diagram);
+  invalidateSimulationPlayback("Model changed. Run simulation to start again.");
   diagram.revision = (diagram.revision || 0) + 1;
   invalidateArchitectureVerification();
   setActiveArchitectureDiagram(diagram);
@@ -3870,6 +3916,58 @@ function scheduleArchitectureInspectorRefresh(delay = 260) {
     renderFaultTreeBuilder();
   }, delay);
 }
+function isDynamicSimulationDiagram(diagram = activeArchitectureDiagram()) {
+  return ["state", "state-machine", "statemachine", "activity", "sequence"].includes(String(diagram.type || "").toLowerCase());
+}
+function addSimulationToken(edge, className, label = "") {
+  const path = edge.querySelector(".edge-path");
+  const svg = edge.ownerSVGElement;
+  if (!path || !svg)
+    return;
+  const namespace = "http://www.w3.org/2000/svg";
+  const token = document.createElementNS(namespace, "circle");
+  token.setAttribute("class", className);
+  token.setAttribute("r", className.includes("data") ? "7" : "9");
+  const motion = document.createElementNS(namespace, "animateMotion");
+  motion.setAttribute("path", path.getAttribute("d") || "");
+  motion.setAttribute("dur", `${Math.max(0.16, 0.65 / simulationPlayback.speed)}s`);
+  motion.setAttribute("fill", "freeze");
+  token.append(motion);
+  edge.append(token);
+  if (label) {
+    const text = document.createElementNS(namespace, "text");
+    text.setAttribute("class", "simulation-data-label");
+    text.setAttribute("x", "12");
+    text.setAttribute("y", "-12");
+    text.textContent = label.length > 34 ? `${label.slice(0, 31)}…` : label;
+    const labelMotion = document.createElementNS(namespace, "animateMotion");
+    labelMotion.setAttribute("path", path.getAttribute("d") || "");
+    labelMotion.setAttribute("dur", `${Math.max(0.16, 0.65 / simulationPlayback.speed)}s`);
+    labelMotion.setAttribute("fill", "freeze");
+    text.append(labelMotion);
+    edge.append(text);
+  }
+}
+function applySimulationOverlay(stage) {
+  if (!simulationState || simulationPlayback.diagramId !== activeArchitectureDiagram().id)
+    return;
+  const select = (kind, id2) => stage.querySelector(`.uml-${kind}[data-id="${CSS.escape(id2)}"]`);
+  simulationState.active.forEach((id2) => {
+    const node = select("node", id2);
+    node?.classList.add("simulation-active");
+    if (simulationModel?.finalStateIds.includes(id2))
+      node?.classList.add("simulation-final");
+  });
+  simulationPlayback.completedRelationshipIds.forEach((id2) => select("edge", id2)?.classList.add("simulation-completed"));
+  simulationPlayback.eligibleBranchIds.forEach((id2) => select("edge", id2)?.classList.add("simulation-eligible"));
+  const traversing = select("edge", simulationPlayback.traversedRelationshipId);
+  if (traversing) {
+    traversing.classList.add("simulation-traversing");
+    addSimulationToken(traversing, "simulation-control-token");
+    if (simulationPlayback.changedData.length)
+      addSimulationToken(traversing, "simulation-data-token", simulationPlayback.changedData.join(" · "));
+  }
+}
 function renderArchitectureCanvas() {
   const diagram = activeArchitectureDiagram();
   const stage = $("#architecture-stage");
@@ -3886,6 +3984,7 @@ function renderArchitectureCanvas() {
       targetSide: architectureConnection.targetSide
     } : null
   });
+  applySimulationOverlay(stage);
 }
 function applyArchitecturePaneSizes() {
   const grid = $("#architecture-view .architecture-native-grid");
@@ -3917,6 +4016,7 @@ function renderDetachedArchitecture() {
   $("#architecture-detached-title").textContent = diagram.name || "Diagram";
   const stage = $("#architecture-detached-stage");
   stage.innerHTML = renderSvg(diagram, { includeMetadata: true });
+  applySimulationOverlay(stage);
   const svg = stage.querySelector("svg");
   if (svg) {
     svg.style.transform = `scale(${detachedArchitectureZoom})`;
@@ -5038,8 +5138,9 @@ function renderArchitecture() {
   $("#architecture-connector-kind").innerHTML = UML_RELATIONSHIP_KINDS.map((kind) => `<option value="${esc2(kind)}" ${kind === architectureConnectorKind ? "selected" : ""}>${esc2(kind.replace(/([A-Z])/g, " $1"))}</option>`).join("");
   $("#architecture-zoom-value").textContent = `${Math.round(architectureZoom * 100)}%`;
   const validationClass = validation.status === "valid" ? "valid" : validation.status === "warning" ? "warning" : "error";
-  $("#architecture-validation").className = validationClass;
+  $("#architecture-validation").className = `canvas-status ${validationClass}`;
   $("#architecture-validation").textContent = validation.warnings.length ? `${validation.warnings.length} model warning${validation.warnings.length === 1 ? "" : "s"}` : "Valid UML architecture";
+  renderArchitectureSimulationUI();
   const plantumlEditor = $("#plantuml-source");
   if (document.activeElement !== plantumlEditor)
     plantumlEditor.value = diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram);
@@ -5332,8 +5433,7 @@ function renderWorkspaceControls() {
   document.title = `${active.name} | AsasBits Studio`;
 }
 function selectedSimulationDiagram() {
-  const selectedId = $("#simulation-diagram")?.value || state.architecture.activeDiagramId;
-  return state.architecture.diagrams.find((diagram) => diagram.id === selectedId) || activeArchitectureDiagram();
+  return activeArchitectureDiagram();
 }
 function simulationSource(diagram = selectedSimulationDiagram()) {
   return diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram);
@@ -5358,131 +5458,163 @@ function compileSimulation(reset = false) {
     simulationState = createInitialSimulationState(simulationModel);
   return compiled;
 }
-function simulationModelLabel(id2) {
-  const diagram = selectedSimulationDiagram();
-  const element = diagram.elements.find((item) => item.id === id2);
-  const relationship = diagram.relationships.find((item) => item.id === id2);
-  return element?.taggedValues?.alias || element?.name || relationship?.label || relationship?.kind || id2;
+function renderArchitectureSimulationUI() {
+  const diagram = activeArchitectureDiagram();
+  const available = isDynamicSimulationDiagram(diagram);
+  if (simulationPlayback.diagramId && simulationPlayback.diagramId !== diagram.id)
+    invalidateSimulationPlayback();
+  const runButtons = [$("#architecture-simulation-run"), $("#architecture-detached-simulation-run")].filter(Boolean);
+  runButtons.forEach((button) => {
+    button.textContent = simulationRunning ? "Pause" : simulationPlayback.mode === "complete" ? "Run again" : "Run";
+    button.disabled = !available;
+  });
+  $("#architecture-simulation-step").disabled = !available;
+  $("#architecture-simulation-reset").disabled = !available;
+  const speed = $("#architecture-simulation-speed");
+  if (speed && document.activeElement !== speed)
+    speed.value = String(simulationPlayback.speed);
+  const time = `${simulationState?.time || 0} ms`;
+  $("#architecture-simulation-time").textContent = time;
+  $("#architecture-detached-simulation-time").textContent = time;
+  const status = $("#architecture-validation");
+  const blocking = simulationDiagnostics.find((item) => item.severity === "error");
+  status.classList.toggle("is-actionable", Boolean(blocking?.source?.line || blocking?.modelIds?.[0]));
+  $(".architecture-canvas-card").classList.toggle("simulation-blocked", simulationPlayback.mode === "blocked" || simulationPlayback.mode === "invalid");
+  if (!available) {
+    simulationPlayback.mode = "unavailable";
+    status.className = "canvas-status warning";
+    status.textContent = "No executable behavior in this structural diagram";
+  } else if (blocking) {
+    status.className = "canvas-status error is-actionable";
+    status.textContent = `${blocking.code} · ${blocking.message}`;
+  } else if (simulationPlayback.mode !== "idle") {
+    const messages = {
+      idle: "",
+      ready: "Ready to simulate",
+      running: "Simulation running",
+      paused: "Simulation paused",
+      "awaiting-choice": "Choose a highlighted transition",
+      complete: "Simulation completed",
+      blocked: "Simulation stopped: no enabled transition",
+      invalid: "Model is not executable",
+      unavailable: "No executable behavior"
+    };
+    status.className = `canvas-status ${["blocked", "invalid"].includes(simulationPlayback.mode) ? "error" : simulationPlayback.mode === "awaiting-choice" ? "warning" : "valid"}`;
+    status.textContent = simulationPlayback.message || messages[simulationPlayback.mode];
+  }
 }
-function renderSimulation() {
-  const diagrams = state.architecture.diagrams || [];
-  const selector = $("#simulation-diagram");
-  const selected = selector?.value || state.architecture.activeDiagramId;
-  selector.innerHTML = diagrams.map((diagram) => `<option value="${esc2(diagram.id)}" ${diagram.id === selected ? "selected" : ""}>${esc2(diagram.name)} · ${esc2(diagram.type)}</option>`).join("");
-  $("#simulation-seed").value = String(state.simulator.seed || 1);
+function resetSimulation() {
+  invalidateSimulationPlayback();
+  const diagram = activeArchitectureDiagram();
+  if (!isDynamicSimulationDiagram(diagram)) {
+    simulationPlayback.mode = "unavailable";
+    renderArchitecture();
+    renderDetachedArchitecture();
+    return false;
+  }
   try {
-    compileSimulation(false);
+    const compiled = compileSimulation(true);
+    simulationPlayback = { ...simulationPlayback, mode: compiled.diagnostics.some((item) => item.severity === "error") ? "invalid" : "ready", diagramId: diagram.id, message: "" };
   } catch (error) {
     simulationModel = null;
     simulationState = null;
     simulationDiagnostics = [{ code: "BEH-COMPILE", severity: "error", message: error.message || "Compilation failed.", modelIds: [] }];
+    simulationPlayback = { ...simulationPlayback, mode: "invalid", diagramId: diagram.id, message: "Model is not executable" };
   }
-  const model = simulationModel;
-  const runtime = simulationState;
-  if (model) {
-    const values = { "simulation-max-states": model.bounds.maxStates, "simulation-max-transitions": model.bounds.maxTransitions, "simulation-max-time": model.bounds.maxTime, "simulation-wall-clock": model.bounds.wallClockMs };
-    for (const [id2, value] of Object.entries(values))
-      if (document.activeElement !== $(`#${id2}`))
-        $(`#${id2}`).value = String(state.simulator.bounds?.[id2.replace("simulation-", "").replace(/-([a-z])/g, (_, char) => char.toUpperCase())] || value);
-  }
-  const fatal = simulationDiagnostics.some((item) => item.severity === "error");
-  $("#simulation-engine-status").className = `status ${fatal ? "draft" : model ? "verified" : "planned"}`;
-  $("#simulation-engine-status").textContent = fatal ? "Not executable" : model ? "Ready" : "Not compiled";
-  $("#simulation-time").textContent = `${runtime?.time || 0} ms`;
-  $("#simulation-runtime-state").innerHTML = runtime && model ? [
-    ["Active states / tokens", runtime.active.map(simulationModelLabel).join(", ") || "None"],
-    ["Variables", JSON.stringify(runtime.variables, null, 2)],
-    ["Pending events", runtime.queue.map((event) => `${event.at} ms · ${event.name}`).join(`
-`) || "None"],
-    ["Held resources", Object.entries(runtime.resources).filter(([, owners]) => owners.length).map(([name, owners]) => `${name}: ${owners.map(simulationModelLabel).join(", ")}`).join(`
-`) || "None"]
-  ].map(([label, value]) => `<div class="simulation-state"><strong>${esc2(label)}</strong><code>${esc2(value)}</code></div>`).join("") : `<p class="verification-empty">Compile an executable behavioral diagram to inspect runtime state.</p>`;
-  const branches = runtime && model ? simulationBranches(model, runtime) : [];
-  $("#simulation-branches").innerHTML = branches.length ? branches.map((branch) => `<button class="simulation-branch" data-simulation-branch="${esc2(branch.id)}"><strong>${esc2(branch.sourceAlias)} → ${esc2(branch.targetAlias)}</strong><small>${branch.event ? `on ${esc2(branch.event)} · ` : ""}priority ${branch.priority} · duration ${branch.duration} ms</small></button>`).join("") : `<p class="verification-empty">${runtime?.active.every((id2) => model?.finalStateIds.includes(id2)) ? "Execution completed in a final node." : "No transition is currently enabled."}</p>`;
-  $("#simulation-preflight-count").textContent = String(simulationDiagnostics.length);
-  $("#simulation-diagnostics").innerHTML = simulationDiagnostics.length ? simulationDiagnostics.map((item) => `<button class="simulation-diagnostic ${esc2(item.severity)}" data-simulation-source-line="${item.source?.line || ""}" data-simulation-model="${esc2(item.modelIds?.[0] || "")}"><strong>${esc2(item.code)} · ${esc2(item.message)}</strong><small>${esc2(item.requiredInformation || item.suggestion || item.explanation || "")}${item.source?.line ? ` · line ${item.source.line}:${item.source.column}` : ""}</small></button>`).join("") : `<p class="verification-empty">No preflight findings. The model is executable within its declared semantics.</p>`;
-  $("#simulation-trace").innerHTML = runtime?.trace.length ? runtime.trace.map((step) => `<button class="simulation-trace-step" data-simulation-source-line="${step.source?.line || ""}" data-simulation-model="${esc2(step.transitionId)}"><strong>${step.index + 1} · ${esc2(step.message)}</strong><small>${step.time} ms${step.event ? ` · ${esc2(step.event)}` : ""}</small></button>`).join("") : `<p class="verification-empty">Step or run the model to produce a replayable trace.</p>`;
-  renderSimulationReport();
+  renderArchitecture();
+  renderDetachedArchitecture();
+  return simulationPlayback.mode !== "invalid";
 }
-function renderSimulationReport() {
-  $("#simulation-export-json").disabled = !simulationReport;
-  $("#simulation-export-html").disabled = !simulationReport;
-  if (!simulationReport)
-    return;
-  const report = simulationReport;
-  $("#simulation-progress").className = "simulation-summary";
-  $("#simulation-progress").innerHTML = `<span><strong>${report.summary.passed}</strong> passed</span><span><strong>${report.summary.violated}</strong> violated</span><span><strong>${report.summary.invalidModel}</strong> invalid</span><span><strong>${report.summary.inconclusive}</strong> inconclusive</span><span>${report.coverage.exploredStates} states · ${report.coverage.exploredTransitions} transitions · ${report.coverage.elapsedMs} ms</span>`;
-  $("#simulation-findings").innerHTML = report.findings.map((item) => `<button class="simulation-finding ${esc2(item.status)}" data-simulation-source-line="${item.source?.line || ""}" data-simulation-model="${esc2(item.modelIds?.[0] || "")}"><strong>${esc2(item.status)} · ${esc2(item.title)}</strong><small>${esc2(item.message)}${item.counterexample?.length ? ` · ${item.counterexample.length}-step counterexample` : ""}</small></button>`).join("") || `<p class="verification-empty">No findings were produced.</p>`;
-}
-function resetSimulation() {
-  simulationRunning = false;
-  if (simulationTimer)
-    clearTimeout(simulationTimer);
-  compileSimulation(true);
-  renderSimulation();
+function simulationBranchesIncludingNextWake(model, state2) {
+  const current = simulationBranches(model, state2);
+  if (current.length)
+    return current;
+  const delayed = model.transitions.filter((item) => state2.active.includes(item.sourceId) && item.after !== undefined).map((item) => (state2.enteredAt[item.sourceId] || 0) + item.after).filter((time) => time > state2.time);
+  const queued = state2.queue.filter((item) => item.at > state2.time).map((item) => item.at);
+  const wakeTime = Math.min(...delayed, ...queued);
+  if (!Number.isFinite(wakeTime))
+    return current;
+  state2.time = wakeTime;
+  return simulationBranches(model, state2);
 }
 function executeSimulationStep(transitionId) {
-  if (!simulationModel || !simulationState)
-    compileSimulation(true);
+  if ((!simulationModel || !simulationState) && !resetSimulation())
+    return false;
   if (!simulationModel || !simulationState || simulationDiagnostics.some((item) => item.severity === "error"))
+    return false;
+  const branches = simulationBranchesIncludingNextWake(simulationModel, simulationState);
+  if (!transitionId && branches.length > 1) {
+    simulationRunning = false;
+    simulationPlayback = { ...simulationPlayback, mode: "awaiting-choice", eligibleBranchIds: branches.map((item) => item.id), traversedRelationshipId: "", message: "Choose a highlighted transition" };
+    renderArchitecture();
+    renderDetachedArchitecture();
+    return false;
+  }
+  const before = simulationState;
+  const beforeTraceLength = before.trace.length;
+  const next = stepSimulation(simulationModel, before, transitionId);
+  simulationState = next;
+  const trace = next.trace.at(-1);
+  if (next.trace.length > beforeTraceLength && trace) {
+    const transition = simulationModel.transitions.find((item) => item.id === trace.transitionId);
+    const changedVariables = Object.keys(next.variables).filter((key) => before.variables[key] !== next.variables[key]).map((key) => `${key}=${String(next.variables[key])}`);
+    const data = [...changedVariables, ...trace.event ? [`event ${trace.event}`] : [], ...(transition?.emits || []).map((event) => `emit ${event}`)];
+    simulationPlayback = {
+      ...simulationPlayback,
+      mode: "paused",
+      diagramId: simulationModel.diagramId,
+      traversedRelationshipId: trace.transitionId,
+      completedRelationshipIds: [...new Set([...simulationPlayback.completedRelationshipIds, trace.transitionId])],
+      eligibleBranchIds: [],
+      changedData: data,
+      message: `${trace.message} · ${trace.time} ms`
+    };
+  } else {
+    simulationRunning = false;
+    simulationPlayback = { ...simulationPlayback, mode: "blocked", traversedRelationshipId: "", eligibleBranchIds: [], changedData: [], message: "Simulation stopped: no enabled transition" };
+  }
+  if (next.active.length && next.active.every((id2) => simulationModel.finalStateIds.includes(id2))) {
+    simulationRunning = false;
+    simulationPlayback.mode = "complete";
+    simulationPlayback.message = `Simulation completed at ${next.time} ms`;
+  } else if (simulationRunning)
+    simulationPlayback.mode = "running";
+  renderArchitecture();
+  renderDetachedArchitecture();
+  return next.trace.length > beforeTraceLength;
+}
+function runSimulationTick() {
+  if (!simulationRunning || !simulationModel || !simulationState)
     return;
-  simulationState = stepSimulation(simulationModel, simulationState, transitionId);
-  renderSimulation();
+  const branches = simulationBranches(simulationModel, simulationState);
+  if (branches.length > 1) {
+    executeSimulationStep();
+    return;
+  }
+  executeSimulationStep();
+  if (!simulationRunning || !simulationState || simulationState.steps >= simulationModel.bounds.maxTransitions)
+    return;
+  simulationTimer = setTimeout(runSimulationTick, Math.max(160, 650 / simulationPlayback.speed));
 }
 function runSimulation() {
   if (simulationRunning) {
     simulationRunning = false;
     if (simulationTimer)
       clearTimeout(simulationTimer);
-    renderSimulation();
+    simulationPlayback.mode = "paused";
+    renderArchitecture();
+    renderDetachedArchitecture();
     return;
   }
+  if (!simulationState || simulationPlayback.mode === "complete" || simulationPlayback.mode === "blocked") {
+    if (!resetSimulation())
+      return;
+  }
+  if (!simulationModel || !simulationState)
+    return;
   simulationRunning = true;
-  $("#simulation-run-btn").textContent = "Pause";
-  const tick = () => {
-    if (!simulationRunning || !simulationModel || !simulationState)
-      return;
-    const before = simulationState.steps;
-    executeSimulationStep();
-    if (!simulationRunning || !simulationState || simulationState.steps === before || simulationState.steps >= simulationModel.bounds.maxTransitions) {
-      simulationRunning = false;
-      $("#simulation-run-btn").textContent = "Run";
-      return;
-    }
-    simulationTimer = setTimeout(tick, 80);
-  };
-  tick();
-}
-function exploreSimulation() {
-  const compiled = compileSimulation(true);
-  simulationReport = null;
-  simulationRequestId = crypto.randomUUID();
-  simulationWorker?.terminate();
-  simulationWorker = new Worker("app/simulation-worker.browser.js", { type: "module" });
-  $("#simulation-explore-btn").disabled = true;
-  $("#simulation-cancel-btn").disabled = false;
-  $("#simulation-progress").className = "simulation-progress";
-  $("#simulation-progress").textContent = "";
-  simulationWorker.onmessage = (event) => {
-    if (event.data.requestId !== simulationRequestId)
-      return;
-    if (event.data.type === "progress")
-      $("#simulation-progress").title = `${event.data.progress.exploredStates} states explored`;
-    if (event.data.type === "result") {
-      simulationReport = event.data.report;
-      simulationModel = event.data.model;
-      $("#simulation-explore-btn").disabled = false;
-      $("#simulation-cancel-btn").disabled = true;
-      renderSimulation();
-    }
-    if (event.data.type === "error") {
-      $("#simulation-progress").className = "verification-empty";
-      $("#simulation-progress").textContent = event.data.message;
-      $("#simulation-explore-btn").disabled = false;
-      $("#simulation-cancel-btn").disabled = true;
-    }
-  };
-  simulationWorker.postMessage({ type: "analyze", requestId: simulationRequestId, source: simulationSource(), diagram: selectedSimulationDiagram(), seed: Number($("#simulation-seed").value) || 1, bounds: compiled.model.bounds });
+  simulationPlayback.mode = "running";
+  runSimulationTick();
 }
 function focusSimulationSource(line, modelId = "") {
   const diagram = selectedSimulationDiagram();
@@ -5496,24 +5628,12 @@ function focusSimulationSource(line, modelId = "") {
   editor.focus();
   editor.setSelectionRange(start, start + (lines[line - 1]?.length || 0));
 }
-function downloadSimulationReport(kind) {
-  if (!simulationReport)
-    return;
-  const report = simulationReport;
-  const slug = report.model.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "behavior";
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc2(report.model.name)} behavior analysis</title><style>body{font:14px system-ui;margin:40px;color:#17211f}.finding{border:1px solid #ccd5d2;border-left:5px solid #64748b;margin:10px 0;padding:12px}.violated,.invalid-model{border-left-color:#b42318}.passed{border-left-color:#16836f}.inconclusive{border-left-color:#b7791f}</style></head><body><h1>${esc2(report.model.name)} bounded behavior analysis</h1><p>${esc2(report.generatedAt)} · ${report.coverage.exploredStates} states · ${esc2(report.completeness)}</p>${report.findings.map((item) => `<section class="finding ${esc2(item.status)}"><strong>${esc2(item.status)} · ${esc2(item.title)}</strong><p>${esc2(item.message)}</p></section>`).join("")}<h2>Limitations</h2><ul>${report.limitations.map((item) => `<li>${esc2(item)}</li>`).join("")}</ul></body></html>`;
-  const blob = new Blob([kind === "json" ? JSON.stringify(report, null, 2) : html], { type: kind === "json" ? "application/json" : "text/html" });
-  const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `${slug}-behavior-analysis.${kind}` });
-  link.click();
-  URL.revokeObjectURL(link.href);
-}
 var FEATURES = [
   { id: "overview", title: "Overview", icon: "⌂", render: renderMetrics },
   { id: "training", title: "Training", icon: "★", render: renderTraining },
   { id: "notepad", title: "Engineering notes", icon: "✎", render: renderNotepad },
   { id: "workflow", title: "Engineering workflow", icon: "↳", render: renderWorkflow },
   { id: "architecture", title: "Architecture", icon: "⌘", render: renderArchitecture },
-  { id: "simulation", title: "Simulation", icon: "▶", render: renderSimulation },
   { id: "situations", title: "Operational situations", icon: "◎", render: () => renderCatalog("situations") },
   { id: "hazards", title: "Hazard catalogue", icon: "◇", render: () => renderCatalog("hazards") },
   { id: "sil", title: "AMR SIL assessment", icon: "▱", render: renderSil },
@@ -6510,6 +6630,14 @@ $("#architecture-stage").addEventListener("click", (event) => {
   }
   const edge = eventElement(event).closest(".uml-edge");
   const node = eventElement(event).closest(".uml-node");
+  if (edge?.dataset.id && simulationPlayback.mode === "awaiting-choice" && simulationPlayback.eligibleBranchIds.includes(edge.dataset.id)) {
+    simulationRunning = true;
+    simulationPlayback.mode = "running";
+    if (executeSimulationStep(edge.dataset.id) && simulationRunning)
+      simulationTimer = setTimeout(() => runSimulationTick(), Math.max(160, 650 / simulationPlayback.speed));
+    event.preventDefault();
+    return;
+  }
   architectureSelectedId = edge?.dataset.id ? `edge:${edge.dataset.id}` : node?.dataset.id || "";
   renderArchitecture();
 });
@@ -6742,6 +6870,7 @@ attachArchitectureSplitter("architecture-palette-splitter", "palette");
 attachArchitectureSplitter("architecture-inspector-splitter", "inspector");
 $("#plantuml-source").addEventListener("input", () => {
   invalidateArchitectureVerification();
+  invalidateSimulationPlayback("Model changed. Run simulation to start again.");
   renderArchitectureVerification();
   plantumlCompletionIndex = 0;
   architectureSourceDraft = $("#plantuml-source").value;
@@ -6984,52 +7113,34 @@ $("#fault-tree-analysis").addEventListener("click", (event) => {
   if (target)
     focusFaultTreeLine(Number(target.dataset.faultTreeGoToLine));
 });
-$("#simulation-reset-btn").addEventListener("click", resetSimulation);
-$("#simulation-step-btn").addEventListener("click", () => executeSimulationStep());
-$("#simulation-run-btn").addEventListener("click", runSimulation);
-$("#simulation-explore-btn").addEventListener("click", exploreSimulation);
-$("#simulation-cancel-btn").addEventListener("click", () => {
-  simulationWorker?.postMessage({ type: "cancel" });
-  simulationWorker?.terminate();
-  simulationWorker = null;
-  $("#simulation-explore-btn").disabled = false;
-  $("#simulation-cancel-btn").disabled = true;
-  $("#simulation-progress").className = "verification-empty";
-  $("#simulation-progress").textContent = "Analysis cancelled. No completeness claim was produced.";
+$("#architecture-simulation-reset").addEventListener("click", resetSimulation);
+$("#architecture-simulation-step").addEventListener("click", () => {
+  simulationRunning = false;
+  if (simulationTimer)
+    clearTimeout(simulationTimer);
+  executeSimulationStep();
 });
-$("#simulation-diagram").addEventListener("change", (event) => {
-  state.architecture.activeDiagramId = event.target.value;
-  simulationState = null;
-  simulationReport = null;
-  persistState();
-  renderSimulation();
+$("#architecture-simulation-run").addEventListener("click", runSimulation);
+$("#architecture-detached-simulation-run").addEventListener("click", runSimulation);
+$("#architecture-simulation-speed").addEventListener("change", (event) => {
+  simulationPlayback.speed = Math.max(0.5, Math.min(4, Number(event.target.value) || 1));
+  renderArchitecture();
+  renderDetachedArchitecture();
 });
-$("#simulation-seed").addEventListener("change", (event) => {
-  state.simulator.seed = Math.max(1, Number(event.target.value) || 1);
-  persistState();
+$("#architecture-validation").addEventListener("click", () => {
+  const diagnostic2 = simulationDiagnostics.find((item) => item.severity === "error");
+  if (diagnostic2)
+    focusSimulationSource(Number(diagnostic2.source?.line || 1), diagnostic2.modelIds?.[0] || "");
 });
-$("#simulation-view").addEventListener("change", (event) => {
-  const target = event.target;
-  const keys = { "simulation-max-states": "maxStates", "simulation-max-transitions": "maxTransitions", "simulation-max-time": "maxTime", "simulation-wall-clock": "wallClockMs" };
-  const key = keys[target.id];
-  if (!key)
+$("#architecture-detached-stage").addEventListener("click", (event) => {
+  const edge = eventElement(event).closest(".uml-edge");
+  if (!edge?.dataset.id || simulationPlayback.mode !== "awaiting-choice" || !simulationPlayback.eligibleBranchIds.includes(edge.dataset.id))
     return;
-  state.simulator.bounds[key] = Math.max(1, Number(target.value) || 1);
-  simulationState = null;
-  simulationReport = null;
-  persistState();
-  renderSimulation();
+  simulationRunning = true;
+  simulationPlayback.mode = "running";
+  if (executeSimulationStep(edge.dataset.id) && simulationRunning)
+    simulationTimer = setTimeout(runSimulationTick, Math.max(160, 650 / simulationPlayback.speed));
 });
-$("#simulation-view").addEventListener("click", (event) => {
-  const branch = eventElement(event).closest("[data-simulation-branch]");
-  if (branch)
-    executeSimulationStep(branch.dataset.simulationBranch);
-  const source = eventElement(event).closest("[data-simulation-source-line]");
-  if (source?.dataset.simulationSourceLine)
-    focusSimulationSource(Number(source.dataset.simulationSourceLine), source.dataset.simulationModel || "");
-});
-$("#simulation-export-json").addEventListener("click", () => downloadSimulationReport("json"));
-$("#simulation-export-html").addEventListener("click", () => downloadSimulationReport("html"));
 $("#export-btn").addEventListener("click", async () => {
   const source = $("#plantuml-source").value;
   if (!applyArchitectureSource(source, { remember: false }))

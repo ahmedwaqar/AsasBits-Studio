@@ -962,22 +962,40 @@ try {
     assert(!await evaluate(`/\bat\s+-?\d|\bsize\s+\d/.test(document.querySelector("#plantuml-source").value)`), "UML DSL exposed canvas geometry in source");
   });
 
-  await test("UML simulator preflights, steps, and explores behavior in a worker", async () => {
+  await test("UML simulation runs directly on the architecture canvas", async () => {
     await fill("#plantuml-source", 'diagram state "Stop behavior" {\n  variable stopped: boolean = false shared\n  guarantee "eventually[<= 100 ms] stopped == true"\n  bounds {\n    maxStates 100\n    maxTransitions 200\n    maxTime 500 ms\n    maxLoopVisits 10\n    maxQueueDepth 10\n    wallClock 1 s\n  }\n  architectureLimits {\n    scheduling deterministic-priority\n    capacity 1\n    eventLatency 0 ms\n    sharedResourcePolicy mutex\n    concurrency 1\n  }\n  initialState "Initial" as INITIAL\n  state "Running" as RUNNING\n  finalState "Stopped" as STOPPED\n  controlFlow INITIAL -> RUNNING {\n    duration 1 ms\n    priority 10\n  }\n  controlFlow RUNNING -> STOPPED {\n    guard "stopped == false"\n    effect "stopped = true"\n    writes stopped\n    duration 5 ms\n    deadline 10 ms\n  }\n}');
     await sleep(350);
-    await click('[data-view="simulation"]');
-    await evaluate(`compileSimulation(true); renderSimulation();`);
-    assert(await evaluate(`document.querySelector("#simulation-engine-status").textContent`) === "Ready", `behavior model did not pass simulator preflight: ${await evaluate(`JSON.stringify(simulationDiagnostics)`)}`);
+    assert(await count('[data-view="simulation"]') === 0, "separate Simulation navigation is still present");
+    assert(await count("#simulation-view") === 0, "separate Simulation workspace is still present");
+    assert(await evaluate(`(() => { history.replaceState({}, "", "?view=simulation"); const result = requestedView(); history.replaceState({}, "", "?view=architecture"); return result; })()`) === "architecture", "legacy Simulation links do not redirect to Architecture");
+    await click("#architecture-simulation-reset");
+    assert(await evaluate(`document.querySelector("#architecture-validation").textContent`) === "Ready to simulate", `behavior model did not pass canvas preflight: ${await evaluate(`JSON.stringify(simulationDiagnostics)`)}`);
     assert(await evaluate(`simulationDiagnostics.every(item => item.severity !== "error")`), "executable behavior has blocking diagnostics");
-    await click("#simulation-step-btn");
-    await click("#simulation-step-btn");
+    assert(await count("#architecture-stage .uml-node.simulation-active") === 1, "initial execution token is not visible on the canvas");
+    await click("#architecture-simulation-step");
+    assert(await count("#architecture-stage .uml-edge.simulation-traversing") === 1, "traversed control-flow connector is not highlighted");
+    assert(await count("#architecture-stage .simulation-control-token animateMotion") === 1, "animated control token is not attached to the traversed connector");
+    assert(await count("#architecture-stage .uml-node.simulation-active") === 1, "active state highlight did not advance");
+    await click("#architecture-simulation-step");
     assert(await evaluate(`simulationState.variables.stopped`) === true, "simulation did not apply the transition effect");
     assert(await evaluate(`simulationState.trace.length`) === 2, "simulation trace did not record deterministic steps");
-    await click("#simulation-explore-btn");
-    await retry(async () => { assert(await evaluate(`simulationReport?.format`) === "asasbits-behavior-analysis", "worker analysis did not return a versioned report"); });
-    assert(await evaluate(`simulationReport.coverage.exploredStates`) > 0, "bounded exploration did not report state coverage");
-    assert(await evaluate(`simulationReport.limitations.some(item => item.includes("within the reported bounds"))`), "analysis report does not disclose bounded completeness");
-    await click('[data-view="architecture"]');
+    assert(await count("#architecture-stage .simulation-data-token") === 1, "changed data is not visualized on the connector");
+    assert(await evaluate(`document.querySelector("#architecture-validation").textContent.includes("completed")`), "final simulation outcome is not shown on the canvas");
+    await click("#architecture-simulation-reset");
+    assert(await evaluate(`simulationState.trace.length`) === 0, "Reset did not clear transient playback state");
+    await evaluate(`mutateArchitecture(diagram => { diagram.elements.find(element => element.taggedValues.alias === "RUNNING").name = "Operational monitoring"; });`);
+    assert(await evaluate(`simulationState === null && simulationPlayback.mode === "idle"`), "canvas model edit did not reset simulation playback");
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('state "Operational monitoring" as RUNNING')`), "canvas model edit did not synchronize the changed element to DSL");
+    assert(await evaluate(`["variable stopped:", "guarantee ", "bounds {", "architectureLimits {", 'guard "stopped == false"', 'effect "stopped = true"', "deadline 10 ms"].every(text => document.querySelector("#plantuml-source").value.includes(text))`), "canvas model edit discarded executable DSL semantics");
+    assert(await evaluate(`compileBehaviorModel(document.querySelector("#plantuml-source").value, activeArchitectureDiagram()).diagnostics.every(item => item.severity !== "error")`), "regenerated DSL no longer compiles for simulation");
+    await fill("#plantuml-source", 'diagram state "Branch behavior" {\n  architectureLimits {\n    scheduling deterministic-priority\n    capacity 1\n    eventLatency 0 ms\n    sharedResourcePolicy mutex\n    concurrency 1\n  }\n  initialState "Initial" as INITIAL\n  finalState "Safe" as SAFE\n  finalState "Stopped" as STOPPED\n  controlFlow INITIAL -> SAFE {\n    priority 1\n  }\n  controlFlow INITIAL -> STOPPED {\n    priority 1\n  }\n}');
+    await sleep(350);
+    await click("#architecture-simulation-reset");
+    await click("#architecture-simulation-step");
+    assert(await evaluate(`simulationPlayback.mode`) === "awaiting-choice", "nondeterministic simulation did not pause for a canvas choice");
+    assert(await count("#architecture-stage .uml-edge.simulation-eligible") === 2, "valid nondeterministic branches are not highlighted");
+    await evaluate(`document.querySelector("#architecture-stage .uml-edge.simulation-eligible").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+    assert(await evaluate(`simulationState.trace.length`) === 1, "clicking a highlighted connector did not select the branch");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
     await sleep(350);
   });
@@ -1032,6 +1050,8 @@ try {
   });
 
   await test("architecture canvas fits, detaches, and resizes its panes", async () => {
+    assert(await evaluate(`(() => { const card = document.querySelector(".architecture-canvas-card"); const tools = document.querySelector(".canvas-topline"); return card.scrollWidth <= card.clientWidth + 1 && tools.scrollWidth <= tools.clientWidth + 1; })()`), "canvas controls overflow their pane");
+    assert(await evaluate(`(() => { const card = document.querySelector(".architecture-canvas-card").getBoundingClientRect(); const inspector = document.querySelector(".architecture-inspector").getBoundingClientRect(); return inspector.top >= card.bottom - 1 || card.right <= inspector.left + 1; })()`), "canvas overlaps the inspector pane");
     await evaluate(`architectureZoom = 2.5; renderArchitecture();`);
     await click("#architecture-fit-btn");
     assert(await evaluate(`architectureZoom`) < 2.5, "Fit did not resize the complete diagram into the canvas");

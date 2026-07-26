@@ -89,6 +89,7 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
   element.properties.attributes = [];
   element.properties.operations = [];
   element.properties.constraints = [];
+  element.properties.behavior = [];
   for (let index = start + 1; index < lines.length; index++) {
     const line = lines[index].trim();
     if (!line || isComment(line)) continue;
@@ -126,6 +127,7 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
       element.properties.constraints.push(rule);
       continue;
     }
+    if (behaviorProperty) { element.properties.behavior.push(line); continue; }
     if (stereotype) { element.stereotype = stereotype[1].trim(); continue; }
     if (member) {
       (member[1].includes("(") ? element.properties.operations : element.properties.attributes).push(member[1]);
@@ -135,7 +137,6 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
       element.view.style.textScale = Number(textScale[1]);
       continue;
     }
-    if (behaviorProperty) continue;
     throw new ArchitectureDslError("Unsupported element property", index + 1);
   }
   throw new ArchitectureDslError(`Element ${alias} is missing a closing brace`, start + 1);
@@ -208,6 +209,7 @@ export function parseArchitectureDsl(source: string, existingDiagram = null) {
     elements: [],
     relationships: [],
     properties: structuredClone(existingDiagram?.properties || { constraints: [] }),
+    behaviorDeclarations: [],
     view: structuredClone(existingDiagram?.view || { viewport: { x: 0, y: 0, zoom: 1 }, style: { theme: "asasbits", grid: true, layoutMode: "left-right" }, nodes: {}, edges: {} }),
     validationStatus: "unchecked",
     revision: (existingDiagram?.revision || 0) + 1,
@@ -232,12 +234,18 @@ export function parseArchitectureDsl(source: string, existingDiagram = null) {
     const relationshipBlock = line.endsWith("{") ? line.slice(0, -1).trim() : line;
     const relationship = parseRelationship(relationshipBlock, index + 1);
     if (relationship) {
+      if (line.endsWith("{")) {
+        const end = skipBehaviorBlock(lines, index);
+        (relationship as any).behavior = lines.slice(index + 1, end).map(value => value.trim()).filter(value => value && !isComment(value));
+        index = end;
+      }
       relationshipRows.push(relationship);
-      if (line.endsWith("{")) index = skipBehaviorBlock(lines, index);
       continue;
     }
     if (isBehaviorDeclaration(line)) {
-      index = skipBehaviorBlock(lines, index);
+      const end = skipBehaviorBlock(lines, index);
+      diagram.behaviorDeclarations.push(lines.slice(index, end + 1).map(value => value.trim()).join("\n"));
+      index = end;
       continue;
     }
     throw new ArchitectureDslError("Expected a UML entity or relationship declaration", index + 1);
@@ -255,6 +263,7 @@ export function parseArchitectureDsl(source: string, existingDiagram = null) {
     const prior = existingRelationships.find(rel => row.authoredAlias ? String(rel.taggedValues?.alias || "").toLowerCase() === row.authoredAlias.toLowerCase() : rel.kind === row.kind && rel.source === sourceId && rel.target === targetId);
     if (prior?.id) relationship.id = prior.id;
     relationship.taggedValues = { ...(prior?.taggedValues || {}), alias: row.authoredAlias || prior?.taggedValues?.alias || `R${diagram.relationships.length + 1}` };
+    if (row.behavior?.length) relationship.taggedValues.behavior = row.behavior;
     relationship.route = structuredClone(prior?.route || relationship.route);
     if (row.sourceSide) relationship.route.sourceSide = row.sourceSide;
     if (row.targetSide) relationship.route.targetSide = row.targetSide;
@@ -276,7 +285,11 @@ export function serializeArchitectureDsl(diagram) {
     return alias;
   };
   const elementAliases = (diagram?.elements || []).map(elementAlias);
-  const lines = [`diagram ${quote(diagram?.name || "System architecture")} {`];
+  const explicitType = diagram?.type ? ` ${diagram.type}` : "";
+  const lines = [`diagram${explicitType} ${quote(diagram?.name || "System architecture")} {`];
+  (diagram?.behaviorDeclarations || []).forEach(declaration => {
+    lines.push(...String(declaration).split(/\r?\n/).map(line => `  ${line}`), "");
+  });
   (diagram?.elements || []).forEach((element, index) => {
     const alias = elementAliases[index];
     const properties = element.properties || {};
@@ -286,6 +299,7 @@ export function serializeArchitectureDsl(diagram) {
     (properties.operations || []).forEach(value => propertyLines.push(value));
     if (properties.documentation) propertyLines.push(`doc ${quote(properties.documentation)}`);
     if (properties.body && properties.body !== properties.documentation) propertyLines.push(`body ${quote(properties.body)}`);
+    (properties.behavior || []).forEach(value => propertyLines.push(value));
     (properties.constraints || []).forEach(constraint => {
       propertyLines.push(`constraint ${quote(constraint.name || "Constraint")} {`);
       if (constraint.assertion) propertyLines.push(`  assert ${quote(constraint.assertion)}`);
@@ -303,7 +317,10 @@ export function serializeArchitectureDsl(diagram) {
     if (!source || !target) return;
     const operator = ({ association: "--", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--" })[relationship.kind] || "->";
     const prefix = ["association", "dependency", "generalization", "realization", "aggregation", "composition"].includes(relationship.kind) ? "" : `${sourceRelationshipKind(relationship.kind)} `;
-    lines.push(`  ${prefix}${source} ${operator} ${target}${relationship.label ? ` : ${quote(relationship.label)}` : ""}`);
+    const declaration = `  ${prefix}${source} ${operator} ${target}${relationship.label ? ` : ${quote(relationship.label)}` : ""}`;
+    const behavior = relationship.taggedValues?.behavior || [];
+    if (behavior.length) lines.push(`${declaration} {`, ...behavior.map(line => `    ${line}`), "  }");
+    else lines.push(declaration);
   });
   lines.push("}");
   return lines.join("\n");
