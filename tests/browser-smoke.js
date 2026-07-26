@@ -1002,8 +1002,12 @@ try {
     await click("#architecture-simulation-step");
     assert(await evaluate(`simulationPlayback.mode`) === "awaiting-choice", "nondeterministic simulation did not pause for a canvas choice");
     assert(await count("#architecture-stage .uml-edge.simulation-eligible") === 2, "valid nondeterministic branches are not highlighted");
+    const traceBeforeBranchClick = await evaluate(`simulationState.trace.length`);
     await evaluate(`document.querySelector("#architecture-stage .uml-edge.simulation-eligible").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
-    assert(await evaluate(`simulationState.trace.length`) === 1, "clicking a highlighted connector did not select the branch");
+    assert(await evaluate(`simulationState.trace.length`) === traceBeforeBranchClick, "clicking a highlighted connector advanced the simulation");
+    assert(await count("#architecture-stage .uml-edge.simulation-branch-selected") === 1, "clicking a branch did not select it visually");
+    await click("#architecture-simulation-step");
+    assert(await evaluate(`simulationState.trace.length`) === traceBeforeBranchClick + 1, "Step did not execute the selected branch");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
     await sleep(350);
   });

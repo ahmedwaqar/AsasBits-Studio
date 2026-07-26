@@ -275,8 +275,8 @@ let simulationTimer: ReturnType<typeof setTimeout> | null = null;
 type SimulationPlaybackMode = "idle" | "ready" | "running" | "paused" | "awaiting-choice" | "complete" | "blocked" | "invalid" | "unavailable";
 let simulationPlayback: {
   mode: SimulationPlaybackMode; speed: number; diagramId: string; traversedRelationshipId: string;
-  completedRelationshipIds: string[]; eligibleBranchIds: string[]; changedData: string[]; message: string;
-} = { mode: "idle", speed: 1, diagramId: "", traversedRelationshipId: "", completedRelationshipIds: [], eligibleBranchIds: [], changedData: [], message: "" };
+  completedRelationshipIds: string[]; eligibleBranchIds: string[]; selectedBranchId: string; changedData: string[]; message: string;
+} = { mode: "idle", speed: 1, diagramId: "", traversedRelationshipId: "", completedRelationshipIds: [], eligibleBranchIds: [], selectedBranchId: "", changedData: [], message: "" };
 
 // Shared DOM and presentation helpers.
 const $ = <T extends Element = any>(selector: string, parent: ParentNode = document): T => parent.querySelector(selector) as T;
@@ -1215,7 +1215,7 @@ function invalidateSimulationPlayback(message = "") {
   simulationModel = null;
   simulationState = null;
   simulationDiagnostics = [];
-  simulationPlayback = { ...simulationPlayback, mode: "idle", diagramId: "", traversedRelationshipId: "", completedRelationshipIds: [], eligibleBranchIds: [], changedData: [], message };
+  simulationPlayback = { ...simulationPlayback, mode: "idle", diagramId: "", traversedRelationshipId: "", completedRelationshipIds: [], eligibleBranchIds: [], selectedBranchId: "", changedData: [], message };
 }
 function invalidateArchitectureVerification() { architectureVerification = null; }
 function syncArchitectureContext(diagram = activeArchitectureDiagram(), { updateSource = true } = {}) {
@@ -1372,6 +1372,7 @@ function applySimulationOverlay(stage: HTMLElement) {
   });
   simulationPlayback.completedRelationshipIds.forEach(id => select("edge", id)?.classList.add("simulation-completed"));
   simulationPlayback.eligibleBranchIds.forEach(id => select("edge", id)?.classList.add("simulation-eligible"));
+  if (simulationPlayback.selectedBranchId) select("edge", simulationPlayback.selectedBranchId)?.classList.add("simulation-branch-selected");
   const traversing = select("edge", simulationPlayback.traversedRelationshipId);
   if (traversing) {
     traversing.classList.add("simulation-traversing");
@@ -2718,15 +2719,16 @@ function executeSimulationStep(transitionId?: string) {
   if ((!simulationModel || !simulationState) && !resetSimulation()) return false;
   if (!simulationModel || !simulationState || simulationDiagnostics.some(item => item.severity === "error")) return false;
   const branches = simulationBranchesIncludingNextWake(simulationModel, simulationState);
-  if (!transitionId && branches.length > 1) {
+  const selectedTransitionId = transitionId || (branches.some(branch => branch.id === simulationPlayback.selectedBranchId) ? simulationPlayback.selectedBranchId : "");
+  if (!selectedTransitionId && branches.length > 1) {
     simulationRunning = false;
-    simulationPlayback = { ...simulationPlayback, mode: "awaiting-choice", eligibleBranchIds: branches.map(item => item.id), traversedRelationshipId: "", message: "Choose a highlighted transition" };
+    simulationPlayback = { ...simulationPlayback, mode: "awaiting-choice", eligibleBranchIds: branches.map(item => item.id), selectedBranchId: "", traversedRelationshipId: "", message: "Select a highlighted transition, then press Run or Step" };
     renderArchitecture(); renderDetachedArchitecture();
     return false;
   }
   const before = simulationState;
   const beforeTraceLength = before.trace.length;
-  const next = stepSimulation(simulationModel, before, transitionId);
+  const next = stepSimulation(simulationModel, before, selectedTransitionId || transitionId);
   simulationState = next;
   const trace = next.trace.at(-1);
   if (next.trace.length > beforeTraceLength && trace) {
@@ -2736,11 +2738,11 @@ function executeSimulationStep(transitionId?: string) {
     simulationPlayback = {
       ...simulationPlayback, mode: "paused", diagramId: simulationModel.diagramId, traversedRelationshipId: trace.transitionId,
       completedRelationshipIds: [...new Set([...simulationPlayback.completedRelationshipIds, trace.transitionId])],
-      eligibleBranchIds: [], changedData: data, message: `${trace.message} · ${trace.time} ms`
+      eligibleBranchIds: [], selectedBranchId: "", changedData: data, message: `${trace.message} · ${trace.time} ms`
     };
   } else {
     simulationRunning = false;
-    simulationPlayback = { ...simulationPlayback, mode: "blocked", traversedRelationshipId: "", eligibleBranchIds: [], changedData: [], message: "Simulation stopped: no enabled transition" };
+    simulationPlayback = { ...simulationPlayback, mode: "blocked", traversedRelationshipId: "", eligibleBranchIds: [], selectedBranchId: "", changedData: [], message: "Simulation stopped: no enabled transition" };
   }
   if (next.active.length && next.active.every(id => simulationModel!.finalStateIds.includes(id))) {
     simulationRunning = false;
@@ -3451,9 +3453,10 @@ $("#architecture-stage").addEventListener("click", event => {
   const edge = eventElement(event).closest<HTMLElement>(".uml-edge");
   const node = eventElement(event).closest<HTMLElement>(".uml-node");
   if (edge?.dataset.id && simulationPlayback.mode === "awaiting-choice" && simulationPlayback.eligibleBranchIds.includes(edge.dataset.id)) {
-    simulationRunning = true;
-    simulationPlayback.mode = "running";
-    if (executeSimulationStep(edge.dataset.id) && simulationRunning) simulationTimer = setTimeout(() => runSimulationTick(), Math.max(160, 650 / simulationPlayback.speed));
+    simulationPlayback.selectedBranchId = edge.dataset.id;
+    simulationPlayback.message = "Branch selected. Press Run or Step to execute it.";
+    renderArchitecture();
+    renderDetachedArchitecture();
     event.preventDefault();
     return;
   }
@@ -3891,9 +3894,10 @@ $("#architecture-validation").addEventListener("click", () => {
 $("#architecture-detached-stage").addEventListener("click", event => {
   const edge = eventElement(event).closest<HTMLElement>(".uml-edge");
   if (!edge?.dataset.id || simulationPlayback.mode !== "awaiting-choice" || !simulationPlayback.eligibleBranchIds.includes(edge.dataset.id)) return;
-  simulationRunning = true;
-  simulationPlayback.mode = "running";
-  if (executeSimulationStep(edge.dataset.id) && simulationRunning) simulationTimer = setTimeout(runSimulationTick, Math.max(160, 650 / simulationPlayback.speed));
+  simulationPlayback.selectedBranchId = edge.dataset.id;
+  simulationPlayback.message = "Branch selected. Press Run or Step to execute it.";
+  renderArchitecture();
+  renderDetachedArchitecture();
 });
 
 // Portable project export.
