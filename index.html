@@ -38,6 +38,8 @@
               <button type="button" id="import-workspace-btn">Open</button>
               <button type="button" id="open-workspace-tab-btn">Open in new tab</button>
               <button type="button" id="export-btn">Save</button>
+              <button type="button" id="save-as-btn">Save As…</button>
+              <button type="button" id="save-artifact-btn">Save Artifact…</button>
               <button type="button" id="close-workspace-btn">Close workspace</button>
               <button type="button" id="delete-workspace-btn">Delete</button>
             </div>
@@ -473,10 +475,12 @@
               <select id="architecture-palette-group" title="Palette group"></select>
               <div id="architecture-palette"></div>
             </aside>
+            <div class="architecture-splitter" id="architecture-palette-splitter" role="separator" aria-label="Resize UML palette" aria-orientation="vertical" tabindex="0"></div>
             <section class="architecture-canvas-card">
-              <div class="canvas-topline"><div id="architecture-validation">Validation pending</div><div class="zoom-tools"><label class="connector-tool"><span>Connector</span><select id="architecture-connector-kind" title="Connector type"></select></label><button class="icon-btn" id="architecture-zoom-out" title="Zoom out">−</button><span id="architecture-zoom-value">100%</span><button class="icon-btn" id="architecture-zoom-in" title="Zoom in">+</button></div></div>
+              <div class="canvas-topline"><div id="architecture-validation">Validation pending</div><div class="zoom-tools"><label class="connector-tool"><span>Connector</span><select id="architecture-connector-kind" title="Connector type"></select></label><button class="button secondary small" id="architecture-fit-btn" title="Fit complete diagram into the canvas">Fit</button><button class="button secondary small" id="architecture-detach-btn" title="Open a larger detached diagram view">Detach</button><button class="icon-btn" id="architecture-zoom-out" title="Zoom out">−</button><span id="architecture-zoom-value">100%</span><button class="icon-btn" id="architecture-zoom-in" title="Zoom in">+</button></div></div>
               <div class="architecture-canvas" id="architecture-canvas"><div class="architecture-stage" id="architecture-stage"></div></div>
             </section>
+            <div class="architecture-splitter" id="architecture-inspector-splitter" role="separator" aria-label="Resize UML inspector" aria-orientation="vertical" tabindex="0"></div>
             <aside class="architecture-inspector">
               <section class="component-panel native">
                 <div class="card-header"><div><p class="eyebrow">Architecture context</p><h3>Components in scope</h3></div><span class="count-badge" id="component-count">0</span></div>
@@ -506,6 +510,17 @@
           </div>
         </section>
       </section>
+
+      <dialog id="architecture-detached-dialog" class="architecture-detached-dialog">
+        <div class="architecture-detached-shell">
+          <div class="architecture-detached-toolbar">
+            <div><strong id="architecture-detached-title">Diagram</strong><span>Detached read-only view</span></div>
+            <div class="toolbar-actions"><button class="button secondary small" id="architecture-detached-fit">Fit</button><button class="button secondary small" id="architecture-detached-fullscreen">Full screen</button><button class="button secondary small" data-close-dialog>Close</button></div>
+          </div>
+          <div class="architecture-detached-canvas" id="architecture-detached-canvas"><div id="architecture-detached-stage"></div></div>
+          <div class="architecture-dialog-resize-hint">Drag the lower-right edge to resize this window</div>
+        </div>
+      </dialog>
     </main>
 
     <dialog id="row-dialog">
@@ -525,6 +540,18 @@
           <div id="custom-row-fields" class="form-grid wide"></div>
         </div>
         <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save failure mode</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="save-artifact-dialog">
+      <form method="dialog" id="save-artifact-form">
+        <div class="dialog-header"><div><p class="eyebrow">Workspace artifact</p><h2>Save project data</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <p class="dialog-copy">Save a diagram, analysis report, or structured project dataset into the workspace’s <code>artifacts</code> folder.</p>
+        <div class="form-grid">
+          <label class="wide"><span>Artifact</span><select name="kind" id="save-artifact-kind"></select></label>
+          <label class="wide"><span>File name</span><input name="fileName" id="save-artifact-file-name" required /></label>
+        </div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save artifact</button></div>
       </form>
     </dialog>
 

@@ -131,14 +131,100 @@ try {
   await test("File > New creates and activates a blank named workspace", async () => {
     const original = await evaluate(`document.querySelector("#workspace-select").value`);
     const before = await count("#workspace-select option");
-    await evaluate(`window.prompt = () => "Packaging line project";`);
+    await evaluate(`(() => {
+      window.prompt = () => "Packaging line project";
+      window.__workspaceWrites = [];
+      window.__artifactWrites = [];
+      const writable = (name, collection) => ({ write: async content => collection.push({ name, content }), close: async () => {} });
+      const directory = {
+        name: "Packaging Workspace",
+        queryPermission: async () => "granted",
+        getFileHandle: async name => ({ createWritable: async () => writable(name, window.__workspaceWrites) }),
+        getDirectoryHandle: async name => ({
+          name,
+          getFileHandle: async fileName => ({ createWritable: async () => writable(fileName, window.__artifactWrites) })
+        })
+      };
+      window.showDirectoryPicker = async () => directory;
+      storeDirectoryHandle = async (workspaceId, handle) => { directoryHandles.set(workspaceId, handle); };
+    })()`);
     await click("#workspace-menu-btn");
     await click("#new-workspace-btn");
+    await retry(async () => { assert(await evaluate(`window.__workspaceWrites.length`) === 1, "New did not create the project file"); });
     assert(await count("#workspace-select option") === before + 1, "New did not create a workspace");
-    assert(await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`) === "Packaging line project", "New workspace did not become active");
+    assert((await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`)).includes("Packaging line project"), "New workspace did not become active");
+    assert(await evaluate(`activeWorkspace().storage.directoryName`) === "Packaging Workspace", "New did not retain the workspace folder");
+    assert(await evaluate(`window.__workspaceWrites[0].name`) === "packaging-line-project.asasbits.json", "New created the wrong project file");
     assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", "New workspace did not start blank");
     assert(await count("#hazards-grid .catalog-card") === 0, "New workspace inherited hazard data");
     await fill("#workspace-select", original);
+  });
+
+  await test("Save As relocates a project and Save Artifact writes project data inside its workspace", async () => {
+    const original = await evaluate(`document.querySelector("#workspace-select").value`);
+    const packaging = await evaluate(`[...document.querySelectorAll("#workspace-select option")].find(option => option.textContent.includes("Packaging line project")).value`);
+    await fill("#workspace-select", packaging);
+    await evaluate(`(() => {
+      window.prompt = (_message, value) => value || "Packaging line project";
+      const relocated = {
+        name: "Reviewed Projects",
+        queryPermission: async () => "granted",
+        getFileHandle: async name => ({ createWritable: async () => ({ write: async content => window.__workspaceWrites.push({ name, content }), close: async () => {} }) }),
+        getDirectoryHandle: async name => ({
+          name,
+          getFileHandle: async fileName => ({ createWritable: async () => ({ write: async content => window.__artifactWrites.push({ name: fileName, content }), close: async () => {} }) })
+        })
+      };
+      window.showDirectoryPicker = async () => relocated;
+    })()`);
+    await click("#workspace-menu-btn");
+    await click("#save-as-btn");
+    await retry(async () => { assert(await evaluate(`activeWorkspace().storage.directoryName`) === "Reviewed Projects", "Save As did not relocate the project workspace"); });
+    await click("#workspace-menu-btn");
+    await click("#save-artifact-btn");
+    await fill("#save-artifact-kind", "hazards");
+    await fill("#save-artifact-file-name", "reviewed-hazards.json");
+    await click("#save-artifact-form .primary");
+    await retry(async () => { assert(await evaluate(`window.__artifactWrites.some(item => item.name === "reviewed-hazards.json")`), "Save Artifact did not write project data into the artifacts folder"); });
+    assert(await evaluate(`Array.isArray(JSON.parse(window.__artifactWrites.find(item => item.name === "reviewed-hazards.json").content))`), "saved project artifact does not contain structured JSON");
+    await fill("#workspace-select", original);
+    await evaluate(`(() => {
+      const project = workspaceRegistry.workspaces.find(workspace => workspace.name === "Packaging line project");
+      workspaceRegistry.workspaces = workspaceRegistry.workspaces.filter(workspace => workspace.id !== project?.id);
+      if (project) setTabWorkspaceIds(tabWorkspaceIds().filter(id => id !== project.id));
+      persistRegistry();
+      renderWorkspaceControls();
+    })()`);
+  });
+
+  await test("Open restores a project from its workspace directory", async () => {
+    const original = await evaluate(`document.querySelector("#workspace-select").value`);
+    await evaluate(`(() => {
+      const envelope = projectEnvelope();
+      delete envelope.workspace.id;
+      envelope.workspace.name = "Reopened directory project";
+      const text = JSON.stringify(envelope);
+      const projectHandle = { kind: "file", name: "reopened-directory-project.asasbits.json", getFile: async () => new File([text], "reopened-directory-project.asasbits.json", { type: "application/json" }) };
+      const directory = {
+        name: "Existing Workspace",
+        queryPermission: async () => "granted",
+        values: async function* () { yield projectHandle; },
+        getFileHandle: async () => projectHandle
+      };
+      window.showDirectoryPicker = async () => directory;
+      storeDirectoryHandle = async (workspaceId, handle) => { directoryHandles.set(workspaceId, handle); };
+    })()`);
+    await click("#workspace-menu-btn");
+    await click("#import-workspace-btn");
+    await retry(async () => { assert(await evaluate(`activeWorkspace().name`) === "Reopened directory project", "Open did not activate the project found in the workspace"); });
+    assert(await evaluate(`activeWorkspace().storage.directoryName`) === "Existing Workspace", "Open did not bind the restored project to its workspace folder");
+    await fill("#workspace-select", original);
+    await evaluate(`(() => {
+      const project = workspaceRegistry.workspaces.find(workspace => workspace.name === "Reopened directory project");
+      workspaceRegistry.workspaces = workspaceRegistry.workspaces.filter(workspace => workspace.id !== project?.id);
+      if (project) setTabWorkspaceIds(tabWorkspaceIds().filter(id => id !== project.id));
+      persistRegistry(); renderWorkspaceControls();
+    })()`);
   });
 
   await test("projects can open in independent browser tabs", async () => {
@@ -191,7 +277,7 @@ try {
     assert(await evaluate(`document.querySelector("#workspace-menu").hidden`), "file menu should start closed");
     await click("#workspace-menu-btn");
     assert(!await evaluate(`document.querySelector("#workspace-menu").hidden`), "file menu did not open");
-    assert(await evaluate(`[...document.querySelectorAll("#workspace-menu button")].map(button => button.textContent).join(",")`) === "New,Open,Open in new tab,Save,Close workspace,Delete", "file menu does not contain the project actions");
+    assert(await evaluate(`[...document.querySelectorAll("#workspace-menu button")].map(button => button.textContent).join(",")`) === "New,Open,Open in new tab,Save,Save As…,Save Artifact…,Close workspace,Delete", "file menu does not contain the project actions");
     await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     assert(await evaluate(`document.querySelector("#workspace-menu").hidden`), "Escape did not close the file menu");
   });
@@ -200,10 +286,21 @@ try {
     await click('[data-view="architecture"]');
     const existingSource = await evaluate(`document.querySelector("#plantuml-source").value`);
     await fill("#plantuml-source", existingSource.replace(/\n}\s*$/, '\n  # Explicit save test\n}'));
-    await evaluate(`HTMLAnchorElement.prototype.click = function () { window.__download = this.download; };`);
+    await evaluate(`(() => {
+      window.prompt = (_message, value) => value || "Cobot safety case";
+      const saveDirectory = {
+        name: "Cobot Workspace",
+        queryPermission: async () => "granted",
+        getFileHandle: async name => ({ createWritable: async () => ({ write: async content => window.__workspaceWrites.push({ name, content }), close: async () => {} }) })
+      };
+      window.showDirectoryPicker = async () => saveDirectory;
+      storeDirectoryHandle = async (workspaceId, handle) => { directoryHandles.set(workspaceId, handle); };
+    })()`);
+    const writesBefore = await evaluate(`window.__workspaceWrites.length`);
     await click("#export-btn");
+    await retry(async () => { assert(await evaluate(`window.__workspaceWrites.length`) === writesBefore + 1, `Save did not write the project file: ${await evaluate(`window.__lastAlert || activeWorkspace().storage?.directoryName || "no status"`)}`); });
     assert(await evaluate(`JSON.parse(localStorage.getItem("safeguard-workspaces-v1")).workspaces.find(workspace => workspace.id === sessionStorage.getItem("safeguard-active-workspace-v1")).data.architecture.diagrams[0].source.includes("Explicit save test")`), "save did not preserve UML DSL editor text");
-    assert(await evaluate(`window.__download`) === "cobot-safety-case.asasbits.json", "save did not download the project file");
+    assert(await evaluate(`JSON.parse(window.__workspaceWrites.at(-1).content).workspace.data.architecture.diagrams[0].source.includes("Explicit save test")`), "workspace project file did not preserve UML DSL editor text");
   });
 
   await test("workspace manager deletes the active project and keeps a blank fallback", async () => {
@@ -216,7 +313,7 @@ try {
     await click("#delete-workspace-btn");
     assert(await count("#workspace-select option") === 1, "deleting the final workspace did not create a blank fallback");
     assert(await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`) === "Untitled workspace", "blank fallback workspace is missing");
-    assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", "blank fallback workspace contains architecture data");
+    assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", `blank fallback workspace contains architecture data: ${await evaluate(`JSON.stringify({ count: document.querySelector("#component-count").textContent, components: state.components, workspaces: workspaceRegistry.workspaces.map(item => item.name) })`)}`);
     await evaluate(`workspaceRegistry = structuredClone(window.__workspaceSnapshot); persistRegistry(); switchWorkspace(workspaceRegistry.workspaces[0].id);`);
   });
 
@@ -934,6 +1031,25 @@ try {
     assert(await count("#architecture-layout-btn") === 0, "redundant Layout button is still present");
   });
 
+  await test("architecture canvas fits, detaches, and resizes its panes", async () => {
+    await evaluate(`architectureZoom = 2.5; renderArchitecture();`);
+    await click("#architecture-fit-btn");
+    assert(await evaluate(`architectureZoom`) < 2.5, "Fit did not resize the complete diagram into the canvas");
+    assert(await evaluate(`document.querySelector("#architecture-zoom-value").textContent`) === `${Math.round(await evaluate(`architectureZoom`) * 100)}%`, "Fit did not update the visible zoom value");
+    await click("#architecture-detach-btn");
+    assert(await evaluate(`document.querySelector("#architecture-detached-dialog").open`), "Detach did not open the large diagram viewer");
+    assert(await count("#architecture-detached-stage svg") === 1, "detached viewer did not render the active diagram");
+    await click("#architecture-detached-fit");
+    assert(await evaluate(`detachedArchitectureZoom`) > 0, "detached Fit did not calculate a valid scale");
+    await click("#architecture-detached-dialog [data-close-dialog]");
+    const paletteBefore = await evaluate(`architecturePaneSizes.palette`);
+    await evaluate(`document.querySelector("#architecture-palette-splitter").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))`);
+    assert(await evaluate(`architecturePaneSizes.palette`) === paletteBefore + 10, "palette splitter did not resize the workbench");
+    assert(await evaluate(`JSON.parse(localStorage.getItem("asasbits-architecture-pane-sizes")).palette`) === paletteBefore + 10, "resized pane width was not persisted");
+    assert(await evaluate(`getComputedStyle(document.querySelector("#architecture-palette-splitter")).cursor`) === "col-resize", "pane splitter is not exposed as a mouse resize control");
+    await evaluate(`architectureZoom = 1; renderArchitecture(); document.querySelector("#architecture-canvas").scrollTo(0, 0);`);
+  });
+
   await test("real-time software elements preserve AADL, AUTOSAR, and UML semantics", async () => {
     await fill("#plantuml-source", 'diagram "Runtime architecture" {\n  process "Brake application" as BRAKE_PROCESS\n  thread "Wheel-speed acquisition" as SPEED_THREAD\n  task "10 ms control task" as CONTROL_TASK\n  executable "brake-control.elf" as BRAKE_ELF\n  BRAKE_PROCESS *-- SPEED_THREAD : "contains"\n  SPEED_THREAD ..> CONTROL_TASK : "mapped to"\n  CONTROL_TASK ..> BRAKE_ELF : "implemented by"\n}');
     await sleep(350);
@@ -1365,10 +1481,7 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
     assert(await count("#assurance-board .assurance-record-group") === 9, "legacy workspace did not receive lifecycle assurance data");
   });
 
-  await test("save initiates JSON download", async () => {
-    await evaluate(`HTMLAnchorElement.prototype.click = function () { window.__download = this.download; };`);
-    await click("#export-btn");
-    assert(await evaluate(`window.__download`) === "cobot-safety-case.asasbits.json", "save project file did not initiate expected portable JSON download");
+  await test("project files retain the portable versioned envelope", async () => {
     assert(await evaluate(`projectEnvelope().format`) === "asasbits-studio-workspace", "export envelope format is missing");
     assert(await evaluate(`parseProject(JSON.stringify({ ...projectEnvelope(), format: "safeguard-safety-workspace" })).name`) === "Cobot safety case", "legacy project format is no longer supported");
     assert(await evaluate(`projectEnvelope().version`) === 1, "export envelope version is missing");

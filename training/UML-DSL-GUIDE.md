@@ -197,6 +197,10 @@ The DSL has no position or size syntax. The Architecture editor owns presentatio
 - Mouse dragging adjusts a shape interactively.
 - Inspector fields provide exact X, Y, width, and height values.
 - Connector endpoints can be dragged and reconnected directly on the canvas.
+- **Fit** calculates a zoom level that places the complete diagram inside the current canvas.
+- **Detach** opens a larger, resizable read-only viewer; it can also enter the browser's full-screen mode.
+- Drag the vertical workbench splitters to resize the palette, canvas, and inspector. Pane widths are retained for later sessions.
+- Drag the lower edge of the UML workbench or the lower-right edge of the detached viewer to increase the available diagram area.
 - None of these presentation changes add geometry to source.
 
 This separation keeps architecture text concise while allowing a carefully reviewed visual layout. If source adds one new entity, existing manually positioned entities remain fixed and the new entity receives an automatic position.

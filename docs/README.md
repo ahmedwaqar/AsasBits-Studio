@@ -448,10 +448,12 @@ The release-readiness check requires complete requirement coverage, justified ha
 
 AsasBits Studio supports multiple independent local workspaces. Use the top-bar workspace selector to switch projects and the **File** menu to:
 
-- Select **New** to name and create a blank browser workspace
-- Select **Open** to reopen a saved project file as a browser workspace
+- Select **New** to choose a workspace folder, name the project, and immediately create its `.asasbits.json` project file
+- Select **Open** to choose an existing workspace folder and reopen its `.asasbits.json` project file
 - Select **Open in new tab** to work with the active project alongside other projects
-- Select **Save** to preserve the active project in browser storage and download `<workspace-name>.asasbits.json`
+- Select **Save** to update the project file in its workspace folder
+- Select **Save As…** to rename or relocate the project into another workspace folder
+- Select **Save Artifact…** to save the active diagram, verification or simulation report, fault tree, or structured safety dataset under the workspace’s `artifacts` folder
 - Select **Close workspace** to remove the project from the current tab only; other tabs and stored project data are unaffected
 - Select **Delete** to remove the active project from browser storage
 - Select the **?** button to open input guidance
@@ -473,6 +475,8 @@ Portable project files use a versioned JSON envelope:
 The `data` object contains architecture, catalogues, AMR SIL assessments, quantitative safety inputs, FMEDA records, fault tree DSL, HARA records, FMEA rows, safety goals, requirements, and lifecycle-assurance records. The JSON format is platform-independent and can be moved between browsers and operating systems.
 
 Project data is cached in browser `localStorage`, while each tab keeps its own open-project list and active-project selection in `sessionStorage`. In server mode, the browser registry is also mirrored through the `/api/projects` project service to `.asasbits-data/projects.json`. Existing `.praxis-data` registries, `.praxis.json` files, and legacy storage keys remain supported for backward compatibility.
+
+A workspace is the project directory: it contains the primary `.asasbits.json` project file and an `artifacts` directory for exported diagrams, reports, and project-specific datasets. Folder-backed projects use the browser File System Access API. The granted directory handle is retained in IndexedDB and may require permission confirmation after restarting the browser. If the saved handle is unavailable, selecting **Save** prompts for the project directory again. Imported and legacy browser projects remain readable; their first **Save** uses **Save As** to assign a workspace folder.
 
 ## Input Validation
 

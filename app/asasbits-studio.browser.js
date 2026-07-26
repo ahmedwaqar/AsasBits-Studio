@@ -2190,6 +2190,9 @@ var LEGACY_TAB_WORKSPACES_KEY = "praxis-open-workspaces-v1";
 var PROJECT_FORMAT = "asasbits-studio-workspace";
 var LEGACY_PROJECT_FORMATS = ["praxis-studio-workspace", "safeguard-safety-workspace"];
 var PROJECT_VERSION = 1;
+var DIRECTORY_HANDLE_DB = "asasbits-directory-handles";
+var DIRECTORY_HANDLE_STORE = "project-directories";
+var directoryHandles = new Map;
 function engineeringWorkflowTemplate() {
   const phases = [
     { id: crypto.randomUUID(), name: "Define", purpose: "Establish purpose, boundaries, stakeholders, lifecycle, and applicable obligations." },
@@ -2449,6 +2452,14 @@ var faultTreeEditorLayer = "All";
 var architectureSelectedId = "";
 var architectureSelectedConstraintId = "";
 var architectureZoom = 1;
+var detachedArchitectureZoom = 1;
+var architecturePaneSizes = (() => {
+  try {
+    return { palette: 210, inspector: 280, ...JSON.parse(localStorage.getItem("asasbits-architecture-pane-sizes") || "{}") };
+  } catch {
+    return { palette: 210, inspector: 280 };
+  }
+})();
 var architectureHistory = [];
 var architectureFuture = [];
 var architecturePaletteGroup = "Structural";
@@ -2801,23 +2812,214 @@ function switchWorkspace(id2, historyMode = "push") {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   renderAll();
 }
-function createWorkspace(name, data = blankWorkspace()) {
+function createWorkspace(name, data = blankWorkspace(), storage = null) {
   refreshWorkspaceRegistry();
   const workspaceName = requireUniqueIdentifier([...workspaceRegistry.workspaces, ...workspaceRegistry.closedWorkspaces], requireValue(name, "Workspace name"), "Project name", { field: "name" });
-  const workspace = { id: workspaceId(), name: workspaceName, updatedAt: new Date().toISOString(), data: validateWorkspaceData(structuredClone(data)) };
+  const workspace = { id: workspaceId(), name: workspaceName, updatedAt: new Date().toISOString(), data: validateWorkspaceData(structuredClone(data)), ...storage ? { storage } : {} };
   workspaceRegistry.workspaces.push(workspace);
   persistRegistry();
   switchWorkspace(workspace.id);
+  return workspace;
 }
-function createNewWorkspace() {
-  const name = prompt("Name the new workspace:");
-  if (name === null)
-    return;
-  try {
-    createWorkspace(name);
-  } catch (error) {
-    alert(error.message);
+function projectFileName(name) {
+  const slug = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "safety-workspace";
+  return `${slug}.asasbits.json`;
+}
+function directoryHandleDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DIRECTORY_HANDLE_DB, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(DIRECTORY_HANDLE_STORE);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Unable to open directory-handle storage."));
+  });
+}
+async function storeDirectoryHandle(workspaceId2, handle) {
+  directoryHandles.set(workspaceId2, handle);
+  const database = await directoryHandleDatabase();
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction(DIRECTORY_HANDLE_STORE, "readwrite");
+    transaction.objectStore(DIRECTORY_HANDLE_STORE).put(handle, workspaceId2);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Unable to store the selected directory."));
+  });
+  database.close();
+}
+async function loadDirectoryHandle(workspaceId2) {
+  if (directoryHandles.has(workspaceId2))
+    return directoryHandles.get(workspaceId2);
+  const database = await directoryHandleDatabase();
+  const handle = await new Promise((resolve, reject) => {
+    const request = database.transaction(DIRECTORY_HANDLE_STORE).objectStore(DIRECTORY_HANDLE_STORE).get(workspaceId2);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Unable to restore the selected directory."));
+  });
+  database.close();
+  if (handle)
+    directoryHandles.set(workspaceId2, handle);
+  return handle;
+}
+async function ensureDirectoryPermission(handle) {
+  if (!handle)
+    return false;
+  if (!handle.queryPermission || await handle.queryPermission({ mode: "readwrite" }) === "granted")
+    return true;
+  return await handle.requestPermission({ mode: "readwrite" }) === "granted";
+}
+async function saveWorkspaceToDirectory(workspace = activeWorkspace()) {
+  let handle = await loadDirectoryHandle(workspace.id);
+  if (!handle && typeof window.showDirectoryPicker === "function") {
+    handle = await window.showDirectoryPicker({ id: "asasbits-projects", mode: "readwrite", startIn: "documents" });
+    await storeDirectoryHandle(workspace.id, handle);
   }
+  if (!handle || !await ensureDirectoryPermission(handle))
+    throw new Error("Access to the project directory was not granted. Use Save to choose the folder again.");
+  const fileName = workspace.storage?.fileName || projectFileName(workspace.name);
+  const fileHandle = await handle.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  try {
+    await writable.write(JSON.stringify(projectEnvelope(workspace), null, 2));
+  } finally {
+    await writable.close();
+  }
+  workspace.storage = { kind: "directory", directoryName: handle.name || workspace.storage?.directoryName || "Selected folder", fileName };
+  workspace.updatedAt = new Date().toISOString();
+  persistRegistry();
+  return fileName;
+}
+async function createNewWorkspace() {
+  if (typeof window.showDirectoryPicker !== "function")
+    return alert("Creating a project workspace requires a browser that supports folder access, such as Chrome or Edge.");
+  let workspace;
+  try {
+    const directory = await window.showDirectoryPicker({ id: "asasbits-projects", mode: "readwrite", startIn: "documents" });
+    const name = prompt("Project name:");
+    if (name === null)
+      return;
+    const fileName = projectFileName(name);
+    workspace = createWorkspace(name, blankWorkspace(), { kind: "directory", directoryName: directory.name || "Selected folder", fileName });
+    await storeDirectoryHandle(workspace.id, directory);
+    await saveWorkspaceToDirectory(workspace);
+    renderWorkspaceControls();
+  } catch (error) {
+    if (error?.name === "AbortError")
+      return;
+    if (workspace) {
+      workspace.storage = null;
+      persistRegistry();
+    }
+    alert(error.message || "The folder-backed project could not be created.");
+  }
+}
+async function saveWorkspaceAs() {
+  if (typeof window.showDirectoryPicker !== "function")
+    return alert("Save As requires a browser that supports folder access, such as Chrome or Edge.");
+  try {
+    persistState();
+    const directory = await window.showDirectoryPicker({ id: "asasbits-projects", mode: "readwrite", startIn: "documents" });
+    const workspace = activeWorkspace();
+    const requestedName = prompt("Project name:", workspace.name);
+    if (requestedName === null)
+      return;
+    const otherWorkspaces = [...workspaceRegistry.workspaces, ...workspaceRegistry.closedWorkspaces].filter((item) => item.id !== workspace.id);
+    const validatedName = requireValue(requestedName, "Project name");
+    const nextName = sameIdentifier(validatedName, workspace.name) ? validatedName : requireUniqueIdentifier(otherWorkspaces, validatedName, "Project name", { field: "name" });
+    workspace.name = nextName;
+    workspace.storage = { kind: "directory", directoryName: directory.name || "Selected folder", fileName: projectFileName(nextName) };
+    await storeDirectoryHandle(workspace.id, directory);
+    await saveWorkspaceToDirectory(workspace);
+    renderWorkspaceControls();
+  } catch (error) {
+    if (error?.name === "AbortError")
+      return;
+    alert(error.message || "The project could not be saved to the selected workspace.");
+  }
+}
+async function openWorkspaceDirectory() {
+  if (typeof window.showDirectoryPicker !== "function") {
+    $("#workspace-file-input").click();
+    return;
+  }
+  try {
+    const directory = await window.showDirectoryPicker({ id: "asasbits-projects", mode: "readwrite", startIn: "documents" });
+    const candidates = [];
+    for await (const entry of directory.values())
+      if (entry.kind === "file" && String(entry.name).toLowerCase().endsWith(".asasbits.json"))
+        candidates.push(entry);
+    candidates.sort((left, right) => left.name.localeCompare(right.name));
+    if (!candidates.length)
+      throw new Error("The selected workspace does not contain an .asasbits.json project file.");
+    let selected = candidates[0];
+    if (candidates.length > 1) {
+      const requested = prompt(`Project file (${candidates.map((item) => item.name).join(", ")}):`, selected.name);
+      if (requested === null)
+        return;
+      selected = candidates.find((item) => sameIdentifier(item.name, requested));
+      if (!selected)
+        throw new Error(`Project file "${requested}" was not found in the selected workspace.`);
+    }
+    const project = parseProject(await (await selected.getFile()).text());
+    openProject(project);
+    const workspace = activeWorkspace();
+    workspace.storage = { kind: "directory", directoryName: directory.name || "Selected folder", fileName: selected.name };
+    await storeDirectoryHandle(workspace.id, directory);
+    persistRegistry();
+    renderWorkspaceControls();
+  } catch (error) {
+    if (error?.name === "AbortError")
+      return;
+    alert(error.message || "The workspace could not be opened.");
+  }
+}
+function safeArtifactFileName(value, fallback) {
+  const normalized = String(value || "").trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").replace(/^\.+/, "");
+  return normalized || fallback;
+}
+function projectArtifactDefinitions() {
+  const diagram = activeArchitectureDiagram();
+  const diagramSlug = String(diagram.name || "diagram").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "diagram";
+  const json = (value) => JSON.stringify(value, null, 2);
+  return [
+    { id: "diagram-dsl", label: "Active UML diagram · DSL", fileName: `${diagramSlug}.uml`, type: "text/plain", content: () => diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram) },
+    { id: "diagram-svg", label: "Active UML diagram · SVG", fileName: `${diagramSlug}.svg`, type: "image/svg+xml", content: () => renderSvg(diagram, { includeMetadata: true }) },
+    { id: "diagram-json", label: "Active UML diagram · JSON", fileName: `${diagramSlug}.diagram.json`, type: "application/json", content: () => json(diagram) },
+    { id: "architecture-verification", label: "Architecture verification report", fileName: `${diagramSlug}-verification.json`, type: "application/json", available: Boolean(architectureVerification), content: () => json(architectureVerification) },
+    { id: "behavior-analysis", label: "Behavior analysis report", fileName: `${diagramSlug}-behavior-analysis.json`, type: "application/json", available: Boolean(simulationReport), content: () => json(simulationReport) },
+    { id: "fault-tree", label: "Fault tree DSL", fileName: "fault-tree.ft", type: "text/plain", content: () => state.faultTree.dsl },
+    { id: "hazards", label: "Hazard catalogue · JSON", fileName: "hazards.json", type: "application/json", content: () => json(state.hazards) },
+    { id: "requirements", label: "Safety requirements · JSON", fileName: "requirements.json", type: "application/json", content: () => json(state.requirements) },
+    { id: "fmea", label: "FMEA worksheet · JSON", fileName: "fmea.json", type: "application/json", content: () => json(state.fmea) },
+    { id: "fmeda", label: "FMEDA worksheet · JSON", fileName: "fmeda.json", type: "application/json", content: () => json(state.fmeda) },
+    { id: "project-snapshot", label: "Complete project snapshot", fileName: projectFileName(activeWorkspace().name), type: "application/json", content: () => json(projectEnvelope()) }
+  ];
+}
+function openSaveArtifactDialog() {
+  if (activeWorkspace().storage?.kind !== "directory")
+    return alert("Use Save As to assign a workspace folder before saving project artifacts.");
+  const definitions = projectArtifactDefinitions();
+  $("#save-artifact-kind").innerHTML = definitions.map((item) => `<option value="${esc2(item.id)}" ${item.available === false ? "disabled" : ""}>${esc2(item.label)}${item.available === false ? " · run analysis first" : ""}</option>`).join("");
+  const selected = definitions.find((item) => item.available !== false);
+  $("#save-artifact-kind").value = selected.id;
+  $("#save-artifact-file-name").value = selected.fileName;
+  $("#save-artifact-dialog").showModal();
+}
+async function saveProjectArtifact(kind, requestedFileName) {
+  const workspace = activeWorkspace();
+  let directory = await loadDirectoryHandle(workspace.id);
+  if (!directory || !await ensureDirectoryPermission(directory))
+    throw new Error("The workspace folder is unavailable. Use Save As to reconnect it.");
+  const definition = projectArtifactDefinitions().find((item) => item.id === kind && item.available !== false);
+  if (!definition)
+    throw new Error("The selected artifact is not currently available.");
+  const artifactsDirectory = await directory.getDirectoryHandle("artifacts", { create: true });
+  const fileName = safeArtifactFileName(requestedFileName, definition.fileName);
+  const fileHandle = await artifactsDirectory.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  try {
+    await writable.write(definition.content());
+  } finally {
+    await writable.close();
+  }
+  return fileName;
 }
 function matchingWorkspace(items, project) {
   return items.find((workspace) => project.id && workspace.id === project.id || sameIdentifier(workspace.name, project.name));
@@ -2869,8 +3071,12 @@ function deleteActiveWorkspace() {
     workspaceRegistry.workspaces.push(blankWorkspaceRecord());
   const next = tabWorkspaces()[0] || workspaceRegistry.workspaces[0];
   openWorkspaceInTab(next.id);
+  setActiveWorkspaceId(next.id);
+  state = migrateWorkspace(structuredClone(next.data));
   persistRegistry();
-  switchWorkspace(next.id);
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  architectureVerification = null;
+  renderAll();
 }
 function openActiveWorkspaceInNewTab() {
   persistState();
@@ -3679,6 +3885,101 @@ function renderArchitectureCanvas() {
       targetId: architectureConnection.targetId,
       targetSide: architectureConnection.targetSide
     } : null
+  });
+}
+function applyArchitecturePaneSizes() {
+  const grid = $("#architecture-view .architecture-native-grid");
+  grid?.style.setProperty("--palette-width", `${architecturePaneSizes.palette}px`);
+  grid?.style.setProperty("--inspector-width", `${architecturePaneSizes.inspector}px`);
+}
+function fitArchitectureToCanvas() {
+  const canvas = $("#architecture-canvas");
+  const svg = $("#architecture-stage svg");
+  if (!canvas || !svg)
+    return;
+  const width = Number(svg.getAttribute("width")) || svg.viewBox.baseVal.width;
+  const height = Number(svg.getAttribute("height")) || svg.viewBox.baseVal.height;
+  if (!width || !height)
+    return;
+  architectureZoom = Math.max(0.1, Math.min(2.5, Math.floor(Math.min((canvas.clientWidth - 28) / width, (canvas.clientHeight - 28) / height) * 100) / 100));
+  renderArchitectureCanvas();
+  $("#architecture-zoom-value").textContent = `${Math.round(architectureZoom * 100)}%`;
+  requestAnimationFrame(() => {
+    canvas.scrollLeft = 0;
+    canvas.scrollTop = 0;
+  });
+}
+function renderDetachedArchitecture() {
+  const dialog = $("#architecture-detached-dialog");
+  if (!dialog.open)
+    return;
+  const diagram = activeArchitectureDiagram();
+  $("#architecture-detached-title").textContent = diagram.name || "Diagram";
+  const stage = $("#architecture-detached-stage");
+  stage.innerHTML = renderSvg(diagram, { includeMetadata: true });
+  const svg = stage.querySelector("svg");
+  if (svg) {
+    svg.style.transform = `scale(${detachedArchitectureZoom})`;
+    stage.style.width = `${(Number(svg.getAttribute("width")) || 960) * detachedArchitectureZoom}px`;
+    stage.style.height = `${(Number(svg.getAttribute("height")) || 640) * detachedArchitectureZoom}px`;
+  }
+}
+function fitDetachedArchitecture() {
+  const canvas = $("#architecture-detached-canvas");
+  const svg = $("#architecture-detached-stage svg");
+  if (!canvas || !svg)
+    return;
+  const width = Number(svg.getAttribute("width")) || svg.viewBox.baseVal.width;
+  const height = Number(svg.getAttribute("height")) || svg.viewBox.baseVal.height;
+  detachedArchitectureZoom = Math.max(0.1, Math.min(3, Math.floor(Math.min((canvas.clientWidth - 32) / width, (canvas.clientHeight - 32) / height) * 100) / 100));
+  renderDetachedArchitecture();
+  canvas.scrollLeft = 0;
+  canvas.scrollTop = 0;
+}
+function openDetachedArchitecture() {
+  const dialog = $("#architecture-detached-dialog");
+  if (!dialog.open)
+    dialog.showModal();
+  detachedArchitectureZoom = 1;
+  renderDetachedArchitecture();
+  requestAnimationFrame(fitDetachedArchitecture);
+}
+function attachArchitectureSplitter(splitterId, side) {
+  const splitter = $(`#${splitterId}`);
+  splitter.addEventListener("pointerdown", (event) => {
+    if (matchMedia("(max-width: 1180px)").matches)
+      return;
+    const startX = event.clientX;
+    const start = architecturePaneSizes[side];
+    splitter.setPointerCapture(event.pointerId);
+    splitter.classList.add("is-resizing");
+    document.body.classList.add("architecture-pane-resizing");
+    const move = (moveEvent) => {
+      const delta = moveEvent.clientX - startX;
+      architecturePaneSizes[side] = Math.max(side === "palette" ? 150 : 220, Math.min(side === "palette" ? 380 : 520, Math.round(start + (side === "palette" ? delta : -delta))));
+      applyArchitecturePaneSizes();
+    };
+    const finish = () => {
+      splitter.classList.remove("is-resizing");
+      document.body.classList.remove("architecture-pane-resizing");
+      splitter.removeEventListener("pointermove", move);
+      splitter.removeEventListener("pointerup", finish);
+      splitter.removeEventListener("pointercancel", finish);
+      localStorage.setItem("asasbits-architecture-pane-sizes", JSON.stringify(architecturePaneSizes));
+    };
+    splitter.addEventListener("pointermove", move);
+    splitter.addEventListener("pointerup", finish);
+    splitter.addEventListener("pointercancel", finish);
+  });
+  splitter.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key))
+      return;
+    event.preventDefault();
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    architecturePaneSizes[side] += direction * (side === "palette" ? 10 : -10);
+    architecturePaneSizes[side] = Math.max(side === "palette" ? 150 : 220, Math.min(side === "palette" ? 380 : 520, architecturePaneSizes[side]));
+    applyArchitecturePaneSizes();
+    localStorage.setItem("asasbits-architecture-pane-sizes", JSON.stringify(architecturePaneSizes));
   });
 }
 function architectureClientPoint(clientX, clientY) {
@@ -4721,6 +5022,7 @@ function renderWorkflow() {
 }
 function renderArchitecture() {
   const diagram = activeArchitectureDiagram();
+  applyArchitecturePaneSizes();
   syncArchitectureContext(diagram, { updateSource: !diagram.source });
   const validation = validateDiagram(diagram);
   const selectedElement = diagram.elements.find((element) => element.id === architectureSelectedId);
@@ -4761,6 +5063,7 @@ function renderArchitecture() {
     $("#architecture-inspector").innerHTML = `<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
   }
   renderArchitectureVerification();
+  renderDetachedArchitecture();
 }
 function verificationModelLabel(id2) {
   const diagram = activeArchitectureDiagram();
@@ -5025,7 +5328,7 @@ ${snippet}`;
 }
 function renderWorkspaceControls() {
   const active = activeWorkspace();
-  $("#workspace-select").innerHTML = tabWorkspaces().map((workspace) => `<option value="${esc2(workspace.id)}" ${workspace.id === active.id ? "selected" : ""}>${esc2(workspace.name)}</option>`).join("");
+  $("#workspace-select").innerHTML = tabWorkspaces().map((workspace) => `<option value="${esc2(workspace.id)}" ${workspace.id === active.id ? "selected" : ""}>${esc2(workspace.name)}${workspace.storage?.kind === "directory" ? ` · ${esc2(workspace.storage.directoryName || "folder")}` : ""}</option>`).join("");
   document.title = `${active.name} | AsasBits Studio`;
 }
 function selectedSimulationDiagram() {
@@ -5421,6 +5724,25 @@ document.addEventListener("keydown", (event) => {
   }
 });
 $("#new-workspace-btn").addEventListener("click", createNewWorkspace);
+$("#save-as-btn").addEventListener("click", saveWorkspaceAs);
+$("#save-artifact-btn").addEventListener("click", openSaveArtifactDialog);
+$("#save-artifact-kind").addEventListener("change", (event) => {
+  const definition = projectArtifactDefinitions().find((item) => item.id === event.target.value);
+  if (definition)
+    $("#save-artifact-file-name").value = definition.fileName;
+});
+$("#save-artifact-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  try {
+    const kind = form.elements.namedItem("kind").value;
+    const fileName = form.elements.namedItem("fileName").value;
+    await saveProjectArtifact(kind, fileName);
+    $("#save-artifact-dialog").close();
+  } catch (error) {
+    alert(error.message || "The artifact could not be saved.");
+  }
+});
 $("#delete-workspace-btn").addEventListener("click", deleteActiveWorkspace);
 $("#open-workspace-tab-btn").addEventListener("click", openActiveWorkspaceInNewTab);
 $("#close-workspace-btn").addEventListener("click", closeActiveWorkspace);
@@ -5525,7 +5847,7 @@ $("#assurance-record-type").addEventListener("change", (event) => {
   $("#assurance-fields").innerHTML = assuranceSchemas[kind].map((field) => assuranceFieldHtml(field, {})).join("");
 });
 $("#help-btn").addEventListener("click", () => $("#help-dialog").showModal());
-$("#import-workspace-btn").addEventListener("click", () => $("#workspace-file-input").click());
+$("#import-workspace-btn").addEventListener("click", openWorkspaceDirectory);
 $("#workspace-file-input").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   if (!file)
@@ -6389,13 +6711,35 @@ $("#architecture-redo-btn").addEventListener("click", () => {
   renderArchitecture();
 });
 $("#architecture-zoom-in").addEventListener("click", () => {
-  architectureZoom = Math.min(1.8, Math.round((architectureZoom + 0.1) * 10) / 10);
+  architectureZoom = Math.min(2.5, Math.round((architectureZoom + 0.1) * 10) / 10);
   renderArchitecture();
 });
 $("#architecture-zoom-out").addEventListener("click", () => {
-  architectureZoom = Math.max(0.5, Math.round((architectureZoom - 0.1) * 10) / 10);
+  architectureZoom = Math.max(0.1, Math.round((architectureZoom - 0.1) * 10) / 10);
   renderArchitecture();
 });
+$("#architecture-fit-btn").addEventListener("click", fitArchitectureToCanvas);
+$("#architecture-detach-btn").addEventListener("click", openDetachedArchitecture);
+$("#architecture-detached-fit").addEventListener("click", fitDetachedArchitecture);
+$("#architecture-detached-fullscreen").addEventListener("click", async () => {
+  const dialog = $("#architecture-detached-dialog");
+  try {
+    if (document.fullscreenElement)
+      await document.exitFullscreen();
+    else
+      await dialog.requestFullscreen();
+    requestAnimationFrame(fitDetachedArchitecture);
+  } catch {
+    alert("Full-screen view is unavailable in this browser.");
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  $("#architecture-detached-fullscreen").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
+  if ($("#architecture-detached-dialog").open)
+    requestAnimationFrame(fitDetachedArchitecture);
+});
+attachArchitectureSplitter("architecture-palette-splitter", "palette");
+attachArchitectureSplitter("architecture-inspector-splitter", "inspector");
 $("#plantuml-source").addEventListener("input", () => {
   invalidateArchitectureVerification();
   renderArchitectureVerification();
@@ -6686,17 +7030,20 @@ $("#simulation-view").addEventListener("click", (event) => {
 });
 $("#simulation-export-json").addEventListener("click", () => downloadSimulationReport("json"));
 $("#simulation-export-html").addEventListener("click", () => downloadSimulationReport("html"));
-$("#export-btn").addEventListener("click", () => {
+$("#export-btn").addEventListener("click", async () => {
   const source = $("#plantuml-source").value;
   if (!applyArchitectureSource(source, { remember: false }))
     activeArchitectureDiagram().sourceDraft = source;
   persistState();
-  const project = projectEnvelope();
-  const slug = activeWorkspace().name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "safety-workspace";
-  const blob = new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
-  const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `${slug}.asasbits.json` });
-  link.click();
-  URL.revokeObjectURL(link.href);
+  const workspace = activeWorkspace();
+  if (workspace.storage?.kind !== "directory")
+    return saveWorkspaceAs();
+  try {
+    await saveWorkspaceToDirectory(workspace);
+    renderWorkspaceControls();
+  } catch (error) {
+    alert(error.message || "The project could not be saved to its folder.");
+  }
 });
 validateFeatureRegistry();
 renderNavigation();
