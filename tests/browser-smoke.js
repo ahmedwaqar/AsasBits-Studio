@@ -112,6 +112,25 @@ try {
     assert(await count("#notepad-view") === 1, "Engineering notes view appears more than once");
   });
 
+  await test("workflow navigation collapses, guides, and adapts to mobile", async () => {
+    assert(await evaluate(`document.querySelectorAll("#main-nav .nav-stage").length === state.workflow.phases.length`), "navigation stages do not follow the project workflow");
+    assert(await evaluate(`document.querySelector(".continue-work strong").textContent.trim().length > 0`), "recommended next work is missing");
+    assert(await evaluate(`document.querySelector("#page-title").textContent === "Project overview"`), "page title is not meaningful");
+    assert(await evaluate(`document.querySelector("#page-purpose").textContent.trim().length > 20`), "page purpose is missing");
+    await click("#sidebar-collapse");
+    assert(await evaluate(`document.body.classList.contains("nav-collapsed")`), "navigation did not collapse");
+    assert(await evaluate(`localStorage.getItem(NAV_COLLAPSED_KEY) === "true"`), "collapsed preference was not persisted");
+    await click("#sidebar-collapse");
+    assert(!await evaluate(`document.body.classList.contains("nav-collapsed")`), "navigation did not expand");
+    await send("Emulation.setDeviceMetricsOverride", { width: 700, height: 1000, deviceScaleFactor: 1, mobile: false });
+    assert(await evaluate(`getComputedStyle(document.querySelector("#mobile-nav-toggle")).display !== "none"`), "mobile navigation trigger is not visible");
+    await click("#mobile-nav-toggle");
+    assert(await evaluate(`document.body.classList.contains("mobile-nav-open") && !document.querySelector("#sidebar-scrim").hidden`), "mobile navigation drawer did not open");
+    await click("#sidebar-scrim");
+    assert(!await evaluate(`document.body.classList.contains("mobile-nav-open")`), "mobile navigation drawer did not close");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await test("workspace manager creates, switches, and isolates local projects", async () => {
     const original = await evaluate(`document.querySelector("#workspace-select").value`);
     await evaluate(`createWorkspace("Warehouse AMR project")`);

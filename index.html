@@ -11,23 +11,26 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <aside class="sidebar">
+    <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-controls="app-sidebar" aria-expanded="false" aria-label="Open navigation">☰</button>
+    <aside class="sidebar" id="app-sidebar">
       <div class="brand">
         <div class="brand-mark">P</div>
-        <div><strong>AsasBits Studio</strong><span>Foundations for dependable systems</span></div>
+        <div class="brand-copy"><strong>AsasBits Studio</strong><span>Foundations for dependable systems</span></div>
+        <button class="sidebar-collapse" id="sidebar-collapse" type="button" aria-label="Collapse navigation" aria-expanded="true">‹</button>
       </div>
-      <nav id="main-nav" aria-label="Features"></nav>
+      <nav id="main-nav" aria-label="Project workflow"></nav>
       <div class="sidebar-footer">
         <span class="pulse"></span>
-        <div><strong>Local workspace</strong><span>Saved in this browser</span></div>
+        <div class="sidebar-footer-copy"><strong>Local workspace</strong><span>Saved in this browser</span></div>
       </div>
     </aside>
+    <button class="sidebar-scrim" id="sidebar-scrim" type="button" aria-label="Close navigation" hidden></button>
 
     <main>
       <header class="topbar">
-        <div>
-          <p class="eyebrow">Critical systems workspace</p>
+        <div class="page-heading">
           <h1 id="page-title">Overview</h1>
+          <p id="page-purpose">Understand project readiness and continue the most important engineering work.</p>
         </div>
         <div class="topbar-actions">
           <select class="workspace-select" id="workspace-select" title="Switch workspace"></select>

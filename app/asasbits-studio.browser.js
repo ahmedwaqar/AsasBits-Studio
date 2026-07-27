@@ -2551,6 +2551,7 @@ var LEGACY_PROJECT_FORMATS = ["praxis-studio-workspace", "safeguard-safety-works
 var PROJECT_VERSION = 1;
 var DIRECTORY_HANDLE_DB = "asasbits-directory-handles";
 var DIRECTORY_HANDLE_STORE = "project-directories";
+var NAV_COLLAPSED_KEY = "asasbits-navigation-collapsed-v1";
 var directoryHandles = new Map;
 function engineeringWorkflowTemplate() {
   const phases = [
@@ -5055,9 +5056,12 @@ function showView(name, historyMode = "push") {
   $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === name));
   $(`#${name}-view`).classList.add("active");
   $("#page-title").textContent = feature.title;
+  $("#page-purpose").textContent = feature.purpose;
   $("#add-fmea-row-btn").hidden = name !== "fmea";
   if (historyMode && (historyMode === "replace" || previous !== name))
     updateBrowserLocation(activeWorkspace().id, name, historyMode);
+  renderNavigation();
+  closeMobileNavigation();
 }
 function renderNotepad() {
   const editor = $("#notepad-editor");
@@ -5947,31 +5951,78 @@ function focusSimulationSource(line, modelId = "") {
   editor.setSelectionRange(start, start + (lines[line - 1]?.length || 0));
 }
 var FEATURES = [
-  { id: "overview", title: "Overview", icon: "⌂", render: renderMetrics },
-  { id: "training", title: "Training", icon: "★", render: renderTraining },
-  { id: "notepad", title: "Engineering notes", icon: "✎", render: renderNotepad },
-  { id: "workflow", title: "Engineering workflow", icon: "↳", render: renderWorkflow },
-  { id: "architecture", title: "Architecture", icon: "⌘", render: renderArchitecture },
-  { id: "situations", title: "Operational situations", icon: "◎", render: () => renderCatalog("situations") },
-  { id: "hazards", title: "Hazard catalogue", icon: "◇", render: () => renderCatalog("hazards") },
-  { id: "sil", title: "AMR SIL assessment", icon: "▱", render: renderSil },
-  { id: "quantitative", title: "Quantitative safety", icon: "∑", render: renderQuantitative },
-  { id: "fmeda", title: "FMEDA worksheet", icon: "ƒ", render: renderFmeda },
-  { id: "fault-tree", title: "Fault tree analysis", icon: "⊢", render: () => {
+  { id: "overview", title: "Project overview", shortTitle: "Overview", icon: "⌂", purpose: "Understand project readiness and continue the most important engineering work.", render: renderMetrics },
+  { id: "training", title: "Guided safety workflow", shortTitle: "Guided workflow", icon: "★", purpose: "Practice the connected activities used to develop and assure a dependable system.", render: renderTraining },
+  { id: "notepad", title: "Engineering notes", icon: "✎", purpose: "Capture design reasoning, calculations, assumptions, and stakeholder input.", render: renderNotepad },
+  { id: "workflow", title: "Engineering workflow", shortTitle: "Workflow", icon: "↳", purpose: "Plan, perform, and review the activities that turn engineering work into defensible evidence.", render: renderWorkflow },
+  { id: "architecture", title: "System architecture", shortTitle: "Architecture", icon: "⌘", purpose: "Define system boundaries, components, interfaces, behavior, and safety constraints.", render: renderArchitecture },
+  { id: "situations", title: "Operational situations", icon: "◎", purpose: "Describe the operating contexts, modes, people, and environments relevant to risk.", render: () => renderCatalog("situations") },
+  { id: "hazards", title: "Hazard catalogue", icon: "◇", purpose: "Record hazardous conditions and connect them to system context and controls.", render: () => renderCatalog("hazards") },
+  { id: "sil", title: "AMR SIL assessment", icon: "▱", purpose: "Estimate target integrity levels from documented operating-zone risk evidence.", render: renderSil },
+  { id: "quantitative", title: "Quantitative safety", icon: "∑", purpose: "Evaluate failure rates, diagnostic coverage, and integrity targets.", render: renderQuantitative },
+  { id: "fmeda", title: "FMEDA worksheet", shortTitle: "FMEDA", icon: "ƒ", purpose: "Classify component failure modes and quantify diagnostic effectiveness.", render: renderFmeda },
+  { id: "fault-tree", title: "Fault tree analysis", shortTitle: "Fault tree", icon: "⊢", purpose: "Model combinations of faults that can produce an unacceptable top event.", render: () => {
     renderFaultTreeBuilder();
     renderFaultTree();
   } },
-  { id: "hara", title: "ISO 26262 HARA", icon: "△", render: renderHara },
-  { id: "fmea", title: "FMEA worksheet", icon: "≡", render: renderFmea },
-  { id: "requirements", title: "Safety requirements", icon: "✓", render: renderRequirements },
-  { id: "assurance", title: "Lifecycle assurance", icon: "◆", render: renderAssurance }
+  { id: "hara", title: "ISO 26262 HARA", shortTitle: "HARA", icon: "△", purpose: "Assess hazardous events and derive automotive safety goals and integrity levels.", render: renderHara },
+  { id: "fmea", title: "FMEA worksheet", shortTitle: "FMEA", icon: "≡", purpose: "Prioritize failure modes and define actions that reduce design risk.", render: renderFmea },
+  { id: "requirements", title: "Safety requirements", icon: "✓", purpose: "Specify traceable, testable controls with clear acceptance criteria.", render: renderRequirements },
+  { id: "assurance", title: "Lifecycle assurance", shortTitle: "Assurance", icon: "◆", purpose: "Connect verification, evidence, decisions, changes, and claims for release review.", render: renderAssurance }
 ];
 function featureById(id2) {
   return FEATURES.find((feature) => feature.id === id2);
 }
+function featureHasArtifacts(id2) {
+  const collections = {
+    architecture: state.components,
+    situations: state.situations,
+    hazards: state.hazards,
+    sil: state.silAssessments,
+    quantitative: state.quantitative?.components,
+    fmeda: state.fmeda?.rows,
+    "fault-tree": state.faultTree?.dsl?.includes("basic ") ? [state.faultTree.dsl] : [],
+    hara: state.hara,
+    fmea: state.fmea,
+    requirements: state.requirements,
+    assurance: Object.values(state.assurance || {}).flat()
+  };
+  return !Object.prototype.hasOwnProperty.call(collections, id2) || Boolean(collections[id2]?.length);
+}
+function recommendedWorkflowActivity() {
+  const activities = state.workflow?.activities || [];
+  return activities.find((activity) => activity.status !== "Complete" || featureById(activity.analysis) && !featureHasArtifacts(activity.analysis));
+}
+function navigationItem(feature, extraClass = "", routeAttribute = "data-view") {
+  return `<button class="nav-item ${extraClass} ${feature.id === activeView() ? "active" : ""}" ${routeAttribute}="${feature.id}" title="${esc2(feature.title)}"><span class="nav-icon" aria-hidden="true">${feature.icon}</span><span class="nav-label">${esc2(feature.shortTitle || feature.title)}</span></button>`;
+}
 function renderNavigation() {
-  const active = activeView();
-  $("#main-nav").innerHTML = FEATURES.map((feature) => `<button class="nav-item ${feature.id === active ? "active" : ""}" data-view="${feature.id}"><span class="nav-icon">${feature.icon}</span>${feature.title}</button>`).join("");
+  const recommended = recommendedWorkflowActivity();
+  const workflow = state.workflow || engineeringWorkflowTemplate();
+  const workflowIds = new Set(workflow.activities.map((activity) => activity.analysis).filter((id2) => featureById(id2)));
+  const phaseHtml = workflow.phases.map((phase, index) => {
+    const activities = workflow.activities.filter((activity) => activity.phaseId === phase.id);
+    const complete = activities.filter((activity) => activity.status === "Complete" && (!featureById(activity.analysis) || featureHasArtifacts(activity.analysis))).length;
+    const isActive = activities.some((activity) => activity.analysis === activeView() || activity.id === recommended?.id);
+    return `<details class="nav-stage" ${isActive ? "open" : ""}>
+      <summary title="${esc2(phase.name)}"><span class="stage-number">${index + 1}</span><span class="nav-stage-copy"><strong>${esc2(phase.name)}</strong><small>${complete}/${activities.length} ready</small></span><span class="stage-progress" aria-label="${complete} of ${activities.length} ready"><i style="width:${activities.length ? complete / activities.length * 100 : 0}%"></i></span></summary>
+      <div class="nav-activities">${activities.map((activity) => {
+      const feature = featureById(activity.analysis);
+      const ready = activity.status === "Complete" && (!feature || featureHasArtifacts(activity.analysis));
+      return `<button class="nav-activity ${activity.id === recommended?.id ? "recommended" : ""} ${feature?.id === activeView() ? "active" : ""}" data-workflow-view="${feature?.id || "workflow"}" title="${esc2(activity.title)}"><span class="activity-state ${ready ? "ready" : activity.status === "In progress" ? "working" : ""}"></span><span>${esc2(activity.title)}</span>${activity.status === "Complete" && !ready ? "<small>Evidence needed</small>" : ""}</button>`;
+    }).join("") || '<span class="nav-empty">No activities</span>'}</div>
+    </details>`;
+  }).join("");
+  const recommendedFeature = featureById(recommended?.analysis) || featureById("workflow");
+  const tools = FEATURES;
+  $("#main-nav").innerHTML = `<div class="nav-primary">${navigationItem(featureById("overview"), "", "data-primary-view")}
+    <button class="continue-work" data-continue-view="${recommendedFeature.id}" title="${esc2(recommended?.title || "Review engineering workflow")}"><span class="continue-icon">→</span><span class="nav-label"><small>Continue work</small><strong>${esc2(recommended?.title || "Review engineering workflow")}</strong></span></button>
+    ${navigationItem(featureById("workflow"), "", "data-primary-view")}</div>
+    <div class="nav-section-label">Project stages</div><div class="nav-stages">${phaseHtml}</div>
+    <details class="all-tools"><summary title="All tools"><span class="nav-icon">⌘</span><span class="nav-label">All tools</span></summary>
+      <label class="tool-search"><span>⌕</span><input id="tool-search" type="search" placeholder="Find a tool…" aria-label="Find a tool" /></label>
+      <div class="tool-list">${tools.map((feature) => navigationItem(feature, workflowIds.has(feature.id) ? "" : "utility-tool")).join("")}</div>
+    </details>`;
 }
 function validateFeatureRegistry() {
   const ids = new Set;
@@ -5986,6 +6037,7 @@ function validateFeatureRegistry() {
 function renderAll() {
   renderWorkspaceControls();
   FEATURES.forEach((feature) => feature.render());
+  renderNavigation();
 }
 function fillRowForm(row = {}) {
   const form = $("#row-form");
@@ -6124,10 +6176,41 @@ function closeWorkspaceMenu() {
   $("#workspace-menu").hidden = true;
   $("#workspace-menu-btn").setAttribute("aria-expanded", "false");
 }
+function setNavigationCollapsed(collapsed, persist = true) {
+  document.body.classList.toggle("nav-collapsed", collapsed);
+  $("#sidebar-collapse").setAttribute("aria-expanded", String(!collapsed));
+  $("#sidebar-collapse").setAttribute("aria-label", collapsed ? "Expand navigation" : "Collapse navigation");
+  $("#sidebar-collapse").textContent = collapsed ? "›" : "‹";
+  if (persist)
+    localStorage.setItem(NAV_COLLAPSED_KEY, String(collapsed));
+}
+function closeMobileNavigation() {
+  document.body.classList.remove("mobile-nav-open");
+  $("#mobile-nav-toggle").setAttribute("aria-expanded", "false");
+  $("#sidebar-scrim").hidden = true;
+}
+$("#sidebar-collapse").addEventListener("click", () => setNavigationCollapsed(!document.body.classList.contains("nav-collapsed")));
+$("#mobile-nav-toggle").addEventListener("click", () => {
+  const open = !document.body.classList.contains("mobile-nav-open");
+  document.body.classList.toggle("mobile-nav-open", open);
+  $("#mobile-nav-toggle").setAttribute("aria-expanded", String(open));
+  $("#sidebar-scrim").hidden = !open;
+});
+$("#sidebar-scrim").addEventListener("click", closeMobileNavigation);
+$("#main-nav").addEventListener("input", (event) => {
+  const input = eventElement(event).closest("#tool-search");
+  if (!input)
+    return;
+  const query = input.value.trim().toLowerCase();
+  $$("#main-nav .tool-list .nav-item").forEach((item) => {
+    item.hidden = !item.textContent.toLowerCase().includes(query);
+  });
+});
 $("#main-nav").addEventListener("click", (event) => {
-  const button = eventElement(event).closest("[data-view]");
-  if (button)
-    showView(button.dataset.view);
+  const button = eventElement(event).closest("[data-view], [data-primary-view], [data-workflow-view], [data-continue-view]");
+  const view = button?.dataset.view || button?.dataset.primaryView || button?.dataset.workflowView || button?.dataset.continueView;
+  if (view)
+    showView(view);
 });
 $("#workspace-select").addEventListener("change", (event) => switchWorkspace(event.target.value));
 window.addEventListener("popstate", () => {
@@ -7495,6 +7578,7 @@ $("#export-btn").addEventListener("click", async () => {
   }
 });
 validateFeatureRegistry();
+setNavigationCollapsed(localStorage.getItem(NAV_COLLAPSED_KEY) === "true", false);
 renderNavigation();
 renderAll();
 showView(requestedView(), "replace");
