@@ -2552,7 +2552,9 @@ var PROJECT_VERSION = 1;
 var DIRECTORY_HANDLE_DB = "asasbits-directory-handles";
 var DIRECTORY_HANDLE_STORE = "project-directories";
 var NAV_COLLAPSED_KEY = "asasbits-navigation-collapsed-v1";
+var GUIDE_PROGRESS_KEY = "asasbits-guide-progress-v1";
 var directoryHandles = new Map;
+var PROJECT_STATUSES = ["Planning", "Active", "On hold", "Complete"];
 function engineeringWorkflowTemplate() {
   const phases = [
     { id: crypto.randomUUID(), name: "Define", purpose: "Establish purpose, boundaries, stakeholders, lifecycle, and applicable obligations." },
@@ -2651,6 +2653,8 @@ HMI --> CTRL : task selection
     { id: "SR-04", text: "The emergency-stop function shall achieve a stop category appropriate to the cell risk assessment.", hazard: "H-03", component: "ESTOP", verification: "Stop-time measurement VT-04", status: "Draft" }
   ],
   assurance: {
+    testCaseFields: [],
+    testResultFields: [],
     tests: [
       { id: "VT-01", title: "Protective-field stop validation", type: "Validation", requirement: "SR-01", objective: "Demonstrate that entry into the protective field initiates the required stop.", method: "Enter each configured field at representative approach speeds and measure the response.", expected: "Protective stop is initiated within the accepted stopping-distance envelope.", actual: "All challenged field positions initiated the protective stop.", configuration: "Cobot cell baseline B1", owner: "Validation engineer", independence: "Independent", status: "Passed", evidence: "EV-01", deviation: "" },
       { id: "VT-03", title: "Loss-of-power retention test", type: "Validation", requirement: "SR-03", objective: "Confirm workpiece retention after primary power loss.", method: "Interrupt primary power at representative payload and pose.", expected: "The workpiece remains retained without creating a secondary hazard.", actual: "", configuration: "Prototype configuration", owner: "Mechanical test engineer", independence: "Peer reviewed", status: "Ready", evidence: "", deviation: "" }
@@ -2795,7 +2799,7 @@ function blankWorkspace() {
     workflow: engineeringWorkflowTemplate(),
     customColumns: [],
     fmea: [],
-    assurance: { tests: [], evidence: [], deviations: [], changes: [], baselines: [], reviews: [], interfaces: [], ram: [], claims: [], audit: [] }
+    assurance: { tests: [], testCaseFields: [], testResultFields: [], evidence: [], deviations: [], changes: [], baselines: [], reviews: [], interfaces: [], ram: [], claims: [], audit: [] }
   };
 }
 var workspaceRegistry;
@@ -2805,6 +2809,10 @@ var activeNotepadCell = null;
 var notepadSaveTimer;
 var notepadStatusTimer;
 var notepadDirty = false;
+var activeTestTab = "cases";
+var editedTestSteps = [];
+var activeTestFieldScope = "case";
+var activeTestRunStartedAt = "";
 var faultTreeZoom = 1;
 var faultTreeSearch = "";
 var faultTreeCutSetLimit = 25;
@@ -2897,6 +2905,39 @@ function migrateWorkspace(workspace, defaults = blankWorkspace()) {
   workspace.faultTree.layerCount = Number.isInteger(workspace.faultTree.layerCount) && workspace.faultTree.layerCount >= 1 && workspace.faultTree.layerCount <= 12 ? workspace.faultTree.layerCount : 3;
   workspace.faultTree.dsl ??= defaultFaultTreeDsl();
   workspace.notepad.brainstormRows.forEach((row) => row.id ??= crypto.randomUUID());
+  workspace.assurance.testCaseFields ??= [];
+  workspace.assurance.testResultFields ??= [];
+  workspace.assurance.tests.forEach((test) => {
+    test.lifecycleStatus ??= ["Draft", "Ready"].includes(test.status) ? test.status : "Ready";
+    test.priority ??= "Medium";
+    test.preconditions ??= "";
+    test.testData ??= "";
+    test.postconditions ??= "";
+    test.estimatedDuration ??= "";
+    test.automation ??= "Manual";
+    test.custom ??= {};
+    test.steps ??= [{ id: crypto.randomUUID(), action: test.method || test.objective || "Perform the verification or validation activity.", expected: test.expected || "Acceptance criteria are satisfied." }];
+    test.executions ??= [];
+    if (!test.executions.length && ["Passed", "Failed", "Blocked"].includes(test.status)) {
+      test.executions.push({
+        id: `${test.id}-RUN-001`,
+        runNumber: 1,
+        tester: test.owner || "",
+        startedAt: "",
+        completedAt: "",
+        configuration: test.configuration || "",
+        baseline: "",
+        comments: "",
+        evidence: test.evidence || "",
+        deviation: test.deviation || "",
+        calculatedOutcome: test.status,
+        outcome: test.status,
+        overrideRationale: "",
+        custom: {},
+        stepResults: test.steps.map((step) => ({ stepId: step.id, outcome: test.status, actual: test.actual || "", notes: "", evidence: test.evidence || "", deviation: test.deviation || "" }))
+      });
+    }
+  });
   return workspace;
 }
 function validateNumber(value, label, { min = -Infinity, max = Infinity, integer = false } = {}) {
@@ -2976,6 +3017,28 @@ function validateWorkspaceData(data) {
   if (data.assurance) {
     for (const [key, label] of [["tests", "Test"], ["evidence", "Evidence"], ["deviations", "Deviation"], ["changes", "Change"], ["baselines", "Baseline"], ["reviews", "Review"], ["interfaces", "Interface"], ["ram", "RAM objective"], ["claims", "Claim"]])
       validateIdentifierCollection(data.assurance[key], "id", `${label} identifier`);
+    for (const [key, label] of [["testCaseFields", "Test-case field"], ["testResultFields", "Test-result field"]]) {
+      if (data.assurance[key] !== undefined && !Array.isArray(data.assurance[key]))
+        throw new Error(`${label} definitions must be an array.`);
+      validateIdentifierCollection(data.assurance[key] || [], "key", `${label} key`);
+      data.assurance[key]?.forEach((field) => {
+        requireEnum(field.type, `${label} type`, ["text", "textarea", "number", "date", "checkbox", "select"]);
+        if (field.type === "select" && !Array.isArray(field.options))
+          throw new Error(`${label} select options must be an array.`);
+      });
+    }
+    data.assurance.tests.forEach((test) => {
+      if (test.steps !== undefined && !Array.isArray(test.steps))
+        throw new Error(`Test "${test.id}" steps must be an array.`);
+      if (test.executions !== undefined && !Array.isArray(test.executions))
+        throw new Error(`Test "${test.id}" executions must be an array.`);
+      validateIdentifierCollection(test.executions || [], "id", `Execution identifier for ${test.id}`);
+      test.executions?.forEach((execution) => {
+        requireEnum(execution.outcome, "Test execution outcome", ["Not run", "In progress", "Passed", "Failed", "Blocked", "Not applicable"]);
+        if (!Array.isArray(execution.stepResults))
+          throw new Error(`Execution "${execution.id}" step results must be an array.`);
+      });
+    });
   }
   data.fmea?.forEach((row) => {
     validateNumber(row.severity, "FMEA severity", { min: 1, max: 10, integer: true });
@@ -3021,6 +3084,21 @@ function handleFormError(error) {
 }
 function workspaceId() {
   return `workspace-${crypto.randomUUID()}`;
+}
+function normalizeWorkspaceRecord(workspace) {
+  const now2 = new Date().toISOString();
+  workspace.name = String(workspace.name || "Imported safety workspace").trim();
+  workspace.description = String(workspace.description || "");
+  workspace.owner = String(workspace.owner || "");
+  workspace.status = PROJECT_STATUSES.includes(workspace.status) ? workspace.status : "Planning";
+  workspace.templateId = String(workspace.templateId || "legacy");
+  workspace.createdAt ||= workspace.updatedAt || now2;
+  workspace.updatedAt ||= now2;
+  workspace.checkpoints = Array.isArray(workspace.checkpoints) ? workspace.checkpoints.slice(0, 20) : [];
+  return workspace;
+}
+function allWorkspaceRecords() {
+  return [...workspaceRegistry.workspaces || [], ...workspaceRegistry.archivedWorkspaces || [], ...workspaceRegistry.closedWorkspaces || []];
 }
 function requestedWorkspaceId() {
   return new URLSearchParams(location.search).get("workspace");
@@ -3081,14 +3159,20 @@ function refreshWorkspaceRegistry() {
   if (stored)
     workspaceRegistry = JSON.parse(stored);
   workspaceRegistry.closedWorkspaces ??= [];
+  workspaceRegistry.archivedWorkspaces ??= [];
+  workspaceRegistry.workspaces = workspaceRegistry.workspaces.map(normalizeWorkspaceRecord);
+  workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.map(normalizeWorkspaceRecord);
 }
 function load() {
   const storedRegistry = localStorage.getItem(WORKSPACES_KEY);
-  workspaceRegistry = storedRegistry ? JSON.parse(storedRegistry) : { version: PROJECT_VERSION, workspaces: [], closedWorkspaces: [] };
+  workspaceRegistry = storedRegistry ? JSON.parse(storedRegistry) : { version: PROJECT_VERSION, workspaces: [], closedWorkspaces: [], archivedWorkspaces: [] };
   workspaceRegistry.closedWorkspaces ??= [];
+  workspaceRegistry.archivedWorkspaces ??= [];
+  workspaceRegistry.workspaces = workspaceRegistry.workspaces.map(normalizeWorkspaceRecord);
+  workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.map(normalizeWorkspaceRecord);
   if (!workspaceRegistry.workspaces.length) {
     const legacy = localStorage.getItem(STORAGE_KEY);
-    workspaceRegistry.workspaces.push({ id: workspaceId(), name: "Cobot safety case", updatedAt: new Date().toISOString(), data: migrateWorkspace(legacy ? JSON.parse(legacy) : structuredClone(seed), seed) });
+    workspaceRegistry.workspaces.push(normalizeWorkspaceRecord({ id: workspaceId(), name: "Untitled safety project", templateId: legacy ? "legacy" : "cobot", data: migrateWorkspace(legacy ? JSON.parse(legacy) : structuredClone(seed), seed) }));
   }
   let activeId = requestedWorkspaceId() || activeWorkspaceId();
   if (!workspaceRegistry.workspaces.some((workspace) => workspace.id === activeId))
@@ -3121,10 +3205,11 @@ async function hydrateRegistryFromServer() {
       for (const workspace of remote.workspaces) {
         const local = merged.get(workspace.id);
         if (!local || String(workspace.updatedAt) > String(local.updatedAt))
-          merged.set(workspace.id, workspace);
+          merged.set(workspace.id, normalizeWorkspaceRecord(workspace));
       }
       workspaceRegistry.workspaces = [...merged.values()];
       workspaceRegistry.closedWorkspaces = Array.isArray(remote.closedWorkspaces) ? remote.closedWorkspaces : workspaceRegistry.closedWorkspaces;
+      workspaceRegistry.archivedWorkspaces = Array.isArray(remote.archivedWorkspaces) ? remote.archivedWorkspaces : workspaceRegistry.archivedWorkspaces;
       const activeId = activeWorkspaceId();
       if (!workspaceRegistry.workspaces.some((workspace) => workspace.id === activeId)) {
         openWorkspaceInTab(workspaceRegistry.workspaces[0].id);
@@ -3139,7 +3224,13 @@ async function hydrateRegistryFromServer() {
   }
 }
 function persistRegistry() {
-  localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaceRegistry));
+  try {
+    localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaceRegistry));
+  } catch (error) {
+    if (error?.name === "QuotaExceededError")
+      throw new Error("Browser storage is full. Export or archive projects and remove unneeded checkpoints before trying again.");
+    throw error;
+  }
   syncRegistryToServer();
 }
 function persistState() {
@@ -3172,10 +3263,10 @@ function switchWorkspace(id2, historyMode = "push") {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   renderAll();
 }
-function createWorkspace(name, data = blankWorkspace(), storage = null) {
+function createWorkspace(name, data = blankWorkspace(), storage = null, metadata = {}) {
   refreshWorkspaceRegistry();
-  const workspaceName = requireUniqueIdentifier([...workspaceRegistry.workspaces, ...workspaceRegistry.closedWorkspaces], requireValue(name, "Workspace name"), "Project name", { field: "name" });
-  const workspace = { id: workspaceId(), name: workspaceName, updatedAt: new Date().toISOString(), data: validateWorkspaceData(structuredClone(data)), ...storage ? { storage } : {} };
+  const workspaceName = requireUniqueIdentifier(allWorkspaceRecords(), requireValue(name, "Project name"), "Project name", { field: "name" });
+  const workspace = normalizeWorkspaceRecord({ id: workspaceId(), name: workspaceName, description: metadata.description || "", owner: metadata.owner || "", status: metadata.status || "Planning", templateId: metadata.templateId || "blank", data: validateWorkspaceData(structuredClone(data)), ...storage ? { storage } : {} });
   workspaceRegistry.workspaces.push(workspace);
   persistRegistry();
   switchWorkspace(workspace.id);
@@ -3246,29 +3337,40 @@ async function saveWorkspaceToDirectory(workspace = activeWorkspace()) {
   persistRegistry();
   return fileName;
 }
-async function createNewWorkspace() {
-  if (typeof window.showDirectoryPicker !== "function")
-    return alert("Creating a project workspace requires a browser that supports folder access, such as Chrome or Edge.");
-  let workspace;
-  try {
-    const directory = await window.showDirectoryPicker({ id: "asasbits-projects", mode: "readwrite", startIn: "documents" });
-    const name = prompt("Project name:");
-    if (name === null)
-      return;
-    const fileName = projectFileName(name);
-    workspace = createWorkspace(name, blankWorkspace(), { kind: "directory", directoryName: directory.name || "Selected folder", fileName });
-    await storeDirectoryHandle(workspace.id, directory);
-    await saveWorkspaceToDirectory(workspace);
-    renderWorkspaceControls();
-  } catch (error) {
-    if (error?.name === "AbortError")
-      return;
-    if (workspace) {
-      workspace.storage = null;
-      persistRegistry();
-    }
-    alert(error.message || "The folder-backed project could not be created.");
+function templateWorkspace(templateId) {
+  if (templateId === "blank")
+    return blankWorkspace();
+  const starter = migrateWorkspace(structuredClone(seed), seed);
+  if (templateId === "cobot")
+    return starter;
+  if (templateId === "amr") {
+    starter.plantuml = starter.plantuml.replace(/Collaborative robot cell/g, "Autonomous mobile robot");
+    starter.architecture = architectureWorkspaceFromPlantUml(starter.plantuml);
+    starter.silAssessments ||= [];
+    return starter;
   }
+  if (templateId === "automotive") {
+    starter.fmea = [];
+    starter.quantitative = blankWorkspace().quantitative;
+    starter.fmeda = blankWorkspace().fmeda;
+    return starter;
+  }
+  if (templateId === "railway") {
+    starter.fmea = [];
+    starter.silAssessments ||= [];
+    starter.assurance.ram ||= [];
+    starter.assurance.ram.push({ id: "RAM-STARTER", title: "Service reliability objective", status: "Draft" });
+    return starter;
+  }
+  return blankWorkspace();
+}
+function openNewProjectWizard() {
+  const form = $("#new-project-form");
+  form.reset();
+  form.querySelector("[name=status]").value = "Planning";
+  form.querySelector("[name=templateId][value=blank]").checked = true;
+  form.querySelector("[name=storage][value=browser]").checked = true;
+  $("#new-project-dialog").showModal();
 }
 async function saveWorkspaceAs() {
   if (typeof window.showDirectoryPicker !== "function")
@@ -3384,11 +3486,11 @@ function matchingWorkspace(items, project) {
   return items.find((workspace) => project.id && workspace.id === project.id || sameIdentifier(workspace.name, project.name));
 }
 function blankWorkspaceRecord() {
-  const existing = [...workspaceRegistry.workspaces, ...workspaceRegistry.closedWorkspaces];
+  const existing = allWorkspaceRecords();
   let name = "Untitled workspace";
   for (let suffix = 2;existing.some((workspace) => sameIdentifier(workspace.name, name)); suffix++)
     name = `Untitled workspace ${suffix}`;
-  return { id: workspaceId(), name, updatedAt: new Date().toISOString(), data: blankWorkspace() };
+  return normalizeWorkspaceRecord({ id: workspaceId(), name, data: blankWorkspace(), templateId: "blank" });
 }
 function openProject(project) {
   refreshWorkspaceRegistry();
@@ -3412,30 +3514,23 @@ function openProject(project) {
     alert(`Workspace "${closed.name}" reopened.`);
     return;
   }
-  const workspace = { id: project.id || workspaceId(), name: requireValue(project.name, "Workspace name"), updatedAt: new Date().toISOString(), data: validateWorkspaceData(structuredClone(project.data)) };
+  const archived = matchingWorkspace(workspaceRegistry.archivedWorkspaces, project);
+  if (archived) {
+    workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.filter((workspace2) => workspace2.id !== archived.id);
+    delete archived.archivedAt;
+    workspaceRegistry.workspaces.push(archived);
+    persistRegistry();
+    openWorkspaceInTab(archived.id);
+    switchWorkspace(archived.id);
+    alert(`Archived workspace "${archived.name}" restored and opened.`);
+    return;
+  }
+  const workspace = normalizeWorkspaceRecord({ id: project.id || workspaceId(), name: requireValue(project.name, "Workspace name"), description: project.description, owner: project.owner, status: project.status, templateId: project.templateId || "import", createdAt: project.createdAt, checkpoints: project.checkpoints, data: validateWorkspaceData(structuredClone(project.data)) });
   workspaceRegistry.workspaces.push(workspace);
   persistRegistry();
   openWorkspaceInTab(workspace.id);
   switchWorkspace(workspace.id);
   alert(`Workspace "${workspace.name}" opened.`);
-}
-function deleteActiveWorkspace() {
-  refreshWorkspaceRegistry();
-  const workspace = activeWorkspace();
-  if (!confirm(`Delete workspace "${workspace.name}" from this browser? Select Save first if you need to reopen it later.`))
-    return;
-  workspaceRegistry.workspaces = workspaceRegistry.workspaces.filter((item) => item.id !== workspace.id);
-  setTabWorkspaceIds(tabWorkspaceIds().filter((id2) => id2 !== workspace.id));
-  if (!workspaceRegistry.workspaces.length)
-    workspaceRegistry.workspaces.push(blankWorkspaceRecord());
-  const next = tabWorkspaces()[0] || workspaceRegistry.workspaces[0];
-  openWorkspaceInTab(next.id);
-  setActiveWorkspaceId(next.id);
-  state = migrateWorkspace(structuredClone(next.data));
-  persistRegistry();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  architectureVerification = null;
-  renderAll();
 }
 function openActiveWorkspaceInNewTab() {
   persistState();
@@ -3461,7 +3556,8 @@ function closeActiveWorkspace() {
   switchWorkspace(next.id);
 }
 function projectEnvelope(workspace = activeWorkspace()) {
-  return { format: PROJECT_FORMAT, version: PROJECT_VERSION, exportedAt: new Date().toISOString(), workspace: { id: workspace.id, name: workspace.name, data: structuredClone(state) } };
+  const data = workspace.id === activeWorkspaceId() ? state : workspace.data;
+  return { format: PROJECT_FORMAT, version: PROJECT_VERSION, exportedAt: new Date().toISOString(), workspace: { id: workspace.id, name: workspace.name, description: workspace.description || "", owner: workspace.owner || "", status: workspace.status || "Planning", templateId: workspace.templateId || "legacy", createdAt: workspace.createdAt, checkpoints: structuredClone(workspace.checkpoints || []), data: structuredClone(data) } };
 }
 function parseProject(text) {
   const parsed = JSON.parse(text);
@@ -3470,7 +3566,161 @@ function parseProject(text) {
   const name = hasEnvelope ? parsed.workspace?.name : "Imported safety workspace";
   if (!data || !Array.isArray(data.components) || !Array.isArray(data.hazards) || !Array.isArray(data.fmea))
     throw new Error("The JSON file is not a valid AsasBits Studio workspace.");
-  return { id: hasEnvelope ? parsed.workspace?.id : undefined, name: name || "Imported safety workspace", data: validateWorkspaceData(data) };
+  return { id: hasEnvelope ? parsed.workspace?.id : undefined, name: name || "Imported safety workspace", description: hasEnvelope ? parsed.workspace?.description || "" : "", owner: hasEnvelope ? parsed.workspace?.owner || "" : "", status: hasEnvelope ? parsed.workspace?.status || "Planning" : "Planning", templateId: hasEnvelope ? parsed.workspace?.templateId || "legacy" : "import", createdAt: hasEnvelope ? parsed.workspace?.createdAt : undefined, checkpoints: hasEnvelope ? parsed.workspace?.checkpoints || [] : [], data: validateWorkspaceData(data) };
+}
+function downloadProject(workspace = activeWorkspace(), fileName = projectFileName(workspace.name)) {
+  if (workspace.id === activeWorkspaceId())
+    persistState();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(projectEnvelope(workspace), null, 2)], { type: "application/json" }));
+  link.download = fileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+function openProjectDetails() {
+  const workspace = activeWorkspace();
+  const form = $("#project-details-form");
+  form.querySelector("[name=name]").value = workspace.name;
+  form.querySelector("[name=description]").value = workspace.description || "";
+  form.querySelector("[name=owner]").value = workspace.owner || "";
+  form.querySelector("[name=status]").value = workspace.status || "Planning";
+  $("#project-details-dialog").showModal();
+}
+function duplicateProject(workspace = activeWorkspace(), suffix = "copy") {
+  persistState();
+  const base = `${workspace.name} ${suffix}`;
+  let name = base;
+  for (let index = 2;allWorkspaceRecords().some((item) => sameIdentifier(item.name, name)); index++)
+    name = `${base} ${index}`;
+  return createWorkspace(name, workspace.id === activeWorkspaceId() ? state : workspace.data, null, { description: workspace.description, owner: workspace.owner, status: "Planning", templateId: workspace.templateId });
+}
+function archiveActiveProject() {
+  persistState();
+  refreshWorkspaceRegistry();
+  const workspace = activeWorkspace();
+  if (!confirm(`Archive "${workspace.name}"? It will close in all local tabs and remain recoverable.`))
+    return;
+  workspace.archivedAt = new Date().toISOString();
+  workspaceRegistry.workspaces = workspaceRegistry.workspaces.filter((item) => item.id !== workspace.id);
+  workspaceRegistry.archivedWorkspaces.push(workspace);
+  setTabWorkspaceIds(tabWorkspaceIds().filter((id2) => id2 !== workspace.id));
+  if (!workspaceRegistry.workspaces.length)
+    workspaceRegistry.workspaces.push(blankWorkspaceRecord());
+  const next = workspaceRegistry.workspaces[0];
+  openWorkspaceInTab(next.id);
+  setActiveWorkspaceId(next.id);
+  persistRegistry();
+  state = migrateWorkspace(structuredClone(next.data));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  architectureSelectedId = "";
+  architectureSelectedConstraintId = "";
+  architectureVerification = null;
+  renderAll();
+}
+function restoreArchivedProject(id2) {
+  refreshWorkspaceRegistry();
+  const workspace = workspaceRegistry.archivedWorkspaces.find((item) => item.id === id2);
+  if (!workspace)
+    return;
+  workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.filter((item) => item.id !== id2);
+  delete workspace.archivedAt;
+  workspace.updatedAt = new Date().toISOString();
+  workspaceRegistry.workspaces.push(workspace);
+  persistRegistry();
+  openWorkspaceInTab(id2);
+  switchWorkspace(id2);
+  renderArchives();
+}
+function permanentlyDeleteArchivedProject(id2) {
+  const workspace = workspaceRegistry.archivedWorkspaces.find((item) => item.id === id2);
+  if (!workspace || !confirm(`Permanently delete archived project "${workspace.name}"? This cannot be undone.`))
+    return;
+  workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.filter((item) => item.id !== id2);
+  persistRegistry();
+  renderArchives();
+}
+function renderArchives() {
+  refreshWorkspaceRegistry();
+  $("#archives-list").innerHTML = workspaceRegistry.archivedWorkspaces.length ? workspaceRegistry.archivedWorkspaces.map((workspace) => `
+    <article><div><strong>${esc2(workspace.name)}</strong><p>${esc2(workspace.description || "No description")}</p><small>Archived ${esc2(new Date(workspace.archivedAt || workspace.updatedAt).toLocaleString())}</small></div>
+    <div class="management-actions"><button type="button" class="button secondary" data-restore-archive="${workspace.id}">Restore</button><button type="button" class="button secondary" data-export-archive="${workspace.id}">Export</button><button type="button" class="button danger" data-delete-archive="${workspace.id}">Delete permanently</button></div></article>`).join("") : `<div class="empty-state">No archived projects.</div>`;
+}
+function saveCheckpoint(title, description = "", requestedWorkspace = activeWorkspace()) {
+  const workspaceRecordId = requestedWorkspace.id;
+  if (workspaceRecordId === activeWorkspaceId())
+    persistState();
+  else
+    refreshWorkspaceRegistry();
+  const workspace = allWorkspaceRecords().find((item) => item.id === workspaceRecordId);
+  if (!workspace)
+    throw new Error("The project is no longer available.");
+  if ((workspace.checkpoints || []).length >= 20)
+    throw new Error("This project already has 20 checkpoints. Delete one from Version History before adding another.");
+  const checkpoint = { id: crypto.randomUUID(), title: requireValue(title, "Checkpoint title"), description: String(description || "").trim(), timestamp: new Date().toISOString(), data: structuredClone(workspace.data) };
+  workspace.checkpoints.unshift(checkpoint);
+  try {
+    persistRegistry();
+  } catch (error) {
+    workspace.checkpoints.shift();
+    throw error;
+  }
+  return checkpoint;
+}
+function restoreCheckpoint(id2) {
+  const workspace = activeWorkspace();
+  const checkpoint = workspace.checkpoints.find((item) => item.id === id2);
+  if (!checkpoint || !confirm(`Restore checkpoint "${checkpoint.title}"? A recovery checkpoint of the current state will be created first.`))
+    return;
+  if (workspace.checkpoints.length >= 20)
+    return alert("Delete one checkpoint first so a recovery checkpoint can be created.");
+  saveCheckpoint("Before restore", `Automatic recovery before restoring “${checkpoint.title}”.`, workspace);
+  state = validateWorkspaceData(structuredClone(checkpoint.data));
+  persistState();
+  renderAll();
+  renderVersionHistory();
+}
+function renderVersionHistory() {
+  const checkpoints = activeWorkspace().checkpoints || [];
+  $("#version-history-list").innerHTML = checkpoints.length ? checkpoints.map((item) => `
+    <article><div><strong>${esc2(item.title)}</strong><p>${esc2(item.description || "No description")}</p><small>${esc2(new Date(item.timestamp).toLocaleString())}</small></div>
+    <div class="management-actions"><button type="button" class="button secondary" data-restore-checkpoint="${item.id}">Restore</button><button type="button" class="button secondary" data-duplicate-checkpoint="${item.id}">Duplicate</button><button type="button" class="button secondary" data-export-checkpoint="${item.id}">Export</button><button type="button" class="mini-btn" data-delete-checkpoint="${item.id}" aria-label="Delete checkpoint">×</button></div></article>`).join("") : `<div class="empty-state">No checkpoints yet. Save one before a significant change.</div>`;
+}
+var GUIDE_ARTICLES = [
+  { id: "getting-started", category: "Getting started", title: "Start a dependable project", views: ["overview"], html: `<p>Create a project with a meaningful name, scope description, owner, and lifecycle status. Then follow <strong>Continue work</strong> through the first incomplete workflow activity.</p>` },
+  { id: "workflow", category: "Workflow", title: "Use the guided workflow", views: ["workflow"], html: `<p>Project workflow phases organize engineering work without locking later tools. Completion is explicit; readiness is inferred from expected artifacts.</p>` },
+  { id: "architecture", category: "Feature guides", title: "Define system architecture", views: ["architecture"], html: `<p>Define components before creating component-linked records. Use stable aliases such as <code>SCAN</code> or <code>PLC</code>, then validate interfaces and behavior.</p>` },
+  { id: "assurance", category: "Feature guides", title: "Verify and assure", views: ["assurance"], html: `<p>Use Lifecycle assurance for V&amp;V execution, approved evidence, deviations, change impact, baselines, reviews, hazard closure, RAM objectives, interfaces, and safety-case claims.</p>` },
+  { id: "inputs", category: "Inputs", title: "Engineering input reference", views: ["fmea", "fmeda", "quantitative", "sil"], html: `<h3>Ratings and calculations</h3><p>Severity, occurrence, and detection use integer values from <code>1</code> to <code>10</code>. Document the rating scale and apply it consistently.</p><p>Fractions, diagnostic coverage, and beta factors must be between <code>0</code> and <code>1</code>. Failure rates are finite, non-negative failures per hour; proof-test intervals are positive hours.</p><p>FMEDA symbols may use names such as <code>lambda_scanner</code>.</p>` },
+  { id: "shortcuts", category: "Shortcuts", title: "Keyboard shortcuts", views: [], html: `<p><kbd>Ctrl/⌘ K</kbd> searches commands, features, and guides. <kbd>Ctrl/⌘ S</kbd> saves, <kbd>Ctrl/⌘ N</kbd> creates a project, <kbd>Ctrl/⌘ O</kbd> opens one, <kbd>F1</kbd> opens contextual help, and <kbd>Escape</kbd> closes menus.</p>` },
+  { id: "samples", category: "Samples", title: "Starter templates", views: ["training"], html: `<p>Blank, Cobot, AMR, Automotive, and Railway templates provide engineering starter content. Your project identity always remains user supplied.</p>` },
+  { id: "release-notes", category: "Release notes", title: "What’s new", views: [], html: `<p>Professional project profiles, accessible menus, project templates, local checkpoints, archives, and a contextual guide center are now available.</p>` },
+  { id: "about", category: "About", title: "About AsasBits Studio", views: [], html: `<p><strong>Asas</strong> comes from the Arabic word <strong>أساس</strong>, meaning foundation or basis. <strong>Bits</strong> are digital building blocks. Together they express sound foundations for dependable systems. Pronounce it <strong>uh-SAAS bits</strong>.</p>` }
+];
+function guideProgress() {
+  try {
+    return JSON.parse(localStorage.getItem(GUIDE_PROGRESS_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+function contextualGuideId() {
+  return GUIDE_ARTICLES.find((article) => article.views.includes(activeView()))?.id || "getting-started";
+}
+function renderGuide(selectedId = "getting-started", query = "") {
+  const term = query.trim().toLowerCase();
+  const visible = GUIDE_ARTICLES.filter((article) => !term || `${article.category} ${article.title} ${article.html}`.toLowerCase().includes(term));
+  const selected = visible.find((article) => article.id === selectedId) || visible[0] || GUIDE_ARTICLES[0];
+  $("#guide-nav").innerHTML = visible.map((article) => `<button type="button" class="${article.id === selected.id ? "active" : ""}" data-guide="${article.id}"><span>${esc2(article.category)}</span>${esc2(article.title)}</button>`).join("");
+  $("#guide-title").textContent = selected.title;
+  $("#guide-content").innerHTML = selected.html;
+  const progress = guideProgress();
+  const checklist = [["profile", "Complete project details"], ["workflow", "Review the project workflow"], ["checkpoint", "Save a first checkpoint"]];
+  $("#guide-checklist").innerHTML = `<h3>First-run checklist</h3>${checklist.map(([id2, label]) => `<label><input type="checkbox" data-guide-check="${id2}" ${progress[id2] ? "checked" : ""} />${label}</label>`).join("")}`;
+}
+function openGuide(id2 = contextualGuideId()) {
+  $("#guide-search").value = "";
+  renderGuide(id2);
+  $("#help-dialog").showModal();
 }
 function options(items, selected = "", optional = false) {
   return `${optional ? '<option value="">Not linked</option>' : ""}${items.map((x) => `<option value="${esc2(x.id)}" ${x.id === selected ? "selected" : ""}>${esc2(x.id)} · ${esc2(x.name)}</option>`).join("")}`;
@@ -4987,9 +5237,15 @@ function auditAssurance(action, kind, id2, detail = "") {
 function approvedEvidence(id2) {
   return state.assurance.evidence.some((item) => item.id === id2 && item.status === "Approved");
 }
+function latestTestExecution(test) {
+  return [...test.executions || []].sort((a, b) => Number(b.runNumber) - Number(a.runNumber))[0];
+}
 function testCoverage(requirementId) {
   const tests = state.assurance.tests.filter((test) => test.requirement === requirementId);
-  const passed = tests.filter((test) => test.status === "Passed" && approvedEvidence(test.evidence));
+  const passed = tests.filter((test) => {
+    const execution = latestTestExecution(test);
+    return execution ? execution.outcome === "Passed" && (approvedEvidence(execution.evidence) || execution.stepResults?.some((step) => approvedEvidence(step.evidence))) : test.status === "Passed" && approvedEvidence(test.evidence);
+  });
   return { tests, passed, covered: passed.length > 0 };
 }
 function hazardClosureReady(hazard) {
@@ -5019,8 +5275,137 @@ function renderAssurance() {
     return `<tr><td><strong>${esc2(requirement.id)}</strong><span class="subtext">${esc2(requirement.text)}</span></td><td>${esc2(requirement.hazard || "—")}</td><td>${esc2(requirement.component || "—")}</td><td>${coverage.tests.map((test) => `${esc2(test.id)} · ${esc2(test.status)}`).join("<br>") || "No V&V record"}</td><td>${coverage.tests.map((test) => esc2(test.evidence || "—")).join("<br>") || "—"}</td><td><span class="status ${coverage.covered ? "verified" : "draft"}">${coverage.covered ? "Covered" : "Gap"}</span></td></tr>`;
   }).join("");
   $("#hazard-log-body").innerHTML = state.hazards.map((hazard) => `<tr><td><strong>${esc2(hazard.id)} · ${esc2(hazard.name)}</strong></td><td>${esc2(hazard.owner || "Unassigned")}</td><td>${esc2(hazard.control || "Not recorded")}</td><td>${esc2(hazard.residualRisk || "Not assessed")}</td><td><span class="status ${hazard.status === "Closed" && hazardClosureReady(hazard) ? "verified" : assuranceStatusClass(hazard.status)}">${esc2(hazard.status)}${hazard.status === "Closed" && !hazardClosureReady(hazard) ? " · incomplete" : ""}</span></td><td><button class="mini-btn" title="Update hazard lifecycle" data-edit-assurance="hazard:${esc2(hazard.id)}">✎</button></td></tr>`).join("");
-  $("#assurance-board").innerHTML = Object.entries(assuranceLabels).map(([kind, label]) => `<section class="assurance-record-group"><div class="assurance-group-header"><div><p class="eyebrow">${esc2(label)}</p><h3>${state.assurance[kind].length} record${state.assurance[kind].length === 1 ? "" : "s"}</h3></div><button class="button secondary small" data-add-assurance="${kind}">Add</button></div><div class="assurance-record-list">${state.assurance[kind].length ? state.assurance[kind].map((record) => `<article class="assurance-record"><div><strong>${esc2(record.id)} · ${esc2(record.title)}</strong><p>${esc2(record.objective || record.description || record.reason || record.scope || record.argument || record.target || record.failureResponse || record.decision || "")}</p><span>${esc2(record.owner || record.approver || "")}${record.requirement ? ` · ${esc2(record.requirement)}` : ""}${record.evidence ? ` · ${esc2(record.evidence)}` : ""}</span></div><div class="assurance-record-actions"><span class="status ${assuranceStatusClass(record.status || record.decision)}">${esc2(record.status || record.decision || "Recorded")}</span><div class="row-actions"><button class="mini-btn" title="Edit" data-edit-assurance="${kind}:${esc2(record.id)}">✎</button><button class="mini-btn" title="Delete" data-delete-assurance="${kind}:${esc2(record.id)}">×</button></div></div></article>`).join("") : '<p class="workflow-empty">No controlled records yet.</p>'}</div></section>`).join("");
+  $("#assurance-board").innerHTML = Object.entries(assuranceLabels).filter(([kind]) => kind !== "tests").map(([kind, label]) => `<section class="assurance-record-group"><div class="assurance-group-header"><div><p class="eyebrow">${esc2(label)}</p><h3>${state.assurance[kind].length} record${state.assurance[kind].length === 1 ? "" : "s"}</h3></div><button class="button secondary small" data-add-assurance="${kind}">Add</button></div><div class="assurance-record-list">${state.assurance[kind].length ? state.assurance[kind].map((record) => `<article class="assurance-record"><div><strong>${esc2(record.id)} · ${esc2(record.title)}</strong><p>${esc2(record.objective || record.description || record.reason || record.scope || record.argument || record.target || record.failureResponse || record.decision || "")}</p><span>${esc2(record.owner || record.approver || "")}${record.requirement ? ` · ${esc2(record.requirement)}` : ""}${record.evidence ? ` · ${esc2(record.evidence)}` : ""}</span></div><div class="assurance-record-actions"><span class="status ${assuranceStatusClass(record.status || record.decision)}">${esc2(record.status || record.decision || "Recorded")}</span><div class="row-actions"><button class="mini-btn" title="Edit" data-edit-assurance="${kind}:${esc2(record.id)}">✎</button><button class="mini-btn" title="Delete" data-delete-assurance="${kind}:${esc2(record.id)}">×</button></div></div></article>`).join("") : '<p class="workflow-empty">No controlled records yet.</p>'}</div></section>`).join("");
   $("#assurance-audit").innerHTML = state.assurance.audit.length ? state.assurance.audit.slice(0, 20).map((entry) => `<div class="audit-entry"><time>${esc2(new Date(entry.timestamp).toLocaleString())}</time><strong>${esc2(entry.action)} ${esc2(assuranceLabels[entry.kind] || entry.kind)}</strong><span>${esc2(entry.record)}${entry.detail ? ` · ${esc2(entry.detail)}` : ""}</span></div>`).join("") : '<p class="workflow-empty">Lifecycle record changes will appear here.</p>';
+  renderTestWorkspace();
+}
+function testOutcome(stepResults) {
+  const outcomes = stepResults.map((step) => step.outcome);
+  if (!outcomes.length || outcomes.every((value) => value === "Not run"))
+    return "Not run";
+  if (outcomes.includes("Blocked"))
+    return "Blocked";
+  if (outcomes.includes("Failed"))
+    return "Failed";
+  if (outcomes.some((value) => value === "Not run"))
+    return "In progress";
+  if (outcomes.every((value) => value === "Not applicable"))
+    return "Not applicable";
+  return "Passed";
+}
+function testOutcomeClass(outcome = "") {
+  if (outcome === "Passed")
+    return "verified";
+  if (["Failed", "Blocked"].includes(outcome))
+    return "high";
+  if (outcome === "In progress")
+    return "planned";
+  return "draft";
+}
+function customFieldControl(field, value = "") {
+  const required = field.required ? "required" : "";
+  const description = field.description ? `<small>${esc2(field.description)}</small>` : "";
+  let control = `<input name="custom_${esc2(field.key)}" value="${esc2(value ?? field.defaultValue ?? "")}" ${required} />`;
+  if (field.type === "textarea")
+    control = `<textarea name="custom_${esc2(field.key)}" ${required}>${esc2(value ?? field.defaultValue ?? "")}</textarea>`;
+  if (field.type === "number")
+    control = `<input type="number" name="custom_${esc2(field.key)}" value="${esc2(value ?? field.defaultValue ?? "")}" ${required} />`;
+  if (field.type === "date")
+    control = `<input type="date" name="custom_${esc2(field.key)}" value="${esc2(value ?? field.defaultValue ?? "")}" ${required} />`;
+  if (field.type === "checkbox")
+    control = `<input type="checkbox" name="custom_${esc2(field.key)}" ${value === true || value === "true" ? "checked" : ""} />`;
+  if (field.type === "select")
+    control = `<select name="custom_${esc2(field.key)}" ${required}><option value="">Select…</option>${field.options.map((option) => `<option ${option === value ? "selected" : ""}>${esc2(option)}</option>`).join("")}</select>`;
+  return `<label class="${field.type === "textarea" ? "wide" : ""}"><span>${esc2(field.label)}</span>${control}${description}</label>`;
+}
+function customValues(form, fields) {
+  const values = {};
+  fields.filter((field) => field.active !== false).forEach((field) => {
+    const input = form.elements.namedItem(`custom_${field.key}`);
+    values[field.key] = field.type === "checkbox" ? Boolean(input?.checked) : input?.value || "";
+  });
+  return values;
+}
+function filteredTests() {
+  const query = ($("#test-search")?.value || "").trim().toLowerCase();
+  const status = $("#test-status-filter")?.value || "";
+  return state.assurance.tests.filter((test) => {
+    const latest = latestTestExecution(test);
+    const haystack = [test.id, test.title, test.requirement, test.owner].join(" ").toLowerCase();
+    return (!query || haystack.includes(query)) && (!status || test.lifecycleStatus === status || (latest?.outcome || "Not run") === status);
+  });
+}
+function renderTestWorkspace() {
+  const tests = filteredTests();
+  $$(".test-tabs button").forEach((button) => {
+    const active = button.dataset.testTab === activeTestTab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  const content = $("#test-workspace-content");
+  if (activeTestTab === "cases") {
+    content.innerHTML = `<div class="test-case-list">${tests.map((test) => {
+      const latest = latestTestExecution(test);
+      const outcome = latest?.outcome || "Not run";
+      return `<article class="test-case-card"><div class="test-case-main"><div class="test-case-id">${esc2(test.id)}</div><div><h4>${esc2(test.title)}</h4><p>${esc2(test.objective)}</p><div class="test-meta"><span>${esc2(test.type)}</span><span>${esc2(test.priority)}</span><span>${esc2(test.requirement || "No requirement")}</span><span>${test.steps.length} step${test.steps.length === 1 ? "" : "s"}</span></div></div></div><div class="test-case-state"><span class="status ${testOutcomeClass(outcome)}">${esc2(outcome)}</span><small>${esc2(test.lifecycleStatus)}</small><div class="row-actions"><button class="mini-btn" title="Execute" data-run-test="${esc2(test.id)}">▶</button><button class="mini-btn" title="Duplicate" data-duplicate-test="${esc2(test.id)}">⧉</button><button class="mini-btn" title="Edit" data-edit-test="${esc2(test.id)}">✎</button><button class="mini-btn" title="Delete" data-delete-test="${esc2(test.id)}">×</button></div></div></article>`;
+    }).join("") || '<p class="workflow-empty">No test cases match the current filters.</p>'}</div>`;
+  } else if (activeTestTab === "execute") {
+    const ready = tests.filter((test) => test.lifecycleStatus === "Ready");
+    content.innerHTML = `<div class="execution-queue">${ready.map((test) => `<article><div><strong>${esc2(test.id)} · ${esc2(test.title)}</strong><p>${esc2(test.requirement)} · ${test.steps.length} controlled steps · ${esc2(test.configuration || "Configuration required")}</p></div><button class="button primary small" data-run-test="${esc2(test.id)}">Start execution</button></article>`).join("") || '<p class="workflow-empty">No Ready test cases match the current filters.</p>'}</div>`;
+  } else {
+    const results = tests.flatMap((test) => (test.executions || []).map((execution) => ({ test, execution }))).sort((a, b) => String(b.execution.completedAt).localeCompare(String(a.execution.completedAt)));
+    content.innerHTML = `<div class="test-results-list">${results.map(({ test, execution }) => `<article><div><strong>${esc2(execution.id)} · ${esc2(test.title)}</strong><p>${esc2(execution.tester || "Unassigned")} · ${esc2(execution.configuration || "No configuration")} · ${execution.completedAt ? esc2(new Date(execution.completedAt).toLocaleString()) : "Date not recorded"}</p><small>${execution.stepResults.filter((step) => step.outcome === "Passed").length}/${execution.stepResults.length} steps passed${execution.overrideRationale ? ` · Override: ${esc2(execution.overrideRationale)}` : ""}</small></div><span class="status ${testOutcomeClass(execution.outcome)}">${esc2(execution.outcome)}</span></article>`).join("") || '<p class="workflow-empty">No executions have been recorded.</p>'}</div>`;
+  }
+}
+function renderEditedTestSteps() {
+  $("#test-step-list").innerHTML = editedTestSteps.map((step, index) => `<div class="test-step-row" data-step-index="${index}"><span class="test-step-number">${index + 1}</span><label><span>Action</span><textarea data-step-field="action">${esc2(step.action)}</textarea></label><label><span>Expected result</span><textarea data-step-field="expected">${esc2(step.expected)}</textarea></label><div class="test-step-actions"><button type="button" class="mini-btn" data-move-step="${index}:-1" title="Move up">↑</button><button type="button" class="mini-btn" data-move-step="${index}:1" title="Move down">↓</button><button type="button" class="mini-btn" data-remove-step="${index}" title="Remove">×</button></div></div>`).join("");
+}
+function fillTestCaseForm(test = {}) {
+  const form = $("#test-case-form");
+  form.reset();
+  form.elements.originalId.value = test.id || "";
+  form.elements.requirement.innerHTML = assuranceOptions("requirements", test.requirement);
+  form.elements.baseline.innerHTML = assuranceOptions("baselines", test.baseline);
+  ["id", "title", "type", "lifecycleStatus", "priority", "requirement", "owner", "automation", "objective", "preconditions", "testData", "configuration", "baseline", "estimatedDuration", "postconditions"].forEach((key) => {
+    if (test[key] !== undefined)
+      form.elements[key].value = test[key];
+  });
+  editedTestSteps = structuredClone(test.steps || [{ id: crypto.randomUUID(), action: "", expected: "" }]);
+  renderEditedTestSteps();
+  $("#test-case-custom-fields").innerHTML = state.assurance.testCaseFields.filter((field) => field.active !== false).map((field) => customFieldControl(field, test.custom?.[field.key])).join("") || '<p class="workflow-empty wide">No custom case fields configured.</p>';
+  $("#test-case-dialog-title").textContent = test.id ? `Edit ${test.id}` : "Add test case";
+  $("#test-case-dialog").showModal();
+}
+function calculateRunPreview() {
+  const results = $$("#test-run-steps .test-run-step").map((row) => ({ outcome: row.querySelector("[data-run-outcome]").value }));
+  const calculated = testOutcome(results);
+  const override = $("#test-run-form").elements.override.value;
+  $("#test-outcome-preview").innerHTML = `<span>Calculated outcome</span><strong class="${testOutcomeClass(override || calculated)}">${esc2(override || calculated)}</strong>${override ? `<small>Calculated: ${esc2(calculated)}</small>` : ""}`;
+  return calculated;
+}
+function fillTestRunForm(test) {
+  if (test.lifecycleStatus !== "Ready")
+    return alert("Only Ready test cases can be executed.");
+  const form = $("#test-run-form");
+  form.reset();
+  form.elements.testId.value = test.id;
+  form.elements.configuration.value = test.configuration || "";
+  form.elements.baseline.innerHTML = assuranceOptions("baselines", test.baseline);
+  form.elements.evidence.innerHTML = assuranceOptions("evidence");
+  form.elements.deviation.innerHTML = assuranceOptions("deviations");
+  activeTestRunStartedAt = new Date().toISOString();
+  $("#test-run-dialog-title").textContent = `Execute ${test.id}`;
+  $("#test-run-context").textContent = `${test.title} · ${test.requirement} · ${test.configuration || "Configuration not set"}`;
+  $("#test-run-steps").innerHTML = test.steps.map((step, index) => `<article class="test-run-step" data-step-id="${esc2(step.id)}"><div class="test-run-step-heading"><span>${index + 1}</span><div><strong>${esc2(step.action)}</strong><p>${esc2(step.expected)}</p></div><select data-run-outcome><option>Not run</option><option>Passed</option><option>Failed</option><option>Blocked</option><option>Not applicable</option></select></div><div class="form-grid"><label class="wide"><span>Actual result</span><textarea data-run-actual></textarea></label><label class="wide"><span>Notes</span><textarea data-run-notes></textarea></label><label><span>Evidence</span><select data-run-evidence>${assuranceOptions("evidence")}</select></label><label><span>Deviation</span><select data-run-deviation>${assuranceOptions("deviations")}</select></label></div></article>`).join("");
+  $("#test-result-custom-fields").innerHTML = state.assurance.testResultFields.filter((field) => field.active !== false).map((field) => customFieldControl(field)).join("") || '<p class="workflow-empty wide">No custom result fields configured.</p>';
+  calculateRunPreview();
+  $("#test-run-dialog").showModal();
+}
+function renderTestFieldManager() {
+  const fields = activeTestFieldScope === "case" ? state.assurance.testCaseFields : state.assurance.testResultFields;
+  $("#test-fields-form").elements.scope.value = activeTestFieldScope;
+  $$(".test-field-tabs button").forEach((button) => button.classList.toggle("active", button.dataset.fieldScope === activeTestFieldScope));
+  $("#test-field-list").innerHTML = fields.map((field) => `<div class="test-field-entry"><div><strong>${esc2(field.label)}</strong><span>${esc2(field.type)}${field.required ? " · required" : ""}${field.active === false ? " · inactive" : ""}</span></div><button type="button" class="button secondary small" data-toggle-test-field="${esc2(field.key)}">${field.active === false ? "Reactivate" : "Deactivate"}</button></div>`).join("") || '<p class="workflow-empty">No custom fields configured.</p>';
 }
 function assuranceFieldHtml(field, record) {
   const [name, label, kind, values] = field;
@@ -5750,6 +6135,16 @@ ${snippet}`;
 function renderWorkspaceControls() {
   const active = activeWorkspace();
   $("#workspace-select").innerHTML = tabWorkspaces().map((workspace) => `<option value="${esc2(workspace.id)}" ${workspace.id === active.id ? "selected" : ""}>${esc2(workspace.name)}${workspace.storage?.kind === "directory" ? ` · ${esc2(workspace.storage.directoryName || "folder")}` : ""}</option>`).join("");
+  $("#project-hero-name").textContent = active.name;
+  $("#project-hero-description").textContent = active.description || "Add a concise project description so collaborators understand the scope and intended outcome.";
+  $("#project-hero-description").classList.toggle("metadata-missing", !active.description);
+  $("#project-hero-owner").textContent = active.owner ? `Owner · ${active.owner}` : "Owner not assigned";
+  $("#project-hero-status").textContent = active.status || "Planning";
+  $("#hero-edit-project-btn").textContent = !active.description || !active.owner || active.name.startsWith("Untitled") ? "Complete project details →" : "Edit project details →";
+  const artifactButton = $("#save-artifact-btn");
+  artifactButton.disabled = active.storage?.kind !== "directory";
+  artifactButton.title = artifactButton.disabled ? "Connect a project folder with Save As before saving individual artifacts." : "";
+  $("#manage-archives-btn").innerHTML = `<span>Manage Archived…</span>${workspaceRegistry.archivedWorkspaces?.length ? `<small>${workspaceRegistry.archivedWorkspaces.length}</small>` : ""}`;
   document.title = `${active.name} | AsasBits Studio`;
 }
 function selectedSimulationDiagram() {
@@ -6172,9 +6567,59 @@ function updateExpressionPreview() {
     $("#expression-error").textContent = error.message;
   }
 }
-function closeWorkspaceMenu() {
-  $("#workspace-menu").hidden = true;
-  $("#workspace-menu-btn").setAttribute("aria-expanded", "false");
+var menuReturnFocus = null;
+function closeWorkspaceMenu(restoreFocus = false) {
+  $$(".workspace-menu").forEach((menu) => {
+    menu.hidden = true;
+  });
+  $$(".menu-trigger").forEach((button) => button.setAttribute("aria-expanded", "false"));
+  if (restoreFocus)
+    menuReturnFocus?.focus();
+}
+function toggleApplicationMenu(button) {
+  const menu = document.getElementById(button.getAttribute("aria-controls"));
+  const opening = menu.hidden;
+  closeWorkspaceMenu();
+  if (opening) {
+    menuReturnFocus = button;
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+  }
+}
+function commandCatalog() {
+  const commands = [
+    ["New Project", () => openNewProjectWizard(), "File"],
+    ["Open Project", () => openWorkspaceDirectory(), "File"],
+    ["Save Project", () => $("#export-btn").click(), "File"],
+    ["Save Checkpoint", () => $("#checkpoint-dialog").showModal(), "File"],
+    ["Version History", () => {
+      renderVersionHistory();
+      $("#version-history-dialog").showModal();
+    }, "File"],
+    ["Project Details", openProjectDetails, "Project"],
+    ["Archive Project", archiveActiveProject, "Project"],
+    ["Manage Archived", () => {
+      renderArchives();
+      $("#archives-dialog").showModal();
+    }, "Project"],
+    ["Guide Center", () => openGuide("getting-started"), "Guide"]
+  ].map(([label, run, group]) => ({ label, run, group }));
+  FEATURES.forEach((feature) => commands.push({ label: `Open ${feature.title}`, group: "Feature", run: () => showView(feature.id) }));
+  GUIDE_ARTICLES.forEach((article) => commands.push({ label: article.title, group: "Guide", run: () => openGuide(article.id) }));
+  return commands;
+}
+var visibleCommands = [];
+function renderCommandPalette(query = "") {
+  const term = query.trim().toLowerCase();
+  visibleCommands = commandCatalog().filter((item) => !term || `${item.label} ${item.group}`.toLowerCase().includes(term)).slice(0, 12);
+  $("#command-results").innerHTML = visibleCommands.length ? visibleCommands.map((item, index) => `<button type="button" role="option" data-command-index="${index}" class="${index === 0 ? "active" : ""}"><span>${esc2(item.label)}</span><small>${esc2(item.group)}</small></button>`).join("") : `<div class="empty-state">No matching command.</div>`;
+}
+function openCommandPalette() {
+  const dialog = $("#command-palette-dialog");
+  $("#command-search").value = "";
+  renderCommandPalette();
+  dialog.showModal();
+  setTimeout(() => $("#command-search").focus(), 0);
 }
 function setNavigationCollapsed(collapsed, persist = true) {
   document.body.classList.toggle("nav-collapsed", collapsed);
@@ -6222,29 +6667,71 @@ window.addEventListener("popstate", () => {
   if (!workspace)
     updateBrowserLocation(activeWorkspace().id, activeView(), "replace");
 });
-$("#workspace-menu-btn").addEventListener("click", () => {
-  const menu = $("#workspace-menu");
-  menu.hidden = !menu.hidden;
-  $("#workspace-menu-btn").setAttribute("aria-expanded", String(!menu.hidden));
-});
-$("#workspace-menu").addEventListener("click", (event) => {
-  if (eventElement(event).closest("button"))
+$(".app-menus").addEventListener("click", (event) => {
+  const trigger = eventElement(event).closest(".menu-trigger");
+  if (trigger) {
+    event.stopPropagation();
+    toggleApplicationMenu(trigger);
+    return;
+  }
+  if (eventElement(event).closest("[role=menuitem]"))
     closeWorkspaceMenu();
 });
+$(".app-menus").addEventListener("keydown", (event) => {
+  const target = eventElement(event);
+  const menu = target.closest("[role=menu]");
+  const trigger = target.closest(".menu-trigger");
+  if (trigger && ["ArrowDown", "Enter", " "].includes(event.key)) {
+    event.preventDefault();
+    toggleApplicationMenu(trigger);
+    menuReturnFocus = trigger;
+    trigger.parentElement.querySelector("[role=menu] button:not(:disabled)")?.focus();
+  } else if (trigger && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+    event.preventDefault();
+    const triggers = $$(".menu-trigger");
+    triggers[(triggers.indexOf(trigger) + (event.key === "ArrowRight" ? 1 : -1) + triggers.length) % triggers.length].focus();
+  } else if (menu && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    event.preventDefault();
+    const items = $$("button:not(:disabled)", menu);
+    const index = Math.max(0, items.indexOf(target));
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  }
+});
 document.addEventListener("click", (event) => {
-  if (!eventElement(event).closest(".workspace-menu-wrap"))
+  if (!eventElement(event).closest(".app-menus"))
     closeWorkspaceMenu();
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape")
-    closeWorkspaceMenu();
+    closeWorkspaceMenu(true);
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    openCommandPalette();
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
+    event.preventDefault();
+    openNewProjectWizard();
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
+    event.preventDefault();
+    openWorkspaceDirectory();
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    $("#export-btn").click();
+  }
+  if (event.key === "F1") {
+    event.preventDefault();
+    openGuide();
+  }
   const editable = eventElement(event).closest("input, textarea, select, [contenteditable='true']");
   if ((event.key === "Delete" || event.key === "Backspace") && activeView() === "architecture" && architectureSelectedId && !editable) {
     event.preventDefault();
     deleteArchitectureSelection();
   }
 });
-$("#new-workspace-btn").addEventListener("click", createNewWorkspace);
+$("#new-workspace-btn").addEventListener("click", openNewProjectWizard);
 $("#save-as-btn").addEventListener("click", saveWorkspaceAs);
 $("#save-artifact-btn").addEventListener("click", openSaveArtifactDialog);
 $("#save-artifact-kind").addEventListener("change", (event) => {
@@ -6264,9 +6751,128 @@ $("#save-artifact-form").addEventListener("submit", async (event) => {
     alert(error.message || "The artifact could not be saved.");
   }
 });
-$("#delete-workspace-btn").addEventListener("click", deleteActiveWorkspace);
 $("#open-workspace-tab-btn").addEventListener("click", openActiveWorkspaceInNewTab);
 $("#close-workspace-btn").addEventListener("click", closeActiveWorkspace);
+$("#recent-workspaces-btn").addEventListener("click", () => {
+  $("#workspace-select").focus();
+});
+$("#checkpoint-btn").addEventListener("click", () => {
+  $("#checkpoint-form").reset();
+  $("#checkpoint-dialog").showModal();
+});
+$("#version-history-btn").addEventListener("click", () => {
+  renderVersionHistory();
+  $("#version-history-dialog").showModal();
+});
+$("#export-download-btn").addEventListener("click", () => downloadProject());
+$("#edit-project-btn").addEventListener("click", openProjectDetails);
+$("#hero-edit-project-btn").addEventListener("click", openProjectDetails);
+$("#duplicate-project-btn").addEventListener("click", () => duplicateProject());
+$("#archive-project-btn").addEventListener("click", archiveActiveProject);
+$("#manage-archives-btn").addEventListener("click", () => {
+  renderArchives();
+  $("#archives-dialog").showModal();
+});
+$("#storage-project-btn").addEventListener("click", () => {
+  const storage = activeWorkspace().storage;
+  alert(storage?.kind === "directory" ? `Connected to ${storage.directoryName || "project folder"} as ${storage.fileName}. Use Save As to reconnect.` : "This project is stored in this browser. Use Save As to connect a project folder.");
+});
+$("#project-details-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  try {
+    const values = formValues(event.target);
+    const workspace = activeWorkspace();
+    const other = allWorkspaceRecords().filter((item) => item.id !== workspace.id);
+    workspace.name = sameIdentifier(values.name, workspace.name) ? requireValue(values.name, "Project name") : requireUniqueIdentifier(other, requireValue(values.name, "Project name"), "Project name", { field: "name" });
+    workspace.description = values.description.trim();
+    workspace.owner = values.owner.trim();
+    workspace.status = requireEnum(values.status, "Project status", PROJECT_STATUSES);
+    workspace.updatedAt = new Date().toISOString();
+    persistRegistry();
+    $("#project-details-dialog").close();
+    renderAll();
+  } catch (error) {
+    handleFormError(error);
+  }
+});
+$("#new-project-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const values = formValues(event.target);
+  let workspace;
+  try {
+    requireValue(values.description, "Project description");
+    requireValue(values.owner, "Project owner");
+    if (values.templateId === "import") {
+      $("#workspace-file-input").dataset.pendingIdentity = JSON.stringify(values);
+      $("#new-project-dialog").close();
+      $("#workspace-file-input").click();
+      return;
+    }
+    let storage = null;
+    let directory;
+    if (values.storage === "folder") {
+      if (typeof window.showDirectoryPicker !== "function")
+        throw new Error("Folder storage requires Chrome or Edge. Choose This browser or use a supported browser.");
+      directory = await window.showDirectoryPicker({ id: "asasbits-projects", mode: "readwrite", startIn: "documents" });
+      storage = { kind: "directory", directoryName: directory.name || "Selected folder", fileName: projectFileName(values.name) };
+    }
+    workspace = createWorkspace(values.name, templateWorkspace(values.templateId), storage, values);
+    if (directory) {
+      await storeDirectoryHandle(workspace.id, directory);
+      await saveWorkspaceToDirectory(workspace);
+    }
+    $("#new-project-dialog").close();
+    renderAll();
+  } catch (error) {
+    if (error?.name !== "AbortError")
+      alert(error.message || "The project could not be created.");
+    if (workspace && !workspaceRegistry.workspaces.includes(workspace))
+      workspace = null;
+  }
+});
+$("#checkpoint-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  try {
+    const values = formValues(event.target);
+    saveCheckpoint(values.title, values.description);
+    $("#checkpoint-dialog").close();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+$("#command-palette-btn").addEventListener("click", openCommandPalette);
+$("#command-search").addEventListener("input", (event) => renderCommandPalette(event.target.value));
+$("#command-search").addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    $("#command-results button")?.focus();
+  }
+  if (event.key === "Enter" && visibleCommands[0]) {
+    event.preventDefault();
+    $("#command-palette-dialog").close();
+    visibleCommands[0].run();
+  }
+});
+$("#command-results").addEventListener("click", (event) => {
+  const item = eventElement(event).closest("[data-command-index]");
+  if (!item)
+    return;
+  $("#command-palette-dialog").close();
+  visibleCommands[Number(item.dataset.commandIndex)]?.run();
+});
+$("#command-results").addEventListener("keydown", (event) => {
+  if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key))
+    return;
+  const buttons = $$("button", $("#command-results"));
+  const target = eventElement(event);
+  const index = buttons.indexOf(target);
+  event.preventDefault();
+  if (event.key === "Enter") {
+    $("#command-palette-dialog").close();
+    visibleCommands[index]?.run();
+  } else
+    buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+});
 $("#notepad-toolbar").addEventListener("click", (event) => {
   const command = eventElement(event).closest("[data-command]")?.dataset.command;
   if (command) {
@@ -6360,26 +6966,155 @@ $("#add-workflow-activity-btn").addEventListener("click", () => {
     return alert("Add an engineering phase before creating an activity.");
   fillWorkflowActivityForm();
 });
-$("#add-assurance-btn").addEventListener("click", () => fillAssuranceForm("tests"));
+$("#add-assurance-btn").addEventListener("click", () => fillAssuranceForm("evidence"));
+$("#add-test-case-btn").addEventListener("click", () => fillTestCaseForm());
+$("#manage-test-fields-btn").addEventListener("click", () => {
+  activeTestFieldScope = "case";
+  renderTestFieldManager();
+  $("#test-fields-dialog").showModal();
+});
+$(".test-tabs").addEventListener("click", (event) => {
+  const button = eventElement(event).closest("[data-test-tab]");
+  if (!button)
+    return;
+  activeTestTab = button.dataset.testTab;
+  renderTestWorkspace();
+});
+$("#test-search").addEventListener("input", renderTestWorkspace);
+$("#test-status-filter").addEventListener("change", renderTestWorkspace);
+$("#add-test-step-btn").addEventListener("click", () => {
+  editedTestSteps.push({ id: crypto.randomUUID(), action: "", expected: "" });
+  renderEditedTestSteps();
+});
+$("#test-step-list").addEventListener("input", (event) => {
+  const element = eventElement(event);
+  const row = element.closest("[data-step-index]");
+  const field = element.dataset.stepField;
+  if (row && field)
+    editedTestSteps[Number(row.dataset.stepIndex)][field] = event.target.value;
+});
+$("#test-step-list").addEventListener("click", (event) => {
+  const remove = eventElement(event).closest("[data-remove-step]");
+  if (remove) {
+    editedTestSteps.splice(Number(remove.dataset.removeStep), 1);
+    renderEditedTestSteps();
+    return;
+  }
+  const move = eventElement(event).closest("[data-move-step]");
+  if (move) {
+    const [from, delta] = move.dataset.moveStep.split(":").map(Number);
+    const to = from + delta;
+    if (to >= 0 && to < editedTestSteps.length) {
+      [editedTestSteps[from], editedTestSteps[to]] = [editedTestSteps[to], editedTestSteps[from]];
+      renderEditedTestSteps();
+    }
+  }
+});
+$("#test-run-steps").addEventListener("change", calculateRunPreview);
+$("#test-run-form").elements.override.addEventListener("change", calculateRunPreview);
+$(".test-field-tabs").addEventListener("click", (event) => {
+  const button = eventElement(event).closest("[data-field-scope]");
+  if (!button)
+    return;
+  activeTestFieldScope = button.dataset.fieldScope;
+  renderTestFieldManager();
+});
 $("#assurance-record-type").addEventListener("change", (event) => {
   const kind = event.target.value;
   $("#assurance-form").elements.recordId.value = "";
   $("#assurance-dialog-title").textContent = `Add ${kind === "hazard" ? "hazard lifecycle update" : assuranceLabels[kind]}`;
   $("#assurance-fields").innerHTML = assuranceSchemas[kind].map((field) => assuranceFieldHtml(field, {})).join("");
 });
-$("#help-btn").addEventListener("click", () => $("#help-dialog").showModal());
+$("#help-btn").addEventListener("click", () => openGuide());
+$("#current-guide-btn").addEventListener("click", () => openGuide());
+$("#guide-menu").addEventListener("click", (event) => {
+  const link = eventElement(event).closest("[data-guide]");
+  if (link)
+    openGuide(link.dataset.guide);
+});
+$("#guide-nav").addEventListener("click", (event) => {
+  const link = eventElement(event).closest("[data-guide]");
+  if (link)
+    renderGuide(link.dataset.guide, $("#guide-search").value);
+});
+$("#guide-search").addEventListener("input", (event) => renderGuide(contextualGuideId(), event.target.value));
+$("#guide-checklist").addEventListener("change", (event) => {
+  const checkbox = eventElement(event).closest("[data-guide-check]");
+  if (!checkbox)
+    return;
+  const progress = guideProgress();
+  progress[checkbox.dataset.guideCheck] = checkbox.checked;
+  localStorage.setItem(GUIDE_PROGRESS_KEY, JSON.stringify(progress));
+});
 $("#import-workspace-btn").addEventListener("click", openWorkspaceDirectory);
 $("#workspace-file-input").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   if (!file)
     return;
   try {
-    openProject(parseProject(await file.text()));
+    const input = event.target;
+    const project = parseProject(await file.text());
+    if (input.dataset.pendingIdentity) {
+      const identity = JSON.parse(input.dataset.pendingIdentity);
+      project.id = undefined;
+      project.name = identity.name;
+      project.description = identity.description;
+      project.owner = identity.owner;
+      project.status = identity.status;
+      project.templateId = "import";
+      delete input.dataset.pendingIdentity;
+    }
+    openProject(project);
   } catch (error) {
     alert(error.message);
   } finally {
     event.target.value = "";
+    delete event.target.dataset.pendingIdentity;
   }
+});
+$("#version-history-list").addEventListener("click", (event) => {
+  const target = eventElement(event);
+  const workspace = activeWorkspace();
+  const checkpointId = target.closest("[data-restore-checkpoint]")?.dataset.restoreCheckpoint;
+  if (checkpointId)
+    return restoreCheckpoint(checkpointId);
+  const duplicateId = target.closest("[data-duplicate-checkpoint]")?.dataset.duplicateCheckpoint;
+  if (duplicateId) {
+    const checkpoint = workspace.checkpoints.find((item) => item.id === duplicateId);
+    if (checkpoint)
+      createWorkspace(`${workspace.name} · ${checkpoint.title}`, checkpoint.data, null, { description: workspace.description, owner: workspace.owner, status: "Planning", templateId: workspace.templateId });
+    $("#version-history-dialog").close();
+    return;
+  }
+  const exportId = target.closest("[data-export-checkpoint]")?.dataset.exportCheckpoint;
+  if (exportId) {
+    const checkpoint = workspace.checkpoints.find((item) => item.id === exportId);
+    if (checkpoint)
+      downloadProject({ ...workspace, id: `${workspace.id}-${checkpoint.id}`, name: `${workspace.name} · ${checkpoint.title}`, checkpoints: [], data: checkpoint.data }, projectFileName(`${workspace.name}-${checkpoint.title}`));
+    return;
+  }
+  const deleteId = target.closest("[data-delete-checkpoint]")?.dataset.deleteCheckpoint;
+  if (deleteId && confirm("Delete this checkpoint? This does not change current project data.")) {
+    workspace.checkpoints = workspace.checkpoints.filter((item) => item.id !== deleteId);
+    persistRegistry();
+    renderVersionHistory();
+  }
+});
+$("#archives-list").addEventListener("click", (event) => {
+  const target = eventElement(event);
+  const restoreId = target.closest("[data-restore-archive]")?.dataset.restoreArchive;
+  if (restoreId)
+    return restoreArchivedProject(restoreId);
+  const exportId = target.closest("[data-export-archive]")?.dataset.exportArchive;
+  if (exportId) {
+    const workspace = workspaceRegistry.archivedWorkspaces.find((item) => item.id === exportId);
+    if (workspace)
+      downloadProject(workspace);
+    return;
+  }
+  const deleteId = target.closest("[data-delete-archive]")?.dataset.deleteArchive;
+  if (deleteId)
+    permanentlyDeleteArchivedProject(deleteId);
 });
 window.addEventListener("storage", (event) => {
   if (event.key !== WORKSPACES_KEY)
@@ -6396,6 +7131,35 @@ window.addEventListener("storage", (event) => {
 });
 document.addEventListener("click", (event) => {
   const target = eventElement(event);
+  const editTest = target.closest("[data-edit-test]");
+  if (editTest)
+    fillTestCaseForm(state.assurance.tests.find((test) => test.id === editTest.dataset.editTest));
+  const runTest = target.closest("[data-run-test]");
+  if (runTest)
+    fillTestRunForm(state.assurance.tests.find((test) => test.id === runTest.dataset.runTest));
+  const duplicateTest = target.closest("[data-duplicate-test]");
+  if (duplicateTest) {
+    const source = state.assurance.tests.find((test) => test.id === duplicateTest.dataset.duplicateTest);
+    if (source)
+      fillTestCaseForm({ ...structuredClone(source), id: "", title: `${source.title} — copy`, lifecycleStatus: "Draft", executions: [] });
+  }
+  const deleteTest = target.closest("[data-delete-test]");
+  if (deleteTest && confirm(`Delete test case ${deleteTest.dataset.deleteTest} and its execution history?`)) {
+    state.assurance.tests = state.assurance.tests.filter((test) => test.id !== deleteTest.dataset.deleteTest);
+    auditAssurance("Deleted", "tests", deleteTest.dataset.deleteTest);
+    save();
+  }
+  const toggleField = target.closest("[data-toggle-test-field]");
+  if (toggleField) {
+    const fields = activeTestFieldScope === "case" ? state.assurance.testCaseFields : state.assurance.testResultFields;
+    const field = fields.find((item) => item.key === toggleField.dataset.toggleTestField);
+    if (field) {
+      field.active = field.active === false;
+      auditAssurance(field.active ? "Reactivated" : "Deactivated", "test-field", field.key, activeTestFieldScope);
+      save();
+      renderTestFieldManager();
+    }
+  }
   const removeBrainstorm = target.closest("[data-delete-brainstorm]");
   if (removeBrainstorm) {
     state.notepad.brainstormRows = state.notepad.brainstormRows.filter((row) => row.id !== removeBrainstorm.dataset.deleteBrainstorm);
@@ -6697,6 +7461,154 @@ $("#requirement-form").addEventListener("submit", (event) => {
   $("#requirement-dialog").close();
   save();
 });
+$("#test-case-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = formValues(form);
+  try {
+    data.id = requireUniqueIdentifier(state.assurance.tests, requireIdentifier(data.id, "Test identifier"), "Test identifier", { ignoreField: "id", ignoreValue: data.originalId });
+    data.title = requireValue(data.title, "Title");
+    data.objective = requireValue(data.objective, "Objective");
+    if (!editedTestSteps.length)
+      throw new Error("Add at least one test step.");
+    editedTestSteps.forEach((step, index) => {
+      step.action = requireValue(step.action, `Step ${index + 1} action`);
+      step.expected = requireValue(step.expected, `Step ${index + 1} expected result`);
+    });
+    if (data.lifecycleStatus === "Ready") {
+      data.requirement = requireValue(data.requirement, "Requirement");
+      data.configuration = requireValue(data.configuration, "Configuration");
+    }
+  } catch (error) {
+    return handleFormError(error);
+  }
+  const existing = state.assurance.tests.find((test) => test.id === data.originalId);
+  const record = {
+    id: data.id,
+    title: data.title,
+    type: data.type,
+    lifecycleStatus: data.lifecycleStatus,
+    priority: data.priority,
+    requirement: data.requirement,
+    owner: data.owner,
+    automation: data.automation,
+    objective: data.objective,
+    preconditions: data.preconditions,
+    testData: data.testData,
+    configuration: data.configuration,
+    baseline: data.baseline,
+    estimatedDuration: data.estimatedDuration,
+    postconditions: data.postconditions,
+    steps: structuredClone(editedTestSteps),
+    custom: customValues(form, state.assurance.testCaseFields),
+    executions: existing?.executions || [],
+    method: editedTestSteps.map((step) => step.action).join(`
+`),
+    expected: editedTestSteps.map((step) => step.expected).join(`
+`),
+    actual: existing?.actual || "",
+    status: existing?.status || data.lifecycleStatus,
+    evidence: existing?.evidence || "",
+    deviation: existing?.deviation || "",
+    independence: existing?.independence || "None"
+  };
+  if (existing) {
+    Object.assign(existing, record);
+    if (data.originalId !== data.id)
+      existing.executions.forEach((execution, index) => execution.id = `${data.id}-RUN-${String(index + 1).padStart(3, "0")}`);
+  } else
+    state.assurance.tests.push(record);
+  auditAssurance(existing ? "Updated" : "Created", "tests", record.id, record.lifecycleStatus);
+  $("#test-case-dialog").close();
+  save();
+});
+$("#test-run-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = formValues(form);
+  const test = state.assurance.tests.find((item) => item.id === data.testId);
+  if (!test)
+    return handleFormError(new Error("The test case no longer exists."));
+  const stepResults = $$("#test-run-steps .test-run-step").map((row) => ({
+    stepId: row.dataset.stepId,
+    outcome: row.querySelector("[data-run-outcome]").value,
+    actual: row.querySelector("[data-run-actual]").value.trim(),
+    notes: row.querySelector("[data-run-notes]").value.trim(),
+    evidence: row.querySelector("[data-run-evidence]").value,
+    deviation: row.querySelector("[data-run-deviation]").value
+  }));
+  const calculatedOutcome = testOutcome(stepResults);
+  const outcome = data.override || calculatedOutcome;
+  try {
+    data.tester = requireValue(data.tester, "Tester");
+    data.configuration = requireValue(data.configuration, "Configuration");
+    if (data.override && !data.overrideRationale.trim())
+      throw new Error("An outcome override requires a rationale.");
+    if (outcome === "Passed") {
+      if (stepResults.some((step) => step.outcome === "Passed" && !step.actual))
+        throw new Error("Every passed validation step requires an actual result.");
+      if (!approvedEvidence(data.evidence) && !stepResults.some((step) => approvedEvidence(step.evidence)))
+        throw new Error("A passed execution requires approved evidence.");
+    }
+    if (outcome === "Failed" && !data.deviation && !stepResults.some((step) => step.deviation))
+      throw new Error("A failed execution requires a linked deviation.");
+    if (outcome === "Blocked" && !data.comments.trim() && !stepResults.some((step) => step.notes))
+      throw new Error("A blocked execution requires a blocking explanation.");
+  } catch (error) {
+    return handleFormError(error);
+  }
+  const runNumber = (test.executions?.length || 0) + 1;
+  const execution = {
+    id: `${test.id}-RUN-${String(runNumber).padStart(3, "0")}`,
+    runNumber,
+    tester: data.tester,
+    startedAt: activeTestRunStartedAt || new Date().toISOString(),
+    completedAt: new Date().toISOString(),
+    configuration: data.configuration,
+    baseline: data.baseline,
+    comments: data.comments,
+    evidence: data.evidence,
+    deviation: data.deviation,
+    calculatedOutcome,
+    outcome,
+    overrideRationale: data.overrideRationale,
+    stepsSnapshot: structuredClone(test.steps),
+    stepResults,
+    custom: customValues(form, state.assurance.testResultFields)
+  };
+  test.executions ??= [];
+  test.executions.push(execution);
+  test.status = outcome;
+  test.actual = stepResults.map((step) => step.actual).filter(Boolean).join(`
+`);
+  test.evidence = data.evidence || stepResults.find((step) => step.evidence)?.evidence || "";
+  test.deviation = data.deviation || stepResults.find((step) => step.deviation)?.deviation || "";
+  auditAssurance("Executed", "tests", test.id, `${execution.id} · ${outcome}${data.override ? ` · override from ${calculatedOutcome}` : ""}`);
+  activeTestTab = "results";
+  $("#test-run-dialog").close();
+  save();
+});
+$("#test-fields-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = formValues(form);
+  const label = data.label.trim();
+  if (!label)
+    return handleFormError(new Error("Custom field label is required."));
+  const fields = activeTestFieldScope === "case" ? state.assurance.testCaseFields : state.assurance.testResultFields;
+  const key = label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  if (!key || fields.some((field) => field.key === key))
+    return handleFormError(new Error("Use a unique custom field label."));
+  const options2 = data.options.split(",").map((item) => item.trim()).filter(Boolean);
+  if (data.type === "select" && !options2.length)
+    return handleFormError(new Error("Single-select fields require at least one option."));
+  fields.push({ key, label, description: data.description, type: data.type, required: Boolean(form.elements.namedItem("required").checked), defaultValue: data.defaultValue, options: options2, active: true });
+  auditAssurance("Created", "test-field", key, activeTestFieldScope);
+  form.reset();
+  form.elements.namedItem("scope").value = activeTestFieldScope;
+  save();
+  renderTestFieldManager();
+});
 $("#assurance-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.target;
@@ -6751,6 +7663,18 @@ $("#assurance-form").addEventListener("submit", (event) => {
   } else {
     const record = Object.fromEntries(assuranceSchemas[kind].map(([name]) => [name, data[name] || ""]));
     const existing = state.assurance[kind].find((item) => item.id === existingId);
+    if (kind === "tests") {
+      record.lifecycleStatus = ["Draft", "Ready"].includes(record.status) ? record.status : "Ready";
+      record.priority = existing?.priority || "Medium";
+      record.preconditions = existing?.preconditions || "";
+      record.testData = existing?.testData || "";
+      record.postconditions = existing?.postconditions || "";
+      record.estimatedDuration = existing?.estimatedDuration || "";
+      record.automation = existing?.automation || "Manual";
+      record.custom = existing?.custom || {};
+      record.steps = existing?.steps || [{ id: crypto.randomUUID(), action: record.method, expected: record.expected }];
+      record.executions = existing?.executions || [];
+    }
     if (kind === "baselines" && record.status === "Approved") {
       record.inventory ||= `${state.components.length} components, ${state.hazards.length} hazards, ${state.requirements.length} requirements, ${state.workflow.activities.length} workflow activities, ${state.assurance.tests.length} V&V records`;
       record.snapshot = existing?.snapshot || structuredClone({

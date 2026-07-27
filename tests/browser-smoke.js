@@ -151,7 +151,6 @@ try {
     const original = await evaluate(`document.querySelector("#workspace-select").value`);
     const before = await count("#workspace-select option");
     await evaluate(`(() => {
-      window.prompt = () => "Packaging line project";
       window.__workspaceWrites = [];
       window.__artifactWrites = [];
       const writable = (name, collection) => ({ write: async content => collection.push({ name, content }), close: async () => {} });
@@ -169,10 +168,17 @@ try {
     })()`);
     await click("#workspace-menu-btn");
     await click("#new-workspace-btn");
+    assert(await isOpen("#new-project-dialog"), "New did not open the project wizard");
+    await fill('#new-project-form [name="name"]', "Packaging line project");
+    await fill('#new-project-form [name="description"]', "Safety lifecycle for a packaging line.");
+    await fill('#new-project-form [name="owner"]', "Packaging safety team");
+    await evaluate(`document.querySelector('#new-project-form [name="storage"][value="folder"]').click()`);
+    await click("#new-project-form .primary");
     await retry(async () => { assert(await evaluate(`window.__workspaceWrites.length`) === 1, "New did not create the project file"); });
     assert(await count("#workspace-select option") === before + 1, "New did not create a workspace");
     assert((await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`)).includes("Packaging line project"), "New workspace did not become active");
     assert(await evaluate(`activeWorkspace().storage.directoryName`) === "Packaging Workspace", "New did not retain the workspace folder");
+    assert(await evaluate(`activeWorkspace().description`) === "Safety lifecycle for a packaging line.", "New did not persist the user-provided project description");
     assert(await evaluate(`window.__workspaceWrites[0].name`) === "packaging-line-project.asasbits.json", "New created the wrong project file");
     assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", "New workspace did not start blank");
     assert(await count("#hazards-grid .catalog-card") === 0, "New workspace inherited hazard data");
@@ -291,14 +297,44 @@ try {
     assert(await evaluate(`window.__lastAlert.includes('Project name "warehouse amr PROJECT" already exists')`), "duplicate project name did not report a useful error");
   });
 
-  await test("file actions are grouped in a dropdown menu", async () => {
-    assert(await evaluate(`document.querySelector("#workspace-menu-btn").textContent`) === "File ▾", "file menu has the wrong label");
+  await test("professional application actions are grouped in accessible menus", async () => {
+    assert(await evaluate(`document.querySelector("#workspace-menu-btn").textContent`) === "File", "file menu has the wrong label");
+    assert(await evaluate(`document.querySelector("#project-menu-btn").textContent`) === "Project", "project menu has the wrong label");
+    assert(await evaluate(`document.querySelector("#guide-menu-btn").textContent`) === "Guide", "guide menu has the wrong label");
     assert(await evaluate(`document.querySelector("#workspace-menu").hidden`), "file menu should start closed");
     await click("#workspace-menu-btn");
     assert(!await evaluate(`document.querySelector("#workspace-menu").hidden`), "file menu did not open");
-    assert(await evaluate(`[...document.querySelectorAll("#workspace-menu button")].map(button => button.textContent).join(",")`) === "New,Open,Open in new tab,Save,Save As…,Save Artifact…,Close workspace,Delete", "file menu does not contain the project actions");
+    assert(await evaluate(`[...document.querySelectorAll("#workspace-menu button span")].map(item => item.textContent).join(",")`) === "New Project…,Open Project…,Recent Projects,Save,Save As…,Save Checkpoint…,Version History…,Export Project,Save Artifact…,Open in New Tab,Close Tab", "file menu does not contain the project actions");
     await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     assert(await evaluate(`document.querySelector("#workspace-menu").hidden`), "Escape did not close the file menu");
+  });
+
+  await test("project identity, checkpoints, command search, and contextual guide persist", async () => {
+    await click("#hero-edit-project-btn");
+    await fill('#project-details-form [name="description"]', "User-managed safety project identity.");
+    await fill('#project-details-form [name="owner"]', "System assurance");
+    await fill('#project-details-form [name="status"]', "Active");
+    await click("#project-details-form .primary");
+    assert(await evaluate(`activeWorkspace().description`) === "User-managed safety project identity.", "project description did not persist");
+    assert(await evaluate(`projectEnvelope().workspace.owner`) === "System assurance", "portable envelope omitted the project owner");
+    assert(await evaluate(`document.querySelector("#project-hero-status").textContent`) === "Active", "overview hero did not render project status");
+    const hazardsBefore = await evaluate(`state.hazards.length`);
+    await evaluate(`saveCheckpoint("Before smoke change", "Focused restore test"); state.hazards.push({ id: "H-TEMP-CHECKPOINT", name: "Temporary", category: "Test", description: "Restore removes this" }); persistState();`);
+    await evaluate(`renderVersionHistory(); document.querySelector("#version-history-dialog").showModal()`);
+    await click('#version-history-list [data-restore-checkpoint]');
+    assert(await evaluate(`state.hazards.length`) === hazardsBefore, "checkpoint restore did not restore the engineering snapshot");
+    assert(await evaluate(`activeWorkspace().checkpoints.some(item => item.title === "Before restore")`), "checkpoint restore did not create a recovery checkpoint");
+    await evaluate(`document.querySelector("#version-history-dialog").close()`);
+    await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }))`);
+    assert(await isOpen("#command-palette-dialog"), "Ctrl/Cmd+K did not open command search");
+    await fill("#command-search", "architecture");
+    await evaluate(`document.querySelector("#command-search").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+    assert(await evaluate(`activeView()`) === "architecture", "command search did not navigate to the selected feature");
+    await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "F1", bubbles: true }))`);
+    assert(await isOpen("#help-dialog"), "F1 did not open contextual guidance");
+    assert(await evaluate(`document.querySelector("#guide-title").textContent`) === "Define system architecture", "contextual guide did not route to the active feature");
+    await click("#help-dialog [data-close-dialog]");
+    assert(await evaluate(`(() => { const migrated = normalizeWorkspaceRecord({ name: "Legacy", data: blankWorkspace() }); return migrated.description === "" && migrated.owner === ""; })()`), "legacy metadata migration invented project identity");
   });
 
   await test("save preserves current UML DSL editor changes", async () => {
@@ -308,7 +344,7 @@ try {
       ? existingSource.replace(/\n@enduml\s*$/i, "\n' Explicit save test\n@enduml")
       : existingSource.replace(/\n}\s*$/, "\n  # Explicit save test\n}"));
     await evaluate(`(() => {
-      window.prompt = (_message, value) => value || "Cobot safety case";
+      window.prompt = (_message, value) => value || "Untitled safety project";
       const saveDirectory = {
         name: "Cobot Workspace",
         queryPermission: async () => "granted",
@@ -324,15 +360,19 @@ try {
     assert(await evaluate(`JSON.parse(window.__workspaceWrites.at(-1).content).workspace.data.architecture.diagrams[0].source.includes("Explicit save test")`), "workspace project file did not preserve UML DSL editor text");
   });
 
-  await test("workspace manager deletes the active project and keeps a blank fallback", async () => {
+  await test("projects must be archived before permanent deletion and keep a blank fallback", async () => {
     await evaluate(`createWorkspace("Delete me")`);
     const before = await count("#workspace-select option");
-    await click("#delete-workspace-btn");
+    await click("#archive-project-btn");
     assert(await count("#workspace-select option") === before - 1, "workspace was not deleted");
-    assert(!await evaluate(`[...document.querySelectorAll("#workspace-select option")].some(option => option.textContent === "Delete me")`), "deleted workspace remains selectable");
+    assert(await evaluate(`workspaceRegistry.archivedWorkspaces.some(item => item.name === "Delete me")`), "archived workspace is not recoverable");
+    await evaluate(`renderArchives(); document.querySelector("#archives-dialog").showModal()`);
+    await click('#archives-list [data-delete-archive]');
+    assert(!await evaluate(`workspaceRegistry.archivedWorkspaces.some(item => item.name === "Delete me")`), "permanently deleted archive remains stored");
+    await evaluate(`document.querySelector("#archives-dialog").close()`);
     await evaluate(`window.__workspaceSnapshot = structuredClone(workspaceRegistry); workspaceRegistry.workspaces = [activeWorkspace()]; persistRegistry();`);
-    await click("#delete-workspace-btn");
-    assert(await count("#workspace-select option") === 1, "deleting the final workspace did not create a blank fallback");
+    await click("#archive-project-btn");
+    assert(await count("#workspace-select option") === 1, "archiving the final workspace did not create a blank fallback");
     assert(await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`) === "Untitled workspace", "blank fallback workspace is missing");
     assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", `blank fallback workspace contains architecture data: ${await evaluate(`JSON.stringify({ count: document.querySelector("#component-count").textContent, components: state.components, workspaces: workspaceRegistry.workspaces.map(item => item.name) })`)}`);
     await evaluate(`workspaceRegistry = structuredClone(window.__workspaceSnapshot); persistRegistry(); switchWorkspace(workspaceRegistry.workspaces[0].id);`);
@@ -1509,7 +1549,7 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
 
   await test("lifecycle assurance executes V&V and derives traceability", async () => {
     await click('[data-view="assurance"]');
-    assert(await count("#assurance-board .assurance-record-group") === 9, "lifecycle assurance record groups are incomplete");
+    assert(await count("#assurance-board .assurance-record-group") === 8, "lifecycle assurance record groups are incomplete");
     await evaluate(`fillAssuranceForm("evidence")`);
     await fill('#assurance-fields [name="id"]', "EV-TEST");
     await fill('#assurance-fields [name="title"]', "Load retention evidence");
@@ -1535,6 +1575,49 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
     assert(await evaluate(`document.querySelector("#traceability-body").textContent.includes("VT-TEST")`), "traceability matrix did not show the V&V record");
     await click('[data-view="requirements"]');
     assert(await evaluate(`[...document.querySelectorAll("#requirement-list .requirement")].find(item => item.textContent.includes("SR-03")).textContent.includes("Verified")`), "requirement status was not derived from V&V evidence");
+  });
+
+  await test("professional test workspace authors cases, custom fields, and step results", async () => {
+    await click('[data-view="assurance"]');
+    assert(await count(".test-tabs [data-test-tab]") === 3, "test management workspace tabs are missing");
+    await click("#manage-test-fields-btn");
+    await fill('#test-fields-form [name="label"]', "Procedure owner");
+    await fill('#test-fields-form [name="type"]', "text");
+    await click('#test-fields-form button[value="default"]');
+    assert(await evaluate(`state.assurance.testCaseFields.some(field => field.key === "procedure_owner")`), "custom case field was not created");
+    await click('[data-field-scope="result"]');
+    await fill('#test-fields-form [name="label"]', "Ambient temperature");
+    await fill('#test-fields-form [name="type"]', "number");
+    await click('#test-fields-form button[value="default"]');
+    assert(await evaluate(`state.assurance.testResultFields.some(field => field.key === "ambient_temperature")`), "custom result field was not created");
+    await click('#test-fields-dialog [data-close-dialog]');
+
+    await click("#add-test-case-btn");
+    await fill('#test-case-form [name="id"]', "VT-PRO");
+    await fill('#test-case-form [name="title"]', "Professional stop validation");
+    await fill('#test-case-form [name="lifecycleStatus"]', "Ready");
+    await fill('#test-case-form [name="priority"]', "Critical");
+    await fill('#test-case-form [name="requirement"]', "SR-04");
+    await fill('#test-case-form [name="objective"]', "Demonstrate the emergency-stop response");
+    await fill('#test-case-form [name="configuration"]', "Cobot cell baseline B1");
+    await fill('#test-case-form [data-step-field="action"]', "Demand the emergency stop");
+    await fill('#test-case-form [data-step-field="expected"]', "Motion stops within the accepted time");
+    await fill('#test-case-form [name="custom_procedure_owner"]', "Validation lead");
+    await click('#test-case-form button[value="default"]');
+    assert(await evaluate(`state.assurance.tests.some(test => test.id === "VT-PRO" && test.steps.length === 1 && test.custom.procedure_owner === "Validation lead")`), "structured test case was not saved");
+
+    await click('[data-run-test="VT-PRO"]');
+    await fill('#test-run-form [name="tester"]', "Independent assessor");
+    await fill('#test-run-form [name="configuration"]', "Cobot cell baseline B1");
+    await fill('#test-run-form [name="evidence"]', "EV-01");
+    await fill('#test-run-form [data-run-outcome]', "Passed");
+    await fill('#test-run-form [data-run-actual]', "Measured stop time remained within the accepted envelope");
+    await fill('#test-run-form [name="custom_ambient_temperature"]', "22");
+    await click('#test-run-form button[value="default"]');
+    assert(await evaluate(`latestTestExecution(state.assurance.tests.find(test => test.id === "VT-PRO")).outcome`) === "Passed", "step results did not derive a passed execution");
+    assert(await evaluate(`latestTestExecution(state.assurance.tests.find(test => test.id === "VT-PRO")).custom.ambient_temperature`) === "22", "custom result value was not retained");
+    assert(await evaluate(`testCoverage("SR-04").covered`), "professional execution did not update requirement coverage");
+    assert(await evaluate(`document.querySelector("#test-workspace-content").textContent.includes("VT-PRO-RUN-001")`), "result history did not render the execution");
   });
 
   await test("lifecycle assurance prevents unsupported closure", async () => {
@@ -1573,12 +1656,12 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
     assert(await count("#sil-body tr") === 1, "legacy workspace did not receive AMR SIL assessment data");
     assert(await count("#quant-body tr") === 3, "legacy workspace did not receive quantitative safety data");
     assert(await count("#fmeda-body tr") === 3, "legacy workspace did not receive FMEDA data");
-    assert(await count("#assurance-board .assurance-record-group") === 9, "legacy workspace did not receive lifecycle assurance data");
+    assert(await count("#assurance-board .assurance-record-group") === 8, "legacy workspace did not receive lifecycle assurance data");
   });
 
   await test("project files retain the portable versioned envelope", async () => {
     assert(await evaluate(`projectEnvelope().format`) === "asasbits-studio-workspace", "export envelope format is missing");
-    assert(await evaluate(`parseProject(JSON.stringify({ ...projectEnvelope(), format: "safeguard-safety-workspace" })).name`) === "Cobot safety case", "legacy project format is no longer supported");
+    assert(await evaluate(`parseProject(JSON.stringify({ ...projectEnvelope(), format: "safeguard-safety-workspace" })).name`) === await evaluate(`activeWorkspace().name`), "legacy project format is no longer supported");
     assert(await evaluate(`projectEnvelope().version`) === 1, "export envelope version is missing");
   });
 

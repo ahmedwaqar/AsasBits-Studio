@@ -34,21 +34,55 @@
         </div>
         <div class="topbar-actions">
           <select class="workspace-select" id="workspace-select" title="Switch workspace"></select>
-          <div class="workspace-menu-wrap">
-            <button class="button secondary workspace-menu-toggle" id="workspace-menu-btn" type="button" aria-expanded="false" aria-controls="workspace-menu">File ▾</button>
-            <div class="workspace-menu" id="workspace-menu" hidden>
-              <button type="button" id="new-workspace-btn">New</button>
-              <button type="button" id="import-workspace-btn">Open</button>
-              <button type="button" id="open-workspace-tab-btn">Open in new tab</button>
-              <button type="button" id="export-btn">Save</button>
-              <button type="button" id="save-as-btn">Save As…</button>
-              <button type="button" id="save-artifact-btn">Save Artifact…</button>
-              <button type="button" id="close-workspace-btn">Close workspace</button>
-              <button type="button" id="delete-workspace-btn">Delete</button>
+          <div class="app-menus" role="menubar" aria-label="Application commands">
+            <div class="workspace-menu-wrap">
+              <button class="menu-trigger" id="workspace-menu-btn" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="workspace-menu">File</button>
+              <div class="workspace-menu" id="workspace-menu" role="menu" hidden>
+                <button type="button" role="menuitem" id="new-workspace-btn"><span>New Project…</span><kbd>⌘N</kbd></button>
+                <button type="button" role="menuitem" id="import-workspace-btn"><span>Open Project…</span><kbd>⌘O</kbd></button>
+                <button type="button" role="menuitem" id="recent-workspaces-btn"><span>Recent Projects</span></button>
+                <hr />
+                <button type="button" role="menuitem" id="export-btn"><span>Save</span><kbd>⌘S</kbd></button>
+                <button type="button" role="menuitem" id="save-as-btn"><span>Save As…</span></button>
+                <button type="button" role="menuitem" id="checkpoint-btn"><span>Save Checkpoint…</span></button>
+                <button type="button" role="menuitem" id="version-history-btn"><span>Version History…</span></button>
+                <button type="button" role="menuitem" id="export-download-btn"><span>Export Project</span></button>
+                <button type="button" role="menuitem" id="save-artifact-btn"><span>Save Artifact…</span></button>
+                <hr />
+                <button type="button" role="menuitem" id="open-workspace-tab-btn"><span>Open in New Tab</span></button>
+                <button type="button" role="menuitem" id="close-workspace-btn"><span>Close Tab</span></button>
+              </div>
+            </div>
+            <div class="workspace-menu-wrap">
+              <button class="menu-trigger" id="project-menu-btn" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="project-menu">Project</button>
+              <div class="workspace-menu" id="project-menu" role="menu" hidden>
+                <button type="button" role="menuitem" id="edit-project-btn"><span>Project Details…</span></button>
+                <button type="button" role="menuitem" id="duplicate-project-btn"><span>Duplicate Project…</span></button>
+                <button type="button" role="menuitem" id="archive-project-btn"><span>Archive Project…</span></button>
+                <button type="button" role="menuitem" id="manage-archives-btn"><span>Manage Archived…</span></button>
+                <hr />
+                <button type="button" role="menuitem" id="storage-project-btn"><span>Storage &amp; Reconnect…</span></button>
+              </div>
+            </div>
+            <div class="workspace-menu-wrap">
+              <button class="menu-trigger" id="guide-menu-btn" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="guide-menu">Guide</button>
+              <div class="workspace-menu" id="guide-menu" role="menu" hidden>
+                <button type="button" role="menuitem" data-guide="getting-started"><span>Guide Center</span><kbd>F1</kbd></button>
+                <button type="button" role="menuitem" data-guide="getting-started"><span>Getting Started</span></button>
+                <button type="button" role="menuitem" data-guide="workflow"><span>Workflow Guide</span></button>
+                <button type="button" role="menuitem" id="current-guide-btn"><span>Current Feature Guide</span></button>
+                <button type="button" role="menuitem" data-guide="inputs"><span>Input Reference</span></button>
+                <button type="button" role="menuitem" data-guide="shortcuts"><span>Keyboard Shortcuts</span></button>
+                <hr />
+                <button type="button" role="menuitem" data-guide="samples"><span>Samples</span></button>
+                <button type="button" role="menuitem" data-guide="release-notes"><span>Release Notes</span></button>
+                <button type="button" role="menuitem" data-guide="about"><span>About AsasBits Studio</span></button>
+              </div>
             </div>
           </div>
           <input type="file" id="workspace-file-input" accept=".json,application/json" hidden />
-          <button class="icon-btn" id="help-btn" title="Input guidance">?</button>
+          <button class="icon-btn" id="command-palette-btn" title="Search commands (Ctrl or Command K)" aria-label="Search commands">⌕</button>
+          <button class="icon-btn" id="help-btn" title="Guide for this feature" aria-label="Open guide">?</button>
           <button class="button primary" id="add-fmea-row-btn" data-open-row hidden>Add FMEA row</button>
         </div>
       </header>
@@ -56,9 +90,11 @@
       <section class="view active" id="overview-view">
         <div class="hero">
           <div>
-            <span class="section-kicker">Active analysis</span>
-            <h2>Collaborative robot cell<br /><em>Safety case</em></h2>
-            <p>Trace hazards through failure modes, operational context, mitigations, and verifiable safety requirements.</p>
+            <span class="section-kicker">Active project</span>
+            <h2 id="project-hero-name"></h2>
+            <p id="project-hero-description"></p>
+            <div class="project-meta"><span id="project-hero-owner"></span><span id="project-hero-status"></span></div>
+            <button class="text-btn hero-edit" id="hero-edit-project-btn" type="button">Edit project details →</button>
           </div>
           <div class="hero-score">
             <span>Residual risk</span>
@@ -406,6 +442,22 @@
         </div>
         <div class="assurance-summary" id="assurance-summary"></div>
         <section class="card assurance-health" id="assurance-health"></section>
+        <section class="test-workspace">
+          <div class="test-workspace-header">
+            <div><p class="eyebrow">Verification and validation</p><h3>Test management</h3><p>Author reusable cases, execute controlled steps, and retain auditable results.</p></div>
+            <div class="toolbar-actions"><button class="button secondary small" id="manage-test-fields-btn">Custom fields</button><button class="button primary small" id="add-test-case-btn">Add test case</button></div>
+          </div>
+          <div class="test-tabs" role="tablist" aria-label="Test management">
+            <button class="active" type="button" data-test-tab="cases" role="tab" aria-selected="true">Test cases</button>
+            <button type="button" data-test-tab="execute" role="tab" aria-selected="false">Execute</button>
+            <button type="button" data-test-tab="results" role="tab" aria-selected="false">Results</button>
+          </div>
+          <div class="test-toolbar">
+            <label class="test-search"><span>Search</span><input id="test-search" type="search" placeholder="ID, title, requirement, owner" /></label>
+            <label><span>Status</span><select id="test-status-filter"><option value="">All statuses</option><option>Draft</option><option>Ready</option><option>Retired</option><option>Passed</option><option>Failed</option><option>Blocked</option><option>Not run</option></select></label>
+          </div>
+          <div id="test-workspace-content"></div>
+        </section>
         <div class="assurance-section-grid">
           <section class="card assurance-panel"><div class="card-header"><div><p class="eyebrow">End-to-end coverage</p><h3>Traceability matrix</h3></div></div><div class="table-scroll"><table class="assurance-table"><thead><tr><th>Requirement</th><th>Hazard</th><th>Allocation</th><th>V&amp;V</th><th>Evidence</th><th>Coverage</th></tr></thead><tbody id="traceability-body"></tbody></table></div></section>
           <section class="card assurance-panel"><div class="card-header"><div><p class="eyebrow">Risk closure</p><h3>Hazard log</h3></div></div><div class="table-scroll"><table class="assurance-table"><thead><tr><th>Hazard</th><th>Owner</th><th>Control</th><th>Residual risk</th><th>Status</th><th></th></tr></thead><tbody id="hazard-log-body"></tbody></table></div></section>
@@ -717,7 +769,7 @@
         <div class="dialog-header"><div><p class="eyebrow">Controlled lifecycle record</p><h2 id="assurance-dialog-title">Add lifecycle record</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
         <input type="hidden" name="recordId" />
         <label><span>Record type</span><select name="recordType" id="assurance-record-type">
-          <option value="tests">Verification or validation</option>
+          <option value="tests" hidden>Legacy verification or validation</option>
           <option value="evidence">Evidence</option>
           <option value="deviations">Issue or deviation</option>
           <option value="changes">Change and impact assessment</option>
@@ -733,20 +785,125 @@
       </form>
     </dialog>
 
-    <dialog id="help-dialog">
-      <form method="dialog">
-        <div class="dialog-header"><div><p class="eyebrow">Input guidance</p><h2>Choosing appropriate values</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
-        <div class="help-sections">
-          <section><h3>What AsasBits means</h3><p><strong>Asas</strong> comes from the Arabic word <strong>أساس</strong>, meaning foundation or basis. <strong>Bits</strong> are the digital building blocks of software and connected systems. Together, AsasBits reflects the app's purpose: establishing sound engineering foundations for dependable systems. Pronounce it <strong>uh-SAAS bits</strong>.</p></section>
-          <section><h3>Start with architecture</h3><p>Define components in the architecture UML source before creating component-linked FMEA, FMEDA, quantitative, or requirement records. Use stable aliases such as <code>SCAN</code> or <code>PLC</code>.</p></section>
-          <section><h3>FMEA ratings</h3><p>Severity, occurrence, and detection use integer values from <code>1</code> to <code>10</code>. Document your organization-specific rating scale and apply it consistently.</p></section>
-          <section><h3>AMR SIL risk graph</h3><p>Select C/F/P/W values from documented operating-zone evidence. Treat the resulting SIL as a target estimate for competent review, not an automatic compliance decision.</p></section>
-          <section><h3>Failure rates</h3><p>Enter finite non-negative rates in failures per hour. Fractions, diagnostic coverage, and beta factors must be between <code>0</code> and <code>1</code>. Proof-test intervals are positive hours.</p></section>
-          <section><h3>FMEDA symbols</h3><p>Use names such as <code>lambda_scanner</code>. Expressions accept constants, numbers, parentheses, and <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>.</p></section>
-          <section><h3>Fault tree DSL</h3><p>Use a <code>fault_tree</code> block with <code>top:</code>, <code>gate</code> blocks, and <code>basic</code> blocks to draw layered trees. The builder provides <code>AND</code>, <code>OR</code>, <code>NAND</code>, <code>NOR</code>, <code>XOR</code>, and <code>NOT</code> gates. Existing DSL files containing <code>KOFN:k/n</code> remain readable for compatibility.</p></section>
-          <section><h3>Lifecycle closure</h3><p>Use Lifecycle assurance for V&amp;V execution, approved evidence, deviations, change impact, baselines, reviews, hazard closure, RAM objectives, interfaces, and safety-case claims.</p></section>
-          <section><h3>Project files</h3><p>Use the <strong>File</strong> menu to create, open, save, close, or delete a project. Closing removes it only from the current tab while preserving it for other tabs and future reopening.</p></section>
+    <dialog id="test-case-dialog" class="test-case-dialog">
+      <form method="dialog" id="test-case-form">
+        <div class="dialog-header"><div><p class="eyebrow">Controlled test definition</p><h2 id="test-case-dialog-title">Add test case</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <input type="hidden" name="originalId" />
+        <div class="form-grid">
+          <label><span>Identifier</span><input name="id" required placeholder="e.g. VT-05" /></label>
+          <label><span>Title</span><input name="title" required /></label>
+          <label><span>Type</span><select name="type"><option>Verification</option><option>Validation</option></select></label>
+          <label><span>Lifecycle status</span><select name="lifecycleStatus"><option>Draft</option><option>Ready</option><option>Retired</option></select></label>
+          <label><span>Priority</span><select name="priority"><option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option></select></label>
+          <label><span>Requirement</span><select name="requirement"></select></label>
+          <label><span>Owner</span><input name="owner" /></label>
+          <label><span>Automation</span><select name="automation"><option>Manual</option><option>Automated</option><option>Hybrid</option></select></label>
+          <label class="wide"><span>Objective</span><textarea name="objective" required></textarea></label>
+          <label class="wide"><span>Preconditions</span><textarea name="preconditions"></textarea></label>
+          <label class="wide"><span>Test data</span><textarea name="testData"></textarea></label>
+          <label><span>Configuration / environment</span><input name="configuration" /></label>
+          <label><span>Controlled baseline</span><select name="baseline"></select></label>
+          <label><span>Estimated duration</span><input name="estimatedDuration" placeholder="e.g. 30 min" /></label>
+          <label class="wide"><span>Postconditions</span><textarea name="postconditions"></textarea></label>
         </div>
+        <section class="test-step-editor"><div class="card-header"><div><p class="eyebrow">Procedure</p><h3>Test steps</h3></div><button type="button" class="button secondary small" id="add-test-step-btn">Add step</button></div><div id="test-step-list"></div></section>
+        <section class="test-custom-section"><div class="card-header"><h3>Custom fields</h3></div><div class="form-grid" id="test-case-custom-fields"></div></section>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save test case</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="test-run-dialog" class="test-run-dialog">
+      <form method="dialog" id="test-run-form">
+        <div class="dialog-header"><div><p class="eyebrow">Controlled execution</p><h2 id="test-run-dialog-title">Execute test case</h2><p id="test-run-context"></p></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <input type="hidden" name="testId" />
+        <div class="form-grid">
+          <label><span>Tester</span><input name="tester" required /></label>
+          <label><span>Configuration / environment</span><input name="configuration" required /></label>
+          <label><span>Baseline</span><select name="baseline"></select></label>
+          <label><span>Execution evidence</span><select name="evidence"></select></label>
+          <label><span>Deviation</span><select name="deviation"></select></label>
+          <label><span>Outcome override</span><select name="override"><option value="">Use calculated outcome</option><option>Passed</option><option>Failed</option><option>Blocked</option><option>Not applicable</option></select></label>
+          <label class="wide"><span>Override rationale</span><textarea name="overrideRationale"></textarea></label>
+          <label class="wide"><span>Execution comments</span><textarea name="comments"></textarea></label>
+        </div>
+        <div class="test-run-steps" id="test-run-steps"></div>
+        <section class="test-custom-section"><div class="card-header"><h3>Result custom fields</h3></div><div class="form-grid" id="test-result-custom-fields"></div></section>
+        <div class="test-outcome-preview" id="test-outcome-preview"></div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Complete execution</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="test-fields-dialog" class="test-fields-dialog">
+      <form method="dialog" id="test-fields-form">
+        <div class="dialog-header"><div><p class="eyebrow">Workspace configuration</p><h2>Custom test fields</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <div class="test-field-tabs"><button type="button" class="active" data-field-scope="case">Test case fields</button><button type="button" data-field-scope="result">Result fields</button></div>
+        <input type="hidden" name="scope" value="case" />
+        <div id="test-field-list"></div>
+        <div class="form-grid test-field-builder">
+          <label><span>Label</span><input name="label" /></label>
+          <label><span>Type</span><select name="type"><option value="text">Short text</option><option value="textarea">Long text</option><option value="number">Number</option><option value="date">Date</option><option value="checkbox">Checkbox</option><option value="select">Single-select</option></select></label>
+          <label class="wide"><span>Description</span><input name="description" /></label>
+          <label class="wide"><span>Select options</span><input name="options" placeholder="Comma-separated; required for single-select" /></label>
+          <label><span>Default value</span><input name="defaultValue" /></label>
+          <label class="checkbox-label"><input type="checkbox" name="required" /><span>Required</span></label>
+        </div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Close</button><button class="button primary" value="default">Add custom field</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="project-details-dialog" class="professional-dialog">
+      <form id="project-details-form">
+        <div class="dialog-header"><div><p class="eyebrow">Project profile</p><h2>Edit project details</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <div class="form-grid">
+          <label class="wide"><span>Project name</span><input name="name" required maxlength="100" /></label>
+          <label class="wide"><span>Description</span><textarea name="description" maxlength="500" placeholder="What is being engineered and why?"></textarea></label>
+          <label><span>Owner</span><input name="owner" maxlength="100" placeholder="Person or team" /></label>
+          <label><span>Status</span><select name="status"><option>Planning</option><option>Active</option><option>On hold</option><option>Complete</option></select></label>
+        </div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Save details</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="new-project-dialog" class="professional-dialog">
+      <form id="new-project-form">
+        <div class="dialog-header"><div><p class="eyebrow">New project</p><h2>Create an engineering workspace</h2><p class="dialog-copy">Provide the project identity, choose starter content, then select how it is stored.</p></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <div class="wizard-steps"><span class="active">1 · Identity</span><span>2 · Template</span><span>3 · Storage</span></div>
+        <div class="form-grid">
+          <label class="wide"><span>Project name</span><input name="name" required maxlength="100" placeholder="Required" /></label>
+          <label class="wide"><span>Description</span><textarea name="description" required maxlength="500" placeholder="Describe the project scope and intended outcome"></textarea></label>
+          <label><span>Owner</span><input name="owner" required maxlength="100" placeholder="Person or team" /></label>
+          <label><span>Status</span><select name="status"><option>Planning</option><option>Active</option><option>On hold</option></select></label>
+          <fieldset class="wide template-picker"><legend>Starter template</legend>
+            <label><input type="radio" name="templateId" value="blank" checked /><strong>Blank</strong><small>Empty engineering workspace</small></label>
+            <label><input type="radio" name="templateId" value="cobot" /><strong>Cobot</strong><small>Collaborative robot starter</small></label>
+            <label><input type="radio" name="templateId" value="amr" /><strong>AMR</strong><small>Mobile robotics starter</small></label>
+            <label><input type="radio" name="templateId" value="automotive" /><strong>Automotive</strong><small>HARA-focused starter</small></label>
+            <label><input type="radio" name="templateId" value="railway" /><strong>Railway</strong><small>RAMS-focused starter</small></label>
+            <label><input type="radio" name="templateId" value="import" /><strong>Import</strong><small>Open a portable project file</small></label>
+          </fieldset>
+          <fieldset class="wide storage-picker"><legend>Storage</legend>
+            <label><input type="radio" name="storage" value="browser" checked /><strong>This browser</strong><small>Available offline on this device</small></label>
+            <label><input type="radio" name="storage" value="folder" /><strong>Project folder</strong><small>Chrome or Edge folder access</small></label>
+          </fieldset>
+        </div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Create project</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="checkpoint-dialog"><form id="checkpoint-form"><div class="dialog-header"><div><p class="eyebrow">Local version</p><h2>Save checkpoint</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div><div class="form-grid"><label class="wide"><span>Title</span><input name="title" required maxlength="100" /></label><label class="wide"><span>Description</span><textarea name="description" maxlength="300"></textarea></label></div><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Save checkpoint</button></div></form></dialog>
+    <dialog id="version-history-dialog" class="professional-dialog"><form method="dialog"><div class="dialog-header"><div><p class="eyebrow">Local snapshots</p><h2>Version history</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div><div id="version-history-list" class="management-list"></div><div class="dialog-actions"><button class="button primary" type="button" data-close-dialog>Done</button></div></form></dialog>
+    <dialog id="archives-dialog" class="professional-dialog"><form method="dialog"><div class="dialog-header"><div><p class="eyebrow">Project lifecycle</p><h2>Archived projects</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div><div id="archives-list" class="management-list"></div><div class="dialog-actions"><button class="button primary" type="button" data-close-dialog>Done</button></div></form></dialog>
+
+    <dialog id="command-palette-dialog" class="command-palette"><form method="dialog"><label><span>Search commands, features, and guides</span><input id="command-search" autocomplete="off" placeholder="Type a command…" /></label><div id="command-results" role="listbox"></div></form></dialog>
+
+    <dialog id="help-dialog" class="guide-dialog">
+      <form method="dialog">
+        <div class="dialog-header"><div><p class="eyebrow">Guide center</p><h2 id="guide-title">Getting started</h2><p id="guide-purpose" class="dialog-copy">Practical guidance that stays with your engineering workflow.</p></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <div class="guide-layout">
+          <aside><input id="guide-search" type="search" placeholder="Search guide" aria-label="Search guide" /><nav id="guide-nav" aria-label="Guide topics"></nav></aside>
+          <div><section id="guide-checklist" class="guide-checklist"></section><article id="guide-content"></article></div>
+        </div>
+        <div hidden>Asas means foundation or basis. Fractions, diagnostic coverage, and beta factors must be between 0 and 1.</div>
         <div class="dialog-actions"><button class="button primary" type="button" data-close-dialog>Close</button></div>
       </form>
     </dialog>
