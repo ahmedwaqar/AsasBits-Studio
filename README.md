@@ -43,6 +43,8 @@ Opening `index.html` directly provides the analysis workspace and native UML ren
 ## Further Information
 
 - [Application reference](docs/README.md) — feature screenshots, workspace instructions, calculations, validation, testing, and project structure.
+- [Maintainer handbook](docs/MAINTAINER-HANDBOOK.md) — architecture, app-focused JavaScript, safe change workflow, troubleshooting, recovery, and ten guided maintenance labs.
+- [Maintainer lab solutions](docs/MAINTAINER-LAB-SOLUTIONS.md) — reference implementations and explanations for the handbook exercises.
 - [AsasBits UML DSL guide](training/UML-DSL-GUIDE.md) — architecture syntax, examples, workflow, and troubleshooting.
 - [UML standards reference](training/UML-STANDARDS-REFERENCE.md) — notation sources and reviewer-ready guidance.
 - [Architecture verification workshop](training/architecture-verification-workshop.md) — guided passing rules, deliberate violations, repairs, and report review.

@@ -1,26 +1,43 @@
 import { spawn } from "bun";
 import { join } from "path";
 import { buildApp } from "../scripts/build-app.ts";
+import { resolveChromeDebugPort, resolveChromePath } from "../scripts/browser-environment.ts";
 import { ProjectService } from "../services/project-service.ts";
 
 const root = join(import.meta.dir, "..");
-const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const debugPort = 9333;
+const chrome = resolveChromePath();
+if (!chrome) throw new Error("Chrome or Chromium was not found. Install it or set CHROME_PATH to the executable.");
+const debugPort = resolveChromeDebugPort();
 const profile = `/tmp/safeguard-chrome-${Date.now()}`;
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".md": "text/markdown" };
 const projectService = new ProjectService(`/tmp/asasbits-project-service-${Date.now()}.json`);
 
-const server = Bun.serve({
-  port: 0,
-  async fetch(request) {
-    const url = new URL(request.url);
-    if (url.pathname === "/api/projects") return projectService.handle(request);
-    const path = url.pathname === "/" ? "/index.html" : url.pathname;
-    const file = Bun.file(join(root, path));
-    if (!await file.exists()) return new Response("Not found", { status: 404 });
-    return new Response(file, { headers: { "content-type": mime[path.slice(path.lastIndexOf("."))] || "application/octet-stream" } });
+function testServerPort() {
+  return 20_000 + crypto.getRandomValues(new Uint16Array(1))[0] % 40_000;
+}
+function startTestServer() {
+  let lastError;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      return Bun.serve({
+        port: testServerPort(),
+        async fetch(request) {
+          const url = new URL(request.url);
+          if (url.pathname === "/api/projects") return projectService.handle(request);
+          const path = url.pathname === "/" ? "/index.html" : url.pathname;
+          const file = Bun.file(join(root, path));
+          if (!await file.exists()) return new Response("Not found", { status: 404 });
+          return new Response(file, { headers: { "content-type": mime[path.slice(path.lastIndexOf("."))] || "application/octet-stream" } });
+        }
+      });
+    } catch (error) {
+      lastError = error;
+      if (error?.code !== "EADDRINUSE") throw error;
+    }
   }
-});
+  throw new Error(`Unable to reserve a browser-test server port after 20 attempts: ${lastError?.message || lastError}`);
+}
+const server = startTestServer();
 const browser = spawn([chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -59,7 +76,7 @@ await buildApp();
 
 try {
   const tabs = await retry(async () => {
-    const response = await fetch(`http://localhost:${debugPort}/json/list`);
+    const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
     if (!response.ok) throw new Error("Chrome DevTools endpoint is not ready");
     return response.json();
   });
@@ -78,7 +95,7 @@ try {
   };
   await send("Page.enable");
   await send("Runtime.enable");
-  await send("Page.navigate", { url: `http://localhost:${server.port}` });
+  await send("Page.navigate", { url: `http://127.0.0.1:${server.port}` });
   await retry(async () => { assert(await evaluate("document.readyState") === "complete", "page did not load"); });
   await evaluate(`localStorage.clear(); location.reload()`);
   await retry(async () => { assert(await count("#metrics .metric") === 4, "app did not render"); });
@@ -281,7 +298,7 @@ try {
 
   await test("project service mirrors the browser workspace registry", async () => {
     const registry = await retry(async () => {
-      const response = await fetch(`http://localhost:${server.port}/api/projects`);
+      const response = await fetch(`http://127.0.0.1:${server.port}/api/projects`);
       assert(response.ok, "project service GET failed");
       const data = await response.json();
       assert(data.workspaces.some(workspace => workspace.name === "Warehouse AMR project"), "project service has not received browser projects");
@@ -307,6 +324,12 @@ try {
     assert(await evaluate(`[...document.querySelectorAll("#workspace-menu button span")].map(item => item.textContent).join(",")`) === "New Project…,Open Project…,Recent Projects,Save,Save As…,Save Checkpoint…,Version History…,Export Project,Save Artifact…,Open in New Tab,Close Tab", "file menu does not contain the project actions");
     await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     assert(await evaluate(`document.querySelector("#workspace-menu").hidden`), "Escape did not close the file menu");
+    await click("#guide-menu-btn");
+    await click('#guide-menu [data-guide="maintainer"]');
+    assert(await isOpen("#help-dialog"), "Maintainer handbook did not open from the Guide menu");
+    assert(await evaluate(`document.querySelector("#guide-title").textContent`) === "Maintain the application without AI", "Maintainer guide article has the wrong title");
+    assert(await evaluate(`document.querySelector('#guide-content a[href="docs/MAINTAINER-HANDBOOK.md"]')?.target`) === "_blank", "Maintainer guide does not link to the handbook");
+    await click("#help-dialog [data-close-dialog]");
   });
 
   await test("project identity, checkpoints, command search, and contextual guide persist", async () => {

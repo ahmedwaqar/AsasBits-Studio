@@ -3607,15 +3607,12 @@ function archiveActiveProject() {
   if (!workspaceRegistry.workspaces.length)
     workspaceRegistry.workspaces.push(blankWorkspaceRecord());
   const next = workspaceRegistry.workspaces[0];
-  openWorkspaceInTab(next.id);
-  setActiveWorkspaceId(next.id);
   persistRegistry();
-  state = migrateWorkspace(structuredClone(next.data));
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   architectureSelectedId = "";
   architectureSelectedConstraintId = "";
   architectureVerification = null;
-  renderAll();
+  openWorkspaceInTab(next.id);
+  switchWorkspace(next.id, "replace");
 }
 function restoreArchivedProject(id2) {
   refreshWorkspaceRegistry();
@@ -3694,6 +3691,7 @@ var GUIDE_ARTICLES = [
   { id: "shortcuts", category: "Shortcuts", title: "Keyboard shortcuts", views: [], html: `<p><kbd>Ctrl/⌘ K</kbd> searches commands, features, and guides. <kbd>Ctrl/⌘ S</kbd> saves, <kbd>Ctrl/⌘ N</kbd> creates a project, <kbd>Ctrl/⌘ O</kbd> opens one, <kbd>F1</kbd> opens contextual help, and <kbd>Escape</kbd> closes menus.</p>` },
   { id: "samples", category: "Samples", title: "Starter templates", views: ["training"], html: `<p>Blank, Cobot, AMR, Automotive, and Railway templates provide engineering starter content. Your project identity always remains user supplied.</p>` },
   { id: "release-notes", category: "Release notes", title: "What’s new", views: [], html: `<p>Professional project profiles, accessible menus, project templates, local checkpoints, archives, and a contextual guide center are now available.</p>` },
+  { id: "maintainer", category: "About", title: "Maintain the application without AI", views: [], html: `<p>Learn the source structure, browser debugging, safe change workflow, troubleshooting, recovery, and feature development through ten guided labs.</p><p><a class="button secondary" href="docs/MAINTAINER-HANDBOOK.md" target="_blank" rel="noopener">Open maintainer handbook ↗</a></p>` },
   { id: "about", category: "About", title: "About AsasBits Studio", views: [], html: `<p><strong>Asas</strong> comes from the Arabic word <strong>أساس</strong>, meaning foundation or basis. <strong>Bits</strong> are digital building blocks. Together they express sound foundations for dependable systems. Pronounce it <strong>uh-SAAS bits</strong>.</p>` }
 ];
 function guideProgress() {

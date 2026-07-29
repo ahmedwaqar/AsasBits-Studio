@@ -8,7 +8,7 @@ As the engineering workflow develops, AsasBits Studio helps the team identify th
 
 Architecture, operational context, hazards, integrity assessments, FMEA records, and requirements remain together in one traceable project, helping teams develop critical systems with greater clarity, confidence, and assurance.
 
-The initial browser workspace ships with an example cobot-cell safety case so the workflow is visible immediately after startup. Deleting the final browser workspace creates a blank replacement.
+The initial browser workspace uses cobot starter engineering content so the workflow is visible immediately after startup, while project identity remains user-managed. Archiving the final browser workspace creates a blank replacement.
 
 ## License and Safety Notice
 
@@ -38,8 +38,8 @@ The software is provided **as is**, without warranty of any kind and without lia
 | Custom FMEA templates | Add and remove organization-specific worksheet columns |
 | Safety requirements | Define mitigations, allocate them to architecture components, link source hazards, and track verification status |
 | Lifecycle assurance | Execute verification and validation, derive traceability coverage, control evidence and deviations, assess changes, approve baselines and reviews, manage interfaces and hazard closure, monitor RAM objectives, and build safety-case claims |
-| Workspace data | Switch and delete local projects, save or open portable project files on disk, and use browser Back/Forward to revisit projects and feature views |
-| Input guidance | Open contextual help for rating scales, failure-rate units, bounded fractions, FMEDA symbols, and project-file handling |
+| Project lifecycle | Create projects from templates, edit project identity, switch or close tabs, save checkpoints, review version history, archive projects, and exchange portable project files |
+| Guide Center | Search getting-started, workflow, feature, input, shortcut, sample, release, maintainer, and product guidance without leaving the current workflow |
 
 ## Feature Figures
 
@@ -106,6 +106,24 @@ bun run screenshots
 - Google Chrome for the automated interaction suite
 
 AsasBits UML DSL diagrams render natively in the browser.
+
+## Maintaining The Application
+
+The [Maintainer Handbook](MAINTAINER-HANDBOOK.md) explains the source/build relationship, application state flow, repository-specific JavaScript and TypeScript, browser debugging, safe Git workflow, troubleshooting decision trees, and emergency recovery.
+
+Work through its ten guided labs on a disposable learning branch. Use the separate [Maintainer Lab Solutions](MAINTAINER-LAB-SOLUTIONS.md) only after attempting each task.
+
+Useful maintainer commands:
+
+```sh
+bun run doctor
+bun run dev
+bun run check
+bun run build
+bun run test:unit
+bun run test:browser
+bun run verify
+```
 
 ## Beginner Training
 
@@ -509,7 +527,7 @@ Run the headless Chrome interaction suite:
 bun tests/browser-smoke.js
 ```
 
-The suite verifies workspace creation, switching, deletion, isolation, project-file save and open, navigation, dialogs, FMEA editing, FMEDA symbolic expressions and rollups, fault tree DSL parsing, architecture generation, gate rendering, layer-filtered editing, qualitative cut sets, AsasBits UML DSL parsing and completion, source-defined native entities and connectors, invalid-draft isolation, manual-layout preservation and source synchronization, smooth property editing, shape dragging, port-to-shape connector creation, native interface-edge rendering and legacy interface migration, custom columns, catalogue entries, requirements, safety goals, lifecycle V&V and traceability, evidence-backed closure rules, AMR SIL risk-graph boundaries, quantitative PFH and PFDavg calculations, architecture guidance, the complete ISO 26262 S/E/C matrix, legacy migration, and reset.
+The suite verifies workspace creation, switching, tab closing, archive-only deletion, checkpoints, isolation, project-file save and open, Guide Center routing, navigation, dialogs, FMEA editing, FMEDA symbolic expressions and rollups, fault tree DSL parsing, architecture generation, gate rendering, layer-filtered editing, qualitative cut sets, AsasBits UML DSL parsing and completion, source-defined native entities and connectors, invalid-draft isolation, manual-layout preservation and source synchronization, smooth property editing, shape dragging, port-to-shape connector creation, native interface-edge rendering and legacy interface migration, custom columns, catalogue entries, requirements, safety goals, lifecycle V&V and traceability, evidence-backed closure rules, AMR SIL risk-graph boundaries, quantitative PFH and PFDavg calculations, architecture guidance, the complete ISO 26262 S/E/C matrix, legacy migration, and reset.
 
 Compile-check the browser and server entry points:
 
@@ -522,6 +540,8 @@ bun build server.js --target=bun --outfile=/tmp/asasbits-server-check.js
 ## Adding A Feature
 
 The `FEATURES` registry in `app/asasbits-studio.ts` is the manually editable source of truth for feature order, navigation labels, icons, URL routes, page titles, and render functions. Add one registry entry and a matching `<section id="<feature-id>-view">` in `index.html`. Startup validation rejects duplicate identifiers and missing view sections.
+
+For a complete beginner-safe implementation sequence—including defaults, migration, validation, persistence, browser tests, rollback, and a practice Assumption register—follow Labs 4 and 5 in the [Maintainer Handbook](MAINTAINER-HANDBOOK.md).
 
 ## Project Layout
 
