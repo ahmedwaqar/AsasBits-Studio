@@ -3250,6 +3250,11 @@ function save() {
   renderAll();
 }
 function switchWorkspace(id2, historyMode = "push") {
+  const architectureEditor = $("#plantuml-source");
+  if (document.activeElement === architectureEditor)
+    architectureEditor.blur();
+  clearTimeout(architectureSourceTimer);
+  architectureSourceDraft = "";
   if (notepadDirty)
     saveNotepad();
   refreshWorkspaceRegistry();

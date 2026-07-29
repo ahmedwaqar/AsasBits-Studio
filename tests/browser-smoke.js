@@ -38,7 +38,23 @@ function startTestServer() {
   throw new Error(`Unable to reserve a browser-test server port after 20 attempts: ${lastError?.message || lastError}`);
 }
 const server = startTestServer();
-const browser = spawn([chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
+const chromeArguments = [
+  chrome,
+  "--headless=new",
+  "--disable-gpu",
+  "--no-first-run",
+  "--no-default-browser-check",
+  `--remote-debugging-port=${debugPort}`,
+  `--user-data-dir=${profile}`
+];
+if (process.platform === "linux" && process.env.CI) {
+  chromeArguments.push("--no-sandbox", "--disable-dev-shm-usage");
+}
+chromeArguments.push("about:blank");
+const browser = spawn(chromeArguments, {
+  stdout: "ignore",
+  stderr: process.env.CI ? "inherit" : "ignore"
+});
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const assert = (condition, message) => { if (!condition) throw new Error(message); };

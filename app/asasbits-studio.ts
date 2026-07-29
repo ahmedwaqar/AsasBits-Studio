@@ -586,6 +586,10 @@ function persistState() {
 }
 function save() { invalidateArchitectureVerification(); persistState(); renderAll(); }
 function switchWorkspace(id, historyMode: string | false = "push") {
+  const architectureEditor = $("#plantuml-source") as HTMLTextAreaElement;
+  if (document.activeElement === architectureEditor) architectureEditor.blur();
+  clearTimeout(architectureSourceTimer);
+  architectureSourceDraft = "";
   if (notepadDirty) saveNotepad();
   refreshWorkspaceRegistry();
   if (!workspaceRegistry.workspaces.some(workspace => workspace.id === id)) return;
