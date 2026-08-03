@@ -44,6 +44,7 @@ const chromeArguments = [
   "--disable-gpu",
   "--no-first-run",
   "--no-default-browser-check",
+  "--remote-debugging-address=127.0.0.1",
   `--remote-debugging-port=${debugPort}`,
   `--user-data-dir=${profile}`
 ];
@@ -95,7 +96,7 @@ try {
     const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
     if (!response.ok) throw new Error("Chrome DevTools endpoint is not ready");
     return response.json();
-  });
+  }, 200);
   const page = tabs.find(tab => tab.type === "page" && !tab.url.startsWith("chrome-extension://"));
   assert(page, "Chrome did not expose a test page");
   ws = new WebSocket(page.webSocketDebuggerUrl);
