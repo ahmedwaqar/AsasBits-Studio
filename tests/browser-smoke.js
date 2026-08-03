@@ -44,6 +44,7 @@ const chromeArguments = [
   "--disable-gpu",
   "--no-first-run",
   "--no-default-browser-check",
+  "--remote-debugging-address=127.0.0.1",
   `--remote-debugging-port=${debugPort}`,
   `--user-data-dir=${profile}`
 ];
@@ -95,7 +96,7 @@ try {
     const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
     if (!response.ok) throw new Error("Chrome DevTools endpoint is not ready");
     return response.json();
-  });
+  }, 200);
   const page = tabs.find(tab => tab.type === "page" && !tab.url.startsWith("chrome-extension://"));
   assert(page, "Chrome did not expose a test page");
   ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -1657,6 +1658,56 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
     assert(await evaluate(`latestTestExecution(state.assurance.tests.find(test => test.id === "VT-PRO")).custom.ambient_temperature`) === "22", "custom result value was not retained");
     assert(await evaluate(`testCoverage("SR-04").covered`), "professional execution did not update requirement coverage");
     assert(await evaluate(`document.querySelector("#test-workspace-content").textContent.includes("VT-PRO-RUN-001")`), "result history did not render the execution");
+  });
+
+  await test("diagram library creates, switches, duplicates, and protects its primary diagram", async () => {
+    await evaluate(`showView("architecture")`);
+    const before = await evaluate(`state.architecture.diagrams.length`);
+    await click("#architecture-new-diagram-btn");
+    await fill('#architecture-diagram-form [name="name"]', "Operational states");
+    await fill('#architecture-diagram-form [name="type"]', "state");
+    await click('#architecture-diagram-form button[value="default"]');
+    assert(await evaluate(`state.architecture.diagrams.length`) === before + 1, "diagram was not created");
+    assert(await evaluate(`activeArchitectureDiagram().type`) === "state", "created diagram did not become active");
+    assert(await count("#architecture-diagram-tabs .diagram-tab") === before + 1, "diagram tabs did not update");
+    await click("#architecture-manage-diagrams-btn");
+    await click('#architecture-diagram-list [data-duplicate-diagram]');
+    assert(await evaluate(`state.architecture.diagrams.length`) === before + 2, "diagram was not duplicated");
+    const primaryName = await evaluate(`primaryArchitectureDiagram().name`);
+    await evaluate(`(() => { window.__lastAlert = ""; const button = [...document.querySelectorAll('#architecture-diagram-list [data-delete-diagram]')].find(item => item.dataset.deleteDiagram === state.architecture.primaryDiagramId); if (!button) throw new Error("Primary diagram action is missing"); button.click(); })()`);
+    assert((await evaluate(`window.__lastAlert`)).includes("replacement"), "primary diagram deletion was not protected");
+    assert(await evaluate(`primaryArchitectureDiagram().name`) === primaryName, "primary diagram changed during a rejected deletion");
+    await click('#architecture-diagram-manager [data-close-dialog]');
+  });
+
+  await test("project stages organize registered tools without removing All tools access", async () => {
+    await evaluate(`showView("workflow")`);
+    const phaseId = await evaluate(`state.workflow.phases[0].id`);
+    await evaluate(`openStageTools(${JSON.stringify(phaseId)})`);
+    await evaluate(`(() => { const input = document.querySelector('[data-stage-tool="architecture"]'); if (!input.checked) input.click(); })()`);
+    await click('#stage-tools-form button[value="default"]');
+    assert(await evaluate(`state.workflow.phases[0].toolIds.includes("architecture")`), "stage tool assignment did not persist");
+    assert(await count('#main-nav .all-tools [data-view="architecture"]') === 1, "stage placement removed the tool from All tools");
+  });
+
+  await test("typed HARA template fields retain values when archived", async () => {
+    await evaluate(`showView("hara")`); await click("#hara-template-btn");
+    await fill('#hara-template-form [name="label"]', "Review authority");
+    await fill('#hara-template-form [name="type"]', "select");
+    await fill('#hara-template-form [name="options"]', "Safety lead\nIndependent assessor");
+    await click('#hara-template-form button[value="default"]');
+    assert(await evaluate(`state.haraTemplate.fields.some(field => field.key === "review_authority" && field.type === "select")`), "typed HARA field was not created");
+    await click('#hara-template-dialog [data-close-dialog]');
+    await click('#hara-body [data-edit-hara]');
+    await fill('#hara-form [name="custom_review_authority"]', "Independent assessor");
+    const rowId = await evaluate(`document.querySelector('#hara-form [name="id"]').value`);
+    await click('#hara-form button[value="default"]');
+    assert(await evaluate(`state.hara.find(row => row.id === ${JSON.stringify(rowId)}).custom.review_authority`) === "Independent assessor", "HARA custom value did not persist");
+    await click("#hara-template-btn");
+    await click('[data-hara-field-archive]');
+    assert(await evaluate(`state.haraTemplate.fields.find(field => field.key === "review_authority").archived`), "HARA field was not archived");
+    assert(await evaluate(`state.hara.find(row => row.id === ${JSON.stringify(rowId)}).custom.review_authority`) === "Independent assessor", "archiving removed an existing HARA value");
+    await click('#hara-template-dialog [data-close-dialog]');
   });
 
   await test("lifecycle assurance prevents unsupported closure", async () => {

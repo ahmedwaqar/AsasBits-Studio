@@ -6,16 +6,18 @@ export const UML_ELEMENT_KINDS = [
   "entity", "lifeline", "activation", "frame", "message", "activity",
   "activityObject", "activityFrame", "interruptibleRegion", "signalSend",
   "signalReceive", "guard", "decision", "merge", "start", "end",
-  "initialState", "finalState", "state", "forkJoin", "swimlane", "note"
+  "initialState", "finalState", "state", "compositeState", "choice", "junction", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "terminate", "forkJoin", "swimlane", "partition", "flowFinal", "expansionRegion", "actorLifeline", "combinedFragment", "gate", "note",
+  "rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"
 ];
 
 export const UML_PALETTE_GROUPS = [
   { name: "Structural", kinds: ["class", "abstractClass", "enumeration", "dataType", "object", "package", "component", "subsystem", "port", "deploymentNode", "artifact"] },
   { name: "Real-Time Software", kinds: ["process", "thread", "task", "executableSoftware"] },
   { name: "Use Case", kinds: ["actor", "useCase", "boundary", "control", "entity"] },
-  { name: "Sequence", kinds: ["lifeline", "activation", "frame", "message"] },
-  { name: "Activity", kinds: ["start", "activity", "activityObject", "decision", "merge", "forkJoin", "swimlane", "interruptibleRegion", "signalSend", "signalReceive", "guard", "activityFrame", "end"] },
-  { name: "State", kinds: ["initialState", "state", "finalState"] },
+  { name: "Sequence", kinds: ["actorLifeline", "lifeline", "activation", "combinedFragment", "gate", "frame", "note"] },
+  { name: "Activity", kinds: ["start", "activity", "activityObject", "decision", "merge", "forkJoin", "swimlane", "partition", "interruptibleRegion", "expansionRegion", "signalSend", "signalReceive", "guard", "activityFrame", "flowFinal", "end"] },
+  { name: "State", kinds: ["initialState", "state", "compositeState", "choice", "junction", "forkJoin", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "terminate", "finalState"] },
+  { name: "General", kinds: ["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"] },
   { name: "Annotation", kinds: ["note"] }
 ];
 
@@ -23,6 +25,7 @@ export const UML_RELATIONSHIP_KINDS = [
   "association", "dependency", "generalization", "realization", "aggregation",
   "composition", "include", "extend", "message", "controlFlow", "objectFlow",
   "interruptFlow", "interfaceConnector", "delegation"
+  , "transition", "synchronousMessage", "asynchronousMessage", "returnMessage", "createMessage", "destroyMessage"
 ];
 
 const now = () => new Date().toISOString();
@@ -52,8 +55,11 @@ const DEFAULT_SHAPES = {
   initialState: [58, 58],
   finalState: [70, 70],
   state: [190, 84],
+  compositeState: [300, 210],
+  choice: [70, 70], junction: [44, 44], historyShallow: [62, 62], historyDeep: [62, 62], entryPoint: [44, 44], exitPoint: [44, 44], terminate: [54, 54],
   forkJoin: [190, 24],
   swimlane: [260, 320],
+  partition: [280, 360], flowFinal: [58, 58], expansionRegion: [340, 220], actorLifeline: [170, 300], combinedFragment: [360, 250], gate: [54, 54],
   package: [220, 130],
   component: [220, 104],
   subsystem: [300, 190],
@@ -66,7 +72,7 @@ const DEFAULT_SHAPES = {
   task: [220, 104],
   executableSoftware: [210, 116],
   note: [180, 110],
-  object: [190, 86]
+  object: [190, 86], rectangle: [180, 92], roundedRectangle: [180, 92], ellipse: [180, 92], circle: [96, 96], diamond: [120, 96], triangle: [120, 100], hexagon: [180, 92], parallelogram: [180, 92], cylinder: [170, 110], document: [180, 110], cloud: [190, 110], container: [320, 220], text: [180, 58], waypoint: [24, 24]
 };
 
 const DEFAULT_STEREOTYPES = {
@@ -128,9 +134,10 @@ export function validateDiagram(diagram) {
   for (const element of diagram.elements || []) {
     if (!UML_ELEMENT_KINDS.includes(element.kind)) warnings.push({ elementId: element.id, message: `Unsupported UML element kind: ${element.kind}` });
     if (!element.name?.trim()) warnings.push({ elementId: element.id, message: "UML element should have a name" });
-    if (diagram.type === "sequence" && !["lifeline", "activation", "message", "frame", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Sequence diagrams should use lifelines, activations, messages, frames, and notes" });
+    if (diagram.type === "sequence" && !["actor", "actorLifeline", "lifeline", "activation", "combinedFragment", "gate", "frame", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Sequence diagrams should use lifelines, activations, fragments, gates, messages, and notes" });
     if (diagram.type === "component" && !["component", "subsystem", "process", "thread", "task", "executableSoftware", "port", "interfaceConnector", "package", "artifact", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Component diagrams should use structural or profiled real-time software elements, ports, interfaces, and annotations" });
-    if (diagram.type === "activity" && !["start", "end", "activity", "activityObject", "activityFrame", "interruptibleRegion", "signalSend", "signalReceive", "guard", "decision", "merge", "forkJoin", "swimlane", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Activity diagrams should use actions, objects, decisions, merges, fork/join bars, swimlanes, regions, signals, guards, notes, and start/end nodes" });
+    if (diagram.type === "activity" && !["start", "end", "flowFinal", "activity", "activityObject", "activityFrame", "interruptibleRegion", "expansionRegion", "signalSend", "signalReceive", "guard", "decision", "merge", "forkJoin", "swimlane", "partition", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Activity diagrams should use actions, objects, decisions, merges, fork/join bars, partitions, regions, signals, guards, notes, and start/end nodes" });
+    if (diagram.type === "state" && !["initialState", "finalState", "state", "compositeState", "choice", "junction", "forkJoin", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "terminate", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "State diagrams should use states, pseudostates, transitions, histories, entry/exit points, and notes" });
     if (diagram.type === "component" && element.kind === "component" && !element.stereotype && !element.view?.style?.showComponentIcon) warnings.push({ elementId: element.id, message: "Component shapes should include a <<component>> stereotype or component icon" });
   }
   for (const rel of diagram.relationships || []) {
@@ -294,13 +301,14 @@ function boundaryPoint(el, toward) {
   };
 }
 
-function sidePoint(el, side) {
+function sidePoint(el, side, offset = 0.5) {
   const { x, y, width, height } = el.view;
+  const position = Math.max(0, Math.min(1, Number(offset) || 0.5));
   if (el.kind === "interfaceConnector") return { x: side === "right" ? x + width - 4 : x + 4, y: y + height / 2 };
-  if (side === "top") return { x: x + width / 2, y };
-  if (side === "right") return { x: x + width, y: y + height / 2 };
-  if (side === "bottom") return { x: x + width / 2, y: y + height };
-  if (side === "left") return { x, y: y + height / 2 };
+  if (side === "top") return { x: x + width * position, y };
+  if (side === "right") return { x: x + width, y: y + height * position };
+  if (side === "bottom") return { x: x + width * position, y: y + height };
+  if (side === "left") return { x, y: y + height * position };
   return center(el);
 }
 
@@ -411,19 +419,27 @@ function relationshipGeometry(rel, byId) {
   const source = byId.get(rel.source);
   const target = byId.get(rel.target);
   if (!source || !target) return null;
-  const sourceSide = rel.route?.sourceSide || sideToward(source, center(target));
-  const targetSide = rel.route?.targetSide || sideToward(target, center(source));
-  const start = sidePoint(source, sourceSide);
-  const end = sidePoint(target, targetSide);
-  const points = orthogonalPoints(start, end, sourceSide, targetSide);
-  return { start, end, sourceSide, targetSide, points, path: roundedPath(points) };
+  const sourceAnchor = rel.route?.sourceAnchor || { side: rel.route?.sourceSide || sideToward(source, center(target)), offset: 0.5 };
+  const targetAnchor = rel.route?.targetAnchor || { side: rel.route?.targetSide || sideToward(target, center(source)), offset: 0.5 };
+  const sourceSide = sourceAnchor.side || sideToward(source, center(target));
+  const targetSide = targetAnchor.side || sideToward(target, center(source));
+  const start = sidePoint(source, sourceSide, sourceAnchor.offset);
+  const end = sidePoint(target, targetSide, targetAnchor.offset);
+  const manual = Array.isArray(rel.route?.points) ? rel.route.points : [];
+  const routeKind = rel.route?.path || "orthogonal";
+  const points = manual.length ? [start, ...manual, end] : routeKind === "straight" || routeKind === "curved" ? [start, end] : orthogonalPoints(start, end, sourceSide, targetSide);
+  const path = routeKind === "curved" ? `M ${start.x} ${start.y} Q ${(start.x + end.x) / 2} ${Math.min(start.y, end.y) - Math.max(40, Math.abs(end.x - start.x) * .12)} ${end.x} ${end.y}` : routeKind === "rounded-orthogonal" || rel.style?.rounded !== false ? roundedPath(points) : `M ${points.map(point => `${point.x} ${point.y}`).join(" L ")}`;
+  return { start, end, sourceSide, targetSide, points, path };
 }
 
 function renderRelationship(rel, byId) {
   const geometry = relationshipGeometry(rel, byId);
   if (!geometry) return "";
   const { start: a, end: b, points, path } = geometry;
-  const dash = ["realization", "include", "extend", "objectFlow"].includes(rel.kind) ? `stroke-dasharray="7 6"` : rel.kind === "dependency" ? `stroke-dasharray="2 6" stroke-linecap="round"` : "";
+  const lineStyle = rel.style?.line || (["realization", "include", "extend", "objectFlow", "returnMessage"].includes(rel.kind) ? "dashed" : rel.kind === "dependency" ? "dotted" : "solid");
+  const dash = lineStyle === "dashed" ? `stroke-dasharray="7 6"` : lineStyle === "dotted" ? `stroke-dasharray="2 6" stroke-linecap="round"` : "";
+  const color = rel.style?.color || "#3c4658";
+  const width = Number(rel.style?.width) || 2;
   const relClass = rel.kind === "dependency" ? "uml-dependency" : rel.kind === "interfaceConnector" ? "uml-interface-link" : "";
   const midpoint = pathMidpoint(points);
   const interfaceMidpoint = rel.kind === "interfaceConnector" ? pathMidpointGeometry(points) : null;
@@ -431,12 +447,13 @@ function renderRelationship(rel, byId) {
   const interfaceLabelDistance = interfaceMidpoint && Math.abs(Math.sin(interfaceAngle)) > 0.7 ? 62 : 26;
   const labelX = interfaceMidpoint ? interfaceMidpoint.x + Math.sin(interfaceAngle) * interfaceLabelDistance : midpoint.x + (rel.route?.labelOffset?.x || 0);
   const labelY = interfaceMidpoint ? interfaceMidpoint.y - Math.cos(interfaceAngle) * interfaceLabelDistance : midpoint.y + (rel.route?.labelOffset?.y || -8);
-  const cap = renderConnectorCap(rel.kind, points.at(-2) || a, b);
+  const markerKind = rel.style?.endMarker && rel.style.endMarker !== "auto" ? rel.style.endMarker : rel.kind;
+  const cap = renderConnectorCap(markerKind, points.at(-2) || a, b, color);
   const interrupt = rel.kind === "interruptFlow" ? renderInterruptZigZag(a, b) : "";
   const interfaceAssembly = rel.kind === "interfaceConnector" ? renderInterfaceAssembly(points) : "";
   return `<g class="uml-edge ${relClass}" data-id="${esc(rel.id)}">
     <path class="edge-hit" d="${path}" fill="none" stroke="transparent" stroke-width="16"/>
-    <path class="edge-path" d="${path}" fill="none" stroke="#3c4658" stroke-width="2" stroke-linejoin="round" ${dash}/>
+    <path class="edge-path" d="${path}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linejoin="round" ${dash}/>
     ${interfaceAssembly}
     ${cap}
     ${interrupt}
@@ -445,7 +462,7 @@ function renderRelationship(rel, byId) {
   </g>`;
 }
 
-function renderConnectorCap(kind, start, end) {
+function renderConnectorCap(kind, start, end, color = "#3c4658") {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const len = Math.hypot(dx, dy) || 1;
@@ -459,25 +476,31 @@ function renderConnectorCap(kind, start, end) {
   });
   const p1 = point(18, 8);
   const p2 = point(18, -8);
-  if (["dependency", "include", "extend", "controlFlow", "objectFlow", "interruptFlow"].includes(kind)) {
-    return `<path class="connector-cap open-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y}" fill="none" stroke="#3c4658" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if (kind === "none") return "";
+  if (["dependency", "include", "extend", "controlFlow", "objectFlow", "interruptFlow", "transition", "openArrow", "asynchronousMessage", "returnMessage"].includes(kind)) {
+    return `<path class="connector-cap open-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y}" fill="none" stroke="${esc(color)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
   }
-  if (["generalization", "realization"].includes(kind)) {
+  if (["generalization", "realization", "triangle"].includes(kind)) {
     const base = point(20, 0);
     const t1 = point(22, 10);
     const t2 = point(22, -10);
-    return `<path class="connector-cap hollow-triangle" d="M ${end.x} ${end.y} L ${t1.x} ${t1.y} L ${t2.x} ${t2.y} Z" fill="#fff" stroke="#3c4658" stroke-width="2" stroke-linejoin="round"/><line x1="${base.x}" y1="${base.y}" x2="${end.x}" y2="${end.y}" stroke="#3c4658" stroke-width="2" opacity="0"/>`;
+    return `<path class="connector-cap hollow-triangle" d="M ${end.x} ${end.y} L ${t1.x} ${t1.y} L ${t2.x} ${t2.y} Z" fill="#fff" stroke="${esc(color)}" stroke-width="2" stroke-linejoin="round"/><line x1="${base.x}" y1="${base.y}" x2="${end.x}" y2="${end.y}" stroke="${esc(color)}" stroke-width="2" opacity="0"/>`;
   }
   if (["aggregation", "composition"].includes(kind)) {
     const d1 = point(12, 8);
     const d2 = point(24, 0);
     const d3 = point(12, -8);
-    const fill = kind === "composition" ? "#3c4658" : "#fff";
-    return `<path class="connector-cap ${kind}" d="M ${end.x} ${end.y} L ${d1.x} ${d1.y} L ${d2.x} ${d2.y} L ${d3.x} ${d3.y} Z" fill="${fill}" stroke="#3c4658" stroke-width="2" stroke-linejoin="round"/>`;
+    const fill = kind === "composition" ? color : "#fff";
+    return `<path class="connector-cap ${kind}" d="M ${end.x} ${end.y} L ${d1.x} ${d1.y} L ${d2.x} ${d2.y} L ${d3.x} ${d3.y} Z" fill="${esc(fill)}" stroke="${esc(color)}" stroke-width="2" stroke-linejoin="round"/>`;
   }
-  if (kind === "directionalAssociation" || kind === "message") {
-    return `<path class="connector-cap open-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y}" fill="none" stroke="#3c4658" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if (kind === "diamond") {
+    const d1 = point(12, 8); const d2 = point(24, 0); const d3 = point(12, -8);
+    return `<path class="connector-cap diamond" d="M ${end.x} ${end.y} L ${d1.x} ${d1.y} L ${d2.x} ${d2.y} L ${d3.x} ${d3.y} Z" fill="#fff" stroke="${esc(color)}" stroke-width="2"/>`;
   }
+  if (["directionalAssociation", "message", "synchronousMessage", "createMessage", "destroyMessage", "filledArrow"].includes(kind)) {
+    return `<path class="connector-cap filled-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y} Z" fill="${esc(color)}" stroke="${esc(color)}" stroke-width="2" stroke-linejoin="round"/>`;
+  }
+  if (kind === "circle") return `<circle cx="${end.x}" cy="${end.y}" r="7" fill="#fff" stroke="${esc(color)}" stroke-width="2"/>`;
   return "";
 }
 
@@ -492,6 +515,8 @@ function renderElement(el) {
   const name = esc(el.name);
   const stereo = el.stereotype ? `&laquo;${esc(el.stereotype)}&raquo;` : "";
   const textScale = Number(el.view?.style?.textScale || 1);
+  const visual = { fill: "#ffffff", stroke: "#233044", text: "#172033", opacity: 1, strokeWidth: 2, cornerRadius: 4, ...(el.view?.style || {}) };
+  const surface = `fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 2}" opacity="${Number(visual.opacity) || 1}"`;
   const textVars = `--title-size:${Math.round(14 * textScale * 10) / 10}px;--member-size:${Math.round(12 * textScale * 10) / 10}px;--stereo-size:${Math.round(11 * textScale * 10) / 10}px`;
   const titleText = truncateText(el.name, maxCharsFor(w - 16, textScale, 8));
   const body = textLines(el.properties?.body || "");
@@ -511,6 +536,36 @@ function renderElement(el) {
       ${textBlock(ops, { x: 12, y: divider + lineHeight, width: w - 24, lineHeight, maxLines: opMax, textScale })}
     `;
   };
+  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
+  if (generalKinds.has(el.kind)) {
+    let shape = `<rect x="0" y="0" width="${w}" height="${h}" rx="${el.kind === "roundedRectangle" ? Math.max(12, Number(visual.cornerRadius) || 18) : el.kind === "container" ? 8 : Number(visual.cornerRadius) || 0}" ${surface}/>`;
+    if (el.kind === "ellipse" || el.kind === "circle") shape = `<ellipse cx="${w / 2}" cy="${h / 2}" rx="${w / 2 - 3}" ry="${h / 2 - 3}" ${surface}/>`;
+    if (el.kind === "diamond") shape = `<polygon points="${w / 2},2 ${w - 2},${h / 2} ${w / 2},${h - 2} 2,${h / 2}" ${surface}/>`;
+    if (el.kind === "triangle") shape = `<polygon points="${w / 2},2 ${w - 2},${h - 2} 2,${h - 2}" ${surface}/>`;
+    if (el.kind === "hexagon") shape = `<polygon points="${w * .18},2 ${w * .82},2 ${w - 2},${h / 2} ${w * .82},${h - 2} ${w * .18},${h - 2} 2,${h / 2}" ${surface}/>`;
+    if (el.kind === "parallelogram") shape = `<polygon points="${w * .15},2 ${w - 2},2 ${w * .85},${h - 2} 2,${h - 2}" ${surface}/>`;
+    if (el.kind === "cylinder") shape = `<path d="M 2 18 C 2 2 ${w - 2} 2 ${w - 2} 18 V ${h - 18} C ${w - 2} ${h - 2} 2 ${h - 2} 2 ${h - 18} Z M 2 18 C 2 34 ${w - 2} 34 ${w - 2} 18" ${surface}/>`;
+    if (el.kind === "document") shape = `<path d="M 2 2 H ${w - 2} V ${h - 18} Q ${w * .75} ${h - 2} ${w / 2} ${h - 18} Q ${w * .25} ${h - 34} 2 ${h - 18} Z" ${surface}/>`;
+    if (el.kind === "cloud") shape = `<path d="M ${w * .2} ${h * .76} C ${w * .02} ${h * .72} ${w * .05} ${h * .42} ${w * .24} ${h * .42} C ${w * .25} ${h * .18} ${w * .53} ${h * .08} ${w * .65} ${h * .3} C ${w * .88} ${h * .2} ${w * .98} ${h * .52} ${w * .82} ${h * .66} C ${w * .75} ${h * .84} ${w * .36} ${h * .85} ${w * .2} ${h * .76} Z" ${surface}/>`;
+    if (el.kind === "text") shape = "";
+    if (el.kind === "waypoint") shape = `<circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 2}" ${surface}/>`;
+    return `<g class="uml-node uml-general-shape" style="${textVars};color:${esc(visual.text)}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">${shape}${el.kind === "container" ? `<line x1="0" y1="36" x2="${w}" y2="36" stroke="${esc(visual.stroke)}"/>` : ""}${el.kind === "waypoint" ? "" : centeredBody(el.kind === "container" ? 25 : h / 2)}</g>`;
+  }
+  if (["choice", "junction"].includes(el.kind)) {
+    return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><${el.kind === "choice" ? "polygon" : "circle"} ${el.kind === "choice" ? `points="${w / 2},3 ${w - 3},${h / 2} ${w / 2},${h - 3} 3,${h / 2}"` : `cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 3}"`} ${surface}/></g>`;
+  }
+  if (["historyShallow", "historyDeep", "entryPoint", "exitPoint", "gate"].includes(el.kind)) {
+    const label = el.kind === "historyShallow" ? "H" : el.kind === "historyDeep" ? "H*" : el.kind === "entryPoint" ? "in" : el.kind === "exitPoint" ? "out" : "";
+    return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 3}" ${surface}/><text x="${w / 2}" y="${h / 2 + 5}" text-anchor="middle" class="node-title">${label}</text></g>`;
+  }
+  if (el.kind === "terminate") return `<g class="uml-node" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><line x1="8" y1="8" x2="${w - 8}" y2="${h - 8}" stroke="${esc(visual.stroke)}" stroke-width="4"/><line x1="${w - 8}" y1="8" x2="8" y2="${h - 8}" stroke="${esc(visual.stroke)}" stroke-width="4"/></g>`;
+  if (el.kind === "flowFinal") return `<g class="uml-node" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 5}" fill="#fff" stroke="${esc(visual.stroke)}" stroke-width="2"/><line x1="13" y1="13" x2="${w - 13}" y2="${h - 13}" stroke="${esc(visual.stroke)}" stroke-width="3"/></g>`;
+  if (el.kind === "compositeState") return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><rect x="0" y="0" width="${w}" height="${h}" rx="18" ${surface}/><line x1="0" y1="42" x2="${w}" y2="42" stroke="${esc(visual.stroke)}"/><text x="${w / 2}" y="27" text-anchor="middle" class="node-title">${titleText}</text><text x="14" y="67" class="stereo">composite region</text></g>`;
+  if (el.kind === "actorLifeline") return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><circle cx="${w / 2}" cy="18" r="12" fill="#fff" stroke="#233044" stroke-width="2"/><line x1="${w / 2}" y1="30" x2="${w / 2}" y2="58" stroke="#233044" stroke-width="2"/><line x1="${w / 2 - 22}" y1="40" x2="${w / 2 + 22}" y2="40" stroke="#233044" stroke-width="2"/><line x1="${w / 2}" y1="58" x2="${w / 2 - 18}" y2="78" stroke="#233044" stroke-width="2"/><line x1="${w / 2}" y1="58" x2="${w / 2 + 18}" y2="78" stroke="#233044" stroke-width="2"/><text x="${w / 2}" y="98" text-anchor="middle" class="node-title">${titleText}</text><line x1="${w / 2}" y1="108" x2="${w / 2}" y2="${h}" stroke="#697386" stroke-width="2" stroke-dasharray="8 7"/></g>`;
+  if (["combinedFragment", "expansionRegion"].includes(el.kind)) {
+    const operator = el.kind === "combinedFragment" ? (el.properties?.operator || "alt") : "expansion";
+    return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><rect x="0" y="0" width="${w}" height="${h}" fill="none" stroke="${esc(visual.stroke)}" stroke-width="2" ${el.kind === "expansionRegion" ? 'stroke-dasharray="7 5"' : ""}/><path d="M 0 0 H 105 L 126 28 H 0 Z" fill="#edf5ff" stroke="${esc(visual.stroke)}"/><text x="12" y="19" class="node-title">${esc(operator)}</text><text x="16" y="52" class="edge-label">${titleText}</text></g>`;
+  }
   if (["class", "abstractClass", "enumeration", "dataType", "object"].includes(el.kind)) {
     const attrs = el.kind === "enumeration" ? (el.properties?.attributes || []) : null;
     const titleDecoration = el.kind === "object" ? "text-decoration:underline" : el.kind === "abstractClass" ? "font-style:italic" : "";
@@ -623,7 +678,7 @@ function renderElement(el) {
       <text x="${w / 2}" y="${h + 18}" text-anchor="middle" class="edge-label">${name}</text>
     </g>`;
   }
-  if (el.kind === "swimlane") {
+  if (["swimlane", "partition"].includes(el.kind)) {
     const laneCount = Number(el.properties?.laneCount || 3);
     const laneWidth = w / laneCount;
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
@@ -751,29 +806,35 @@ function renderElement(el) {
 }
 
 export function renderSvg(diagram, options = {}) {
-  const box = options.viewport || bounds(diagram || { elements: [] });
-  const byId = new Map((diagram.elements || []).map((e) => [e.id, e]));
+  const visibleLayers = new Set((diagram.layers || []).filter(layer => layer.visible !== false).map(layer => layer.id));
+  const elements = (diagram.elements || []).filter(element => !diagram.layers?.length || visibleLayers.has(element.layerId));
+  const visibleIds = new Set(elements.map(element => element.id));
+  const relationships = (diagram.relationships || []).filter(relationship => (!diagram.layers?.length || visibleLayers.has(relationship.layerId)) && visibleIds.has(relationship.source) && visibleIds.has(relationship.target));
+  const renderedDiagram = { ...diagram, elements, relationships };
+  const box = options.viewport || bounds(renderedDiagram || { elements: [] });
+  const byId = new Map(elements.map((e) => [e.id, e]));
   const metadata = options.includeMetadata ? `<metadata>${esc(JSON.stringify({ app: "UML Vector Studio", version: "0.1.0", diagramId: diagram.id, exportedAt: now(), source: diagram }))}</metadata>` : "";
   const selected = options.selectedId ? byId.get(options.selectedId) : null;
-  const selectedRel = options.selectedRelationshipId ? (diagram.relationships || []).find((rel) => rel.id === options.selectedRelationshipId) : null;
+  const selectedRel = options.selectedRelationshipId ? relationships.find((rel) => rel.id === options.selectedRelationshipId) : null;
+  const gridSize = Math.max(2, Number(diagram.view?.style?.gridSize) || 10);
   const selection = selected && !options.includeMetadata ? renderSelection(selected) : "";
   const relationshipSelection = selectedRel && !options.includeMetadata ? renderRelationshipSelection(selectedRel, byId) : "";
   const connectionPreview = options.connectionPreview && !options.includeMetadata ? renderConnectionPreview(options.connectionPreview, byId) : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" role="img" aria-label="${esc(diagram.name)}">
   <defs>
-    <pattern id="editor-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <path d="M 24 0 H 0 V 24" fill="none" stroke="#dfe6f1" stroke-width="1"/>
+    <pattern id="editor-grid" width="${gridSize}" height="${gridSize}" patternUnits="userSpaceOnUse">
+      <path d="M ${gridSize} 0 H 0 V ${gridSize}" fill="none" stroke="#dfe6f1" stroke-width=".8"/>
     </pattern>
     <style>
-      .uml-node{cursor:move}.uml-edge{cursor:pointer}.edge-hit{pointer-events:stroke}.node-title{font-family:Inter,Arial,sans-serif;font-size:var(--title-size,14px);font-weight:700;fill:#172033}.member{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--member-size,12px);fill:#172033}.stereo{font-family:Inter,Arial,sans-serif;font-size:var(--stereo-size,11px);fill:#516072}.edge-label{font-family:Inter,Arial,sans-serif;font-size:12px;fill:#334155}.selection-outline{fill:none;stroke:#1f6feb;stroke-width:2;stroke-dasharray:6 4;pointer-events:none}.selection-handle{fill:#fff;stroke:#1f6feb;stroke-width:2;pointer-events:none}.connection-handle,.edge-endpoint-handle{fill:#fff;stroke:#137c68;stroke-width:2;cursor:crosshair;pointer-events:all}.connection-handle:hover,.edge-endpoint-handle:hover{fill:#137c68;stroke:#fff}.connection-preview{pointer-events:none}.connection-target{fill:none;stroke:#137c68;stroke-width:3;stroke-dasharray:7 5;pointer-events:none}
+      .uml-node{cursor:move}.uml-edge{cursor:pointer}.edge-hit{pointer-events:stroke}.node-title{font-family:Inter,Arial,sans-serif;font-size:var(--title-size,14px);font-weight:700;fill:currentColor}.member{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--member-size,12px);fill:#172033}.stereo{font-family:Inter,Arial,sans-serif;font-size:var(--stereo-size,11px);fill:#516072}.edge-label{font-family:Inter,Arial,sans-serif;font-size:12px;fill:#334155}.selection-outline{fill:none;stroke:#1f6feb;stroke-width:2;stroke-dasharray:6 4;pointer-events:none}.selection-handle{fill:#fff;stroke:#1f6feb;stroke-width:2;pointer-events:none}.connection-handle,.edge-endpoint-handle,.edge-waypoint-handle{fill:#fff;stroke:#137c68;stroke-width:2;cursor:crosshair;pointer-events:all}.connection-handle:hover,.edge-endpoint-handle:hover,.edge-waypoint-handle:hover{fill:#137c68;stroke:#fff}.connection-preview{pointer-events:none}.connection-target{fill:none;stroke:#137c68;stroke-width:3;stroke-dasharray:7 5;pointer-events:none}
     </style>
   </defs>
   ${metadata}
   <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="#f8fafc"/>
-  ${!options.includeMetadata ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
-  ${(diagram.relationships || []).map((r) => renderRelationship(r, byId)).join("\n")}
+  ${!options.includeMetadata && diagram.view?.style?.grid !== false ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
+  ${relationships.map((r) => renderRelationship(r, byId)).join("\n")}
   ${connectionPreview}
-  ${(diagram.elements || []).map(renderElement).join("\n")}
+  ${elements.map(renderElement).join("\n")}
   ${relationshipSelection}
   ${selection}
 </svg>`;
@@ -783,19 +844,21 @@ function renderRelationshipSelection(rel, byId) {
   const geometry = relationshipGeometry(rel, byId);
   if (!geometry) return "";
   const { start: a, end: b, path } = geometry;
+  const waypoints = rel.route?.points || [];
   return `<g class="uml-edge-selection" data-selected="${esc(rel.id)}">
     <path d="${path}" fill="none" stroke="#1f6feb" stroke-width="7" opacity=".18" pointer-events="none"/>
     <circle class="edge-endpoint-handle" data-relationship-id="${esc(rel.id)}" data-endpoint="source" cx="${a.x}" cy="${a.y}" r="7"/>
     <circle class="edge-endpoint-handle" data-relationship-id="${esc(rel.id)}" data-endpoint="target" cx="${b.x}" cy="${b.y}" r="7"/>
+    ${waypoints.map((point, index) => `<circle class="edge-waypoint-handle" data-relationship-id="${esc(rel.id)}" data-waypoint-index="${index}" cx="${point.x}" cy="${point.y}" r="6"/>`).join("")}
   </g>`;
 }
 
 function renderConnectionPreview(preview, byId) {
   const fixed = byId.get(preview.fixedElementId);
   if (!fixed) return "";
-  const start = sidePoint(fixed, preview.fixedSide);
+  const start = sidePoint(fixed, preview.fixedSide, preview.fixedOffset);
   const target = byId.get(preview.targetId);
-  const end = target && preview.targetSide ? sidePoint(target, preview.targetSide) : preview.point || start;
+  const end = target && preview.targetSide ? sidePoint(target, preview.targetSide, preview.targetOffset) : preview.point || start;
   const targetSide = target && preview.targetSide ? preview.targetSide : sideToward({ kind: "preview", view: { x: end.x - 1, y: end.y - 1, width: 2, height: 2 } }, start);
   const path = roundedPath(orthogonalPoints(start, end, preview.fixedSide, targetSide));
   const targetOutline = target ? `<rect class="connection-target" x="${target.view.x - 5}" y="${target.view.y - 5}" width="${target.view.width + 10}" height="${target.view.height + 10}" rx="7"/>` : "";
@@ -819,15 +882,14 @@ function renderSelection(el) {
     [left, bottom], [left, (top + bottom) / 2]
   ];
   const connectionPoints = el.kind === "interfaceConnector" ? [
-    [x + 4, y + h / 2, "left"], [x + w - 4, y + h / 2, "right"]
-  ] : [
-    [x + w / 2, y, "top"], [x + w, y + h / 2, "right"],
-    [x + w / 2, y + h, "bottom"], [x, y + h / 2, "left"]
-  ];
+    [x + 4, y + h / 2, "left", .5], [x + w - 4, y + h / 2, "right", .5]
+  ] : ["top", "right", "bottom", "left"].flatMap(side => [.25, .5, .75].map(offset => {
+    const point = sidePoint(el, side, offset); return [point.x, point.y, side, offset];
+  }));
   return `<g class="uml-selection" data-selected="${esc(el.id)}">
     <rect class="selection-outline" x="${left}" y="${top}" width="${w + pad * 2}" height="${h + pad * 2}" rx="6"/>
     ${points.map(([cx, cy]) => `<rect class="selection-handle" x="${cx - 4}" y="${cy - 4}" width="8" height="8" rx="1.5"/>`).join("")}
-    ${connectionPoints.map(([cx, cy, side]) => `<circle class="connection-handle" data-element-id="${esc(el.id)}" data-side="${side}" cx="${cx}" cy="${cy}" r="7"/>`).join("")}
+    ${connectionPoints.map(([cx, cy, side, offset]) => `<circle class="connection-handle" data-element-id="${esc(el.id)}" data-side="${side}" data-offset="${offset}" cx="${cx}" cy="${cy}" r="6"/>`).join("")}
   </g>`;
 }
 
