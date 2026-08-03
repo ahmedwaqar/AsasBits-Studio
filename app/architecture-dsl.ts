@@ -57,6 +57,69 @@ function isComment(line: string) {
   return text.startsWith("#") || text.startsWith("'");
 }
 
+function asasBitsDirectives(source: string) {
+  const directives: Array<{ line: number; scope: string; key: string; value: any }> = [];
+  String(source || "").split(/\r?\n/).forEach((line, index) => {
+    const match = line.trim().match(/^'\s*@asasbits\.(diagram|element|edge)\s+([^\s]+)\s+(.+)$/i);
+    const diagramMatch = line.trim().match(/^'\s*@asasbits\.diagram\s+(.+)$/i);
+    if (!match && !diagramMatch) return;
+    try {
+      if (diagramMatch) directives.push({ line: index + 1, scope: "diagram", key: "diagram", value: JSON.parse(diagramMatch[1]) });
+      else directives.push({ line: index + 1, scope: match![1].toLowerCase(), key: match![2], value: JSON.parse(match![3]) });
+    } catch {
+      throw new ArchitectureDslError("Malformed AsasBits metadata directive", index + 1);
+    }
+  });
+  return directives;
+}
+
+function applyAsasBitsDirectives(diagram, source: string) {
+  const directives = asasBitsDirectives(source);
+  const diagramDirective = directives.find(item => item.scope === "diagram")?.value;
+  if (diagramDirective && typeof diagramDirective === "object") {
+    if (typeof diagramDirective.id === "string") diagram.id = diagramDirective.id;
+    if (typeof diagramDirective.type === "string") diagram.type = diagramDirective.type;
+    if (diagramDirective.view && typeof diagramDirective.view === "object") diagram.view = { ...diagram.view, ...structuredClone(diagramDirective.view), style: { ...(diagram.view?.style || {}), ...(diagramDirective.view.style || {}) } };
+    if (Array.isArray(diagramDirective.layers)) diagram.layers = structuredClone(diagramDirective.layers);
+    if (typeof diagramDirective.activeLayerId === "string") diagram.activeLayerId = diagramDirective.activeLayerId;
+    diagram.primary = Boolean(diagramDirective.primary);
+  }
+  const byAlias = new Map<string, any>(diagram.elements.map(element => [String(element.taggedValues?.alias || "").toLowerCase(), element]));
+  const replacedIds = new Map<string, string>();
+  directives.filter(item => item.scope === "element").forEach(item => {
+    const element = byAlias.get(item.key.toLowerCase()); if (!element || !item.value || typeof item.value !== "object") return;
+    if (typeof item.value.id === "string") { replacedIds.set(element.id, item.value.id); element.id = item.value.id; }
+    if (typeof item.value.kind === "string") element.kind = item.value.kind;
+    if (item.value.view && typeof item.value.view === "object") element.view = { ...element.view, ...structuredClone(item.value.view), style: { ...(element.view?.style || {}), ...(item.value.view.style || {}) } };
+    if (typeof item.value.layerId === "string") element.layerId = item.value.layerId;
+  });
+  diagram.relationships.forEach(relationship => { relationship.source = replacedIds.get(relationship.source) || relationship.source; relationship.target = replacedIds.get(relationship.target) || relationship.target; });
+  diagram.modelElementIds = diagram.elements.map(element => element.id);
+  const edgeDirectives = directives.filter(item => item.scope === "edge");
+  edgeDirectives.forEach((item, index) => {
+    const relationship = diagram.relationships[index]; if (!relationship || !item.value || typeof item.value !== "object") return;
+    if (typeof item.value.id === "string") relationship.id = item.value.id;
+    if (item.value.route && typeof item.value.route === "object") relationship.route = { ...relationship.route, ...structuredClone(item.value.route) };
+    if (item.value.style && typeof item.value.style === "object") relationship.style = { ...(relationship.style || {}), ...structuredClone(item.value.style) };
+    if (typeof item.value.layerId === "string") relationship.layerId = item.value.layerId;
+  });
+  return diagram;
+}
+
+function withAsasBitsDirectives(source: string, diagram) {
+  const aliasById = new Map(diagram.elements.map((element, index) => [element.id, String(element.taggedValues?.alias || `E${index + 1}`)]));
+  const directives = [
+    `' @asasbits.diagram ${JSON.stringify({ id: diagram.id, type: diagram.type, primary: Boolean(diagram.primary), view: diagram.view, layers: diagram.layers || [], activeLayerId: diagram.activeLayerId || "" })}`,
+    ...diagram.elements.map(element => `' @asasbits.element ${aliasById.get(element.id)} ${JSON.stringify({ id: element.id, kind: element.kind, view: element.view, layerId: element.layerId || "" })}`),
+    ...diagram.relationships.map(relationship => `' @asasbits.edge ${relationship.id} ${JSON.stringify({ id: relationship.id, route: relationship.route, style: relationship.style || {}, layerId: relationship.layerId || "" })}`)
+  ];
+  const lines = source.split(/\r?\n/);
+  let end = lines.length - 1;
+  while (end >= 0 && !/^\s*(?:@enduml|})\s*$/i.test(lines[end])) end--;
+  lines.splice(end < 0 ? lines.length : end, 0, "", ...directives);
+  return lines.join("\n");
+}
+
 function defaultPosition(index: number) {
   return { x: 120 + (index % 3) * 280, y: 120 + Math.floor(index / 3) * 180 };
 }
@@ -358,7 +421,7 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
     if (bracketComponent) {
       const display = bracketComponent[1]; addElement("component", display, bracketComponent[2] || plantAlias(display)); continue;
     }
-    const standardElement = text.match(/^(component|node|artifact|package|class|abstract\s+class|enum|interface|actor|usecase|state|activity|decision|merge|forkJoin|initialState|finalState|note)\s+(?:"([^"]+)"|\[([^\]]+)\]|([A-Za-z][A-Za-z0-9_.-]*))(?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?(?:\s+<<([^>]+)>>)?\s*(\{)?$/i);
+    const standardElement = text.match(/^(component|node|artifact|package|class|abstract\s+class|enum|interface|actor|usecase|state|compositeState|choice|junction|historyShallow|historyDeep|entryPoint|exitPoint|terminate|activity|decision|merge|forkJoin|initialState|finalState|flowFinal|lifeline|actorLifeline|activation|combinedFragment|gate|partition|swimlane|expansionRegion|rectangle|roundedRectangle|ellipse|circle|diamond|triangle|hexagon|parallelogram|cylinder|document|cloud|container|text|waypoint|note)\s+(?:"([^"]+)"|\[([^\]]+)\]|([A-Za-z][A-Za-z0-9_.-]*))(?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?(?:\s+<<([^>]+)>>)?\s*(\{)?$/i);
     if (standardElement) {
       const keyword = standardElement[1].toLowerCase().replace(/\s+/g, "");
       const display = standardElement[2] || standardElement[3] || standardElement[4];
@@ -443,7 +506,8 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
 
 export function parseArchitectureDsl(source: string, existingDiagram = null) {
   const first = String(source || "").split(/\r?\n/).find(line => line.trim() && !isComment(line))?.trim() || "";
-  return /^@startuml\b/i.test(first) ? parsePlantUmlDsl(source, existingDiagram) : parseLegacyArchitectureDsl(source, existingDiagram);
+  const diagram = /^@startuml\b/i.test(first) ? parsePlantUmlDsl(source, existingDiagram) : parseLegacyArchitectureDsl(source, existingDiagram);
+  return applyAsasBitsDirectives(diagram, source);
 }
 
 function serializeLegacyArchitectureDsl(diagram) {
@@ -563,5 +627,6 @@ function serializePlantUmlDsl(diagram) {
 }
 
 export function serializeArchitectureDsl(diagram) {
-  return diagram?.sourceFormat === "plantuml-asasbits-v1" ? serializePlantUmlDsl(diagram) : serializeLegacyArchitectureDsl(diagram);
+  const source = diagram?.sourceFormat === "plantuml-asasbits-v1" ? serializePlantUmlDsl(diagram) : serializeLegacyArchitectureDsl(diagram);
+  return withAsasBitsDirectives(source, diagram);
 }
