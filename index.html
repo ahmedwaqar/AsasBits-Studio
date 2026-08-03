@@ -485,9 +485,19 @@
             <div class="toolbar-actions">
               <button class="button secondary small" id="architecture-undo-btn">Undo</button>
               <button class="button secondary small" id="architecture-redo-btn">Redo</button>
+              <button class="button secondary small" id="architecture-group-btn" title="Group selection (Ctrl/Cmd+G)" disabled>Group</button>
+              <button class="button secondary small" id="architecture-ungroup-btn" title="Ungroup selection (Ctrl/Cmd+Shift+U)" disabled>Ungroup</button>
               <button class="button secondary small" id="architecture-convert-plantuml-btn" title="Convert this legacy source to PlantUML-first syntax">Convert to PlantUML</button>
-              <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
+              <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="plantuml-nested">PlantUML nested</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
             </div>
+          </div>
+          <div class="diagram-format-toolbar" id="architecture-format-toolbar" aria-label="Diagram formatting and arrangement">
+            <button type="button" data-align="left" title="Align left">⇤</button><button type="button" data-align="center" title="Align horizontal centers">↔</button><button type="button" data-align="right" title="Align right">⇥</button>
+            <button type="button" data-align="top" title="Align top">↥</button><button type="button" data-align="middle" title="Align vertical centers">↕</button><button type="button" data-align="bottom" title="Align bottom">↧</button>
+            <button type="button" data-distribute="horizontal" title="Distribute horizontally">⋯</button><button type="button" data-distribute="vertical" title="Distribute vertically">⋮</button>
+            <span class="format-divider"></span><button type="button" data-rich-command="bold" title="Bold (Ctrl/Cmd+B)"><strong>B</strong></button><button type="button" data-rich-command="italic" title="Italic"><em>I</em></button><button type="button" data-rich-command="underline" title="Underline"><u>U</u></button><button type="button" data-rich-command="strikeThrough" title="Strike-through"><s>S</s></button>
+            <select class="keynote-font-menu" data-rich-value="fontName" title="Font family"><option>Inter</option><option>Arial</option><option>Georgia</option><option>monospace</option></select><select class="keynote-size-menu" data-rich-value="fontSize" title="Text size"><option value="2">Small</option><option value="3" selected>Medium</option><option value="5">Large</option><option value="7">Extra Large</option></select><input data-rich-value="foreColor" type="color" value="#172033" title="Text colour" />
+            <button type="button" data-rich-command="justifyLeft" title="Align left">≡</button><button type="button" data-rich-command="justifyCenter" title="Align center">≣</button><button type="button" data-rich-command="justifyRight" title="Align right">≡</button><button type="button" data-rich-command="insertUnorderedList" title="Bulleted list">•</button><button type="button" data-rich-command="insertOrderedList" title="Numbered list">1.</button><button type="button" data-rich-command="createLink" title="Add link">🔗</button><button type="button" data-rich-command="removeFormat" title="Clear formatting">Tx</button>
           </div>
           <div class="architecture-native-grid">
             <aside class="architecture-palette">
@@ -502,21 +512,13 @@
             </section>
             <div class="architecture-splitter" id="architecture-inspector-splitter" role="separator" aria-label="Resize UML inspector" aria-orientation="vertical" tabindex="0"></div>
             <aside class="architecture-inspector">
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Architecture context</p><h3>Components in scope</h3></div><span class="count-badge" id="component-count">0</span></div>
-                <div id="component-list"></div>
+              <section class="component-panel native canvas-organization-panel">
+                <div class="card-header"><div><p class="eyebrow">Canvas organization</p><h3>Layers</h3></div><button class="mini-btn" id="architecture-add-layer" title="Add layer">+</button></div>
+                <div id="architecture-layers"></div>
               </section>
               <section class="component-panel native">
                 <div class="card-header"><div><p class="eyebrow">Inspector</p><h3>Selected element</h3></div></div>
                 <div id="architecture-inspector"></div>
-              </section>
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Outline</p><h3>Model elements</h3></div></div>
-                <div id="architecture-outline"></div>
-              </section>
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Canvas organization</p><h3>Layers</h3></div><button class="mini-btn" id="architecture-add-layer" title="Add layer">+</button></div>
-                <div id="architecture-layers"></div>
               </section>
             </aside>
           </div>

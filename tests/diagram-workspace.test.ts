@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { createDiagramTemplate, normalizeArchitectureWorkspace, normalizeDiagram, snapCoordinate, uniqueDiagramName } from "../app/diagram-workspace";
+import { alignDiagramElements, createDiagramTemplate, distributeDiagramElements, groupElements, groupedElementIds, normalizeArchitectureWorkspace, normalizeDiagram, packageMemberIds, sanitizeDiagramRichText, snapCoordinate, ungroupElements, uniqueDiagramName } from "../app/diagram-workspace";
 import { parseArchitectureDsl, serializeArchitectureDsl } from "../app/architecture-dsl";
+import { createElement, createRelationship, elementSidePoint, relationshipStylePreset, renderSvg } from "../app/uml-core.js";
 
 describe("professional diagram workspace", () => {
   test("migrates a legacy single diagram with layers, normalized anchors, and grid defaults", () => {
@@ -29,10 +30,46 @@ describe("professional diagram workspace", () => {
     expect(snapCoordinate(26, 500)).toBe(0);
   });
 
+  test("provides UML relationship presets and independently rendered endpoint markers", () => {
+    expect(relationshipStylePreset("dependency")).toEqual({ line: "dashed", startMarker: "none", endMarker: "openArrow" });
+    expect(relationshipStylePreset("generalization").endMarker).toBe("triangle");
+    expect(relationshipStylePreset("aggregation").startMarker).toBe("openDiamond");
+    expect(relationshipStylePreset("composition").startMarker).toBe("filledDiamond");
+    expect(relationshipStylePreset("doubleArrow")).toMatchObject({ startMarker: "filledArrow", endMarker: "filledArrow" });
+    const source: any = createElement("rectangle", "Source", 100, 100, 120, 70);
+    const target: any = createElement("rectangle", "Target", 400, 100, 120, 70);
+    const relationship: any = createRelationship("aggregation", source.id, target.id);
+    relationship.route.path = "straight";
+    relationship.style.endMarker = "circle";
+    const diagram: any = normalizeDiagram({ id: "markers", name: "Markers", type: "general", elements: [source, target], relationships: [relationship], modelElementIds: [source.id, target.id] });
+    const svg = renderSvg(diagram, { includeMetadata: true });
+    expect(svg).toContain("openDiamond");
+    expect(svg).toContain("<circle");
+  });
+
+  test("treats nested packages as automatic groups and supports manual group lifecycle", () => {
+    const diagram: any = createDiagramTemplate("general", "Grouping");
+    const outer = { ...diagram.elements[0], id: "outer", kind: "package", parentId: "", properties: {}, view: { ...diagram.elements[0].view } };
+    const inner = { ...diagram.elements[0], id: "inner", kind: "package", parentId: "outer", properties: {}, view: { ...diagram.elements[0].view } };
+    const component = { ...diagram.elements[0], id: "component", kind: "component", parentId: "inner", properties: {}, view: { ...diagram.elements[0].view } };
+    const peer = { ...diagram.elements[0], id: "peer", kind: "component", parentId: "", properties: {}, view: { ...diagram.elements[0].view } };
+    diagram.elements = [outer, inner, component, peer]; diagram.modelElementIds = diagram.elements.map(item => item.id);
+    normalizeDiagram(diagram);
+    expect(packageMemberIds(diagram, "outer")).toEqual(["outer", "inner", "component"]);
+    expect(groupedElementIds(diagram, "outer")).toEqual(["outer", "inner", "component"]);
+    const group = groupElements(diagram, ["component", "peer"], "Pair");
+    expect(groupedElementIds(diagram, "peer")).toEqual(["component", "peer"]);
+    expect(ungroupElements(diagram, group.id)?.name).toBe("Pair");
+    expect(groupedElementIds(diagram, "peer")).toEqual(["peer"]);
+  });
+
   test("round-trips lossless metadata directives while remaining valid PlantUML", () => {
     const diagram: any = normalizeDiagram(createDiagramTemplate("general", "Layout"));
     diagram.primary = true; diagram.view.viewport = { x: 20, y: 30, zoom: 1.25 };
     diagram.elements[0].view.style.fill = "#ffeecc";
+    const groupedPeer = structuredClone(diagram.elements[0]); groupedPeer.id = "grouped-peer"; groupedPeer.taggedValues.alias = "GROUPED_PEER"; groupedPeer.view.x += 220;
+    diagram.elements.push(groupedPeer); diagram.modelElementIds.push(groupedPeer.id);
+    groupElements(diagram, [diagram.elements[0].id, groupedPeer.id], "Canvas group");
     const source = serializeArchitectureDsl(diagram);
     expect(source).toContain("' @asasbits.diagram ");
     expect(source).toContain("' @asasbits.element ");
@@ -42,10 +79,82 @@ describe("professional diagram workspace", () => {
     expect(parsed.type).toBe("general");
     expect(parsed.elements[0].view.style.fill).toBe("#ffeecc");
     expect(parsed.view.viewport.zoom).toBe(1.25);
+    expect(parsed.groups[0].memberIds).toHaveLength(2);
   });
 
   test("rejects malformed metadata so callers can preserve the last valid canvas", () => {
     const source = `@startuml\nrectangle "Safe node" as SAFE\n' @asasbits.diagram {broken}\n@enduml`;
     expect(() => parseArchitectureDsl(source)).toThrow("Malformed AsasBits metadata directive");
+  });
+
+  test("sanitizes diagram rich text and retains a portable plain-text fallback", () => {
+    const rich = sanitizeDiagramRichText('<p><strong>Safe</strong> <font size="7" face="Georgia" color="#112233">large</font> <a href="javascript:alert(1)" onclick="x()">link</a></p><script>alert(1)</script>');
+    expect(rich.html).toContain("<strong>Safe</strong>");
+    expect(rich.html).not.toContain("javascript:");
+    expect(rich.html).not.toContain("onclick");
+    expect(rich.html).not.toContain("script");
+    expect(rich.html).toContain('<font color="#112233" face="Georgia" size="7">large</font>');
+    expect(rich.plainText).toBe("Safe large link");
+  });
+
+  test("aligns to the primary element and distributes three or more shapes", () => {
+    const diagram: any = createDiagramTemplate("general", "Arrange");
+    const first = diagram.elements[0]; first.id = "a"; first.view = { ...first.view, x: 20, y: 30, width: 100, height: 50 };
+    const middle = structuredClone(first); middle.id = "b"; middle.view = { ...middle.view, x: 180, y: 90, width: 60 };
+    const last = structuredClone(first); last.id = "c"; last.view = { ...last.view, x: 400, y: 160, width: 100 };
+    diagram.elements = [first, middle, last];
+    expect(alignDiagramElements(diagram, ["a", "b", "c"], "middle")).toBe(true);
+    expect(middle.view.y + middle.view.height / 2).toBe(first.view.y + first.view.height / 2);
+    expect(distributeDiagramElements(diagram, ["a", "b", "c"], "horizontal")).toBe(true);
+    expect(middle.view.x).toBe(230);
+  });
+
+  test("migrates text objects and connector labels to rich text without changing their fallback", () => {
+    const text: any = createElement("text", "Editable text", 20, 20);
+    text.properties.body = "Editable text";
+    const target: any = createElement("rectangle", "Target", 300, 20);
+    const edge: any = createRelationship("arrow", text.id, target.id, "plain label");
+    const diagram: any = normalizeDiagram({ id: "rich", name: "Rich", type: "general", elements: [text, target], relationships: [edge], modelElementIds: [text.id, target.id] });
+    expect(text.richText.plainText).toBe("Editable text");
+    expect(text.view.style.fill).toBe("transparent");
+    expect(edge.richText.plainText).toBe("plain label");
+  });
+
+  test("keeps package captions in the UML tab after releasing their children", () => {
+    const diagram: any = createDiagramTemplate("general", "Package caption");
+    const pkg: any = createElement("package", "Control package", 20, 20, 260, 180);
+    const child: any = createElement("component", "Controller", 60, 80); child.parentId = pkg.id;
+    diagram.elements = [pkg, child]; diagram.modelElementIds = [pkg.id, child.id]; normalizeDiagram(diagram);
+    expect(renderSvg(diagram)).toContain('<text x="14" y="21" class="node-title">');
+    child.parentId = ""; normalizeDiagram(diagram);
+    const ungrouped = renderSvg(diagram, { selectedId: pkg.id, selectedIds: [pkg.id] });
+    expect(ungrouped).toContain('<text x="14" y="21" class="node-title">');
+    expect(ungrouped).toContain('class="resize-boundary-handle"');
+  });
+
+  test("renders dense draw.io-style perimeter attachment points", () => {
+    const diagram: any = createDiagramTemplate("general", "Ports");
+    const element = diagram.elements[0];
+    const idle = renderSvg(diagram);
+    expect(idle.match(/class="connection-handle hover-connection-handle"/g)?.length).toBe(28);
+    const selected = renderSvg(diagram, { selectedId: element.id, selectedIds: [element.id] });
+    expect(selected.match(/class="connection-handle"/g)?.length).toBe(28);
+    expect(selected).toContain('data-offset="0.125"');
+    expect(selected).toContain('data-offset="0.875"');
+  });
+
+  test("places connector anchors on the visible boundary of non-rectangular shapes", () => {
+    const pkg: any = createElement("package", "Short", 20, 30, 260, 180);
+    const packageTop = elementSidePoint(pkg, "top", .875);
+    expect(packageTop.y).toBe(56);
+    expect(packageTop.x).toBeGreaterThan(150);
+    const ellipse: any = createElement("ellipse", "Ellipse", 400, 40, 180, 100);
+    const ellipseTop = elementSidePoint(ellipse, "top", .75);
+    expect(ellipseTop.y).toBeGreaterThan(40);
+    expect(ellipseTop.y).toBeLessThan(90);
+    const diamond: any = createElement("diamond", "Decision", 650, 40, 120, 96);
+    const diamondRight = elementSidePoint(diamond, "right", .25);
+    expect(diamondRight.x).toBeLessThan(770);
+    expect(diamondRight.x).toBeGreaterThan(710);
   });
 });

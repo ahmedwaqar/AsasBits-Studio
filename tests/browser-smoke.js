@@ -82,7 +82,7 @@ async function evaluate(expression) {
   return response.result.value;
 }
 const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-const fill = (selector, value) => evaluate(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event("input", { bubbles: true })); field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+const fill = (selector, value) => evaluate(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); if (field.isContentEditable) field.innerHTML = ${JSON.stringify(value)}; else field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event("input", { bubbles: true })); field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
 const isOpen = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).open`);
 const count = selector => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 function test(name, action) {
@@ -170,7 +170,7 @@ try {
     await evaluate(`createWorkspace("Warehouse AMR project")`);
     assert(await count("#workspace-select option") === 2, "workspace was not created");
     assert(await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`) === "Warehouse AMR project", "new workspace did not become active");
-    assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", "new workspace did not start with blank architecture");
+    assert(await evaluate(`state.components.length`) === 0, "new workspace did not start with blank architecture");
     assert(await count("#hazards-grid .catalog-card") === 0, "new workspace did not start with blank hazard catalogue");
     await evaluate(`state.hazards.push({ id: "H-ISOLATED", name: "Isolated workspace hazard", category: "Operational", description: "Test-only project data" }); save();`);
     await fill("#workspace-select", original);
@@ -214,7 +214,7 @@ try {
     assert(await evaluate(`activeWorkspace().storage.directoryName`) === "Packaging Workspace", "New did not retain the workspace folder");
     assert(await evaluate(`activeWorkspace().description`) === "Safety lifecycle for a packaging line.", "New did not persist the user-provided project description");
     assert(await evaluate(`window.__workspaceWrites[0].name`) === "packaging-line-project.asasbits.json", "New created the wrong project file");
-    assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", "New workspace did not start blank");
+    assert(await evaluate(`state.components.length`) === 0, "New workspace did not start blank");
     assert(await count("#hazards-grid .catalog-card") === 0, "New workspace inherited hazard data");
     await fill("#workspace-select", original);
   });
@@ -414,7 +414,7 @@ try {
     await click("#archive-project-btn");
     assert(await count("#workspace-select option") === 1, "archiving the final workspace did not create a blank fallback");
     assert(await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`) === "Untitled workspace", "blank fallback workspace is missing");
-    assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", `blank fallback workspace contains architecture data: ${await evaluate(`JSON.stringify({ count: document.querySelector("#component-count").textContent, components: state.components, workspaces: workspaceRegistry.workspaces.map(item => item.name) })`)}`);
+    assert(await evaluate(`state.components.length`) === 0, `blank fallback workspace contains architecture data: ${await evaluate(`JSON.stringify({ components: state.components, workspaces: workspaceRegistry.workspaces.map(item => item.name) })`)}`);
     await evaluate(`workspaceRegistry = structuredClone(window.__workspaceSnapshot); persistRegistry(); switchWorkspace(workspaceRegistry.workspaces[0].id);`);
   });
 
@@ -1055,8 +1055,8 @@ try {
     await click('[data-view="architecture"]');
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
     await sleep(350);
-    assert(await count("#component-list .component-item") === 2, "UML DSL did not update component context");
-    assert(await evaluate(`document.querySelector("#component-list").textContent.includes("TEST_ARM")`), "UML DSL alias is missing");
+    assert(await evaluate(`state.components.length`) === 2, "UML DSL did not update component context");
+    assert(await evaluate(`state.components.some(item => item.id === "TEST_ARM")`), "UML DSL alias is missing");
     assert(await count("#architecture-stage .uml-node") === 2, "UML DSL entities did not render as native shapes");
     assert(await count("#architecture-stage .interface-assembly") === 1, "UML DSL interface did not render as a native connector");
     assert(await evaluate(`(() => { const [first, second] = activeArchitectureDiagram().elements; return Number.isFinite(first.view.x) && Number.isFinite(second.view.x) && (first.view.x !== second.view.x || first.view.y !== second.view.y); })()`), "UML DSL entities were not positioned automatically");
@@ -1109,6 +1109,7 @@ try {
     assert(await evaluate(`simulationState.trace.length`) === traceBeforeBranchClick + 1, "Step did not execute the selected branch");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
     await sleep(350);
+    await evaluate(`architectureSuppressClick = false`);
   });
 
   await test("PlantUML state syntax and AsasBits extensions drive the integrated simulator", async () => {
@@ -1205,6 +1206,8 @@ behavior "stop-transition" for MONITORING --> SAFE {
   });
 
   await test("architecture canvas fits, detaches, and resizes its panes", async () => {
+    assert(await count("#component-list, #component-count, #architecture-outline") === 0, "removed component scope or model outline controls are still present");
+    assert(await evaluate(`(() => { const panel = document.querySelector(".canvas-organization-panel"); const layers = document.querySelector("#architecture-layers"); const inspector = document.querySelector(".architecture-inspector"); const style = getComputedStyle(layers); return Boolean(panel && layers && panel.getBoundingClientRect().top >= inspector.getBoundingClientRect().top && ["auto", "scroll"].includes(style.overflowY)); })()`), "canvas organization is not visible at the top of the scrollable inspector");
     assert(await evaluate(`(() => { const card = document.querySelector(".architecture-canvas-card"); const tools = document.querySelector(".canvas-topline"); return card.scrollWidth <= card.clientWidth + 1 && tools.scrollWidth <= tools.clientWidth + 1; })()`), "canvas controls overflow their pane");
     assert(await evaluate(`(() => { const card = document.querySelector(".architecture-canvas-card").getBoundingClientRect(); const inspector = document.querySelector(".architecture-inspector").getBoundingClientRect(); return inspector.top >= card.bottom - 1 || card.right <= inspector.left + 1; })()`), "canvas overlaps the inspector pane");
     await evaluate(`architectureZoom = 2.5; renderArchitecture();`);
@@ -1239,8 +1242,91 @@ behavior "stop-transition" for MONITORING --> SAFE {
     await sleep(350);
   });
 
+  await test("professional PlantUML themes and layout directives render and round-trip", async () => {
+    await fill("#plantuml-source", '@startuml\n!theme spacelab\n!pragma layout smetana\nleft to right direction\nskinparam linetype ortho\nskinparam nodesep 44\nskinparam ranksep 96\nskinparam shadowing true\nskinparam roundcorner 12\nskinparam componentStyle rectangle\nskinparam component {\n  BackgroundColor #F4F8FC\n  BorderColor #315A7D\n  FontColor #17324D\n}\npackage "Platform" as PLATFORM {\n  component "Gateway" as GATEWAY\n  component "Safety monitor" as MONITOR\n}\nGATEWAY ..> MONITOR : health status\n@enduml');
+    await sleep(350);
+    assert(await evaluate(`(() => { const profile = activeArchitectureDiagram().view.style.renderProfile; return profile.theme === "spacelab" && profile.engine === "smetana" && profile.direction === "LR" && profile.nodeSpacing === 44 && profile.rankSpacing === 96 && profile.shadowing && profile.roundCorner === 12; })()`), "professional PlantUML rendering profile was not applied");
+    assert(await evaluate(`document.querySelector("#architecture-diagram-meta").textContent.includes("spacelab · LR · rounded-orthogonal")`), "active rendering profile is not visible in the diagram status");
+    assert(await evaluate(`(() => { const gateway = activeArchitectureDiagram().elements.find(item => item.taggedValues.alias === "GATEWAY"); const node = document.querySelector('#architecture-stage .uml-node[data-id="' + gateway.id + '"]'); return node.querySelectorAll("rect").length === 1 && !node.textContent.includes("«component»") && node.querySelector("rect").getAttribute("fill").toLowerCase() === "#f4f8fc" && getComputedStyle(node).filter !== "none"; })()`), "theme colors, rectangle component style, or shadows were not rendered");
+    assert(await evaluate(`activeArchitectureDiagram().relationships[0].route.path`) === "rounded-orthogonal", "PlantUML line routing directive was not applied");
+    await evaluate(`(() => { const diagram = activeArchitectureDiagram(); diagram.elements.find(item => item.taggedValues.alias === "GATEWAY").name = "Gateway service"; syncArchitectureContext(diagram); renderArchitecture(); })()`);
+    assert(await evaluate(`(() => { const source = document.querySelector("#plantuml-source").value; return source.includes("!theme spacelab") && source.includes("skinparam component {") && source.includes('component "Gateway service" as GATEWAY'); })()`), "professional rendering directives were lost after a canvas edit");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+  });
+
+  await test("PlantUML packages nest components and move as canvas groups", async () => {
+    await fill("#plantuml-source", '@startuml\ntitle Nested architecture\npackage "Control system" as CONTROL {\n  component "Safety PLC" as PLC\n  package "Field devices" as FIELD {\n    component "Area scanner" as SCANNER\n  }\n}\nPLC --> SCANNER : protective field\n@enduml');
+    await sleep(350);
+    assert(await evaluate(`(() => { const items = Object.fromEntries(activeArchitectureDiagram().elements.map(item => [item.taggedValues.alias, item])); return items.PLC.parentId === items.CONTROL.id && items.FIELD.parentId === items.CONTROL.id && items.SCANNER.parentId === items.FIELD.id; })()`), "PlantUML package membership was not represented on the canvas");
+    assert(await evaluate(`(() => { const diagram = activeArchitectureDiagram(); const items = Object.fromEntries(diagram.elements.map(item => [item.taggedValues.alias, item])); const control = items.CONTROL; return diagram.view.style.layoutMode === "plantuml-nested" && [items.PLC, items.FIELD, items.SCANNER].every(item => item.view.x >= control.view.x && item.view.y >= control.view.y && item.view.x + item.view.width <= control.view.x + control.view.width && item.view.y + item.view.height <= control.view.y + control.view.height); })()`), "PlantUML import did not size and lay out the package around its nested content");
+    await evaluate(`(() => { const scanner = activeArchitectureDiagram().elements.find(item => item.taggedValues.alias === "SCANNER"); document.querySelector('#architecture-stage .uml-node[data-id="' + scanner.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
+    assert(await count("#architecture-stage [data-selected-group='true']") === 1 && await evaluate(`architectureSelectedIds.size`) === 4, "nested PlantUML content was not automatically selected as one container group");
+    assert(!(await evaluate(`document.querySelector("#architecture-ungroup-btn").disabled`)), "automatic package group cannot be released");
+    await evaluate(`(() => { const scanner = activeArchitectureDiagram().elements.find(item => item.taggedValues.alias === "SCANNER"); document.querySelector('#architecture-stage .uml-node[data-id="' + scanner.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
+    assert(await evaluate(`(() => { const items = Object.fromEntries(activeArchitectureDiagram().elements.map(item => [item.taggedValues.alias, item])); return document.querySelector("#architecture-element-parent").value === items.FIELD.id; })()`), "nested package membership is missing from the inspector");
+    await fill("#architecture-element-parent", "");
+    assert(await evaluate(`(() => { const semantic = parseArchitectureDsl(document.querySelector("#plantuml-source").value.replace(/^'.*$/gm, "")); return !semantic.elements.find(item => item.taggedValues.alias === "SCANNER").parentId; })()`), "moving an element to the top level did not update standard PlantUML");
+    const canvasRenested = await evaluate(`(() => {
+      const scanner = activeArchitectureDiagram().elements.find(item => item.taggedValues.alias === "SCANNER"); const node = document.querySelector('#architecture-stage .uml-node[data-id="' + scanner.id + '"]');
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 70, clientX: 180, clientY: 180 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 70, clientX: 188, clientY: 180 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 70, clientX: 188, clientY: 180 }));
+      const semantic = parseArchitectureDsl(document.querySelector("#plantuml-source").value.replace(/^'.*$/gm, "")); const items = Object.fromEntries(semantic.elements.map(item => [item.taggedValues.alias, item]));
+      return items.SCANNER.parentId === items.FIELD.id;
+    })()`);
+    assert(canvasRenested, "dragging a component into a package did not regenerate nested PlantUML");
+    const movedTogether = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const items = Object.fromEntries(diagram.elements.map(item => [item.taggedValues.alias, item]));
+      const before = { packageX: items.CONTROL.view.x, packageY: items.CONTROL.view.y, childX: items.SCANNER.view.x, childY: items.SCANNER.view.y };
+      const node = document.querySelector('#architecture-stage .uml-node[data-id="' + items.CONTROL.id + '"]');
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 71, clientX: 200, clientY: 200 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 71, clientX: 240, clientY: 225 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 71, clientX: 240, clientY: 225 }));
+      const updated = Object.fromEntries(activeArchitectureDiagram().elements.map(item => [item.taggedValues.alias, item]));
+      return updated.CONTROL.view.x - before.packageX === updated.SCANNER.view.x - before.childX && updated.CONTROL.view.y - before.packageY === updated.SCANNER.view.y - before.childY;
+    })()`);
+    assert(movedTogether, "moving a package did not preserve its nested canvas layout");
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('package "Control system" as CONTROL {')`), "nested package syntax was not retained in PlantUML");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+    await evaluate(`architectureSuppressClick = false`);
+  });
+
+  await test("canvas elements group and ungroup like a professional diagram editor", async () => {
+    const grouped = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const first = diagram.elements[0]; const second = diagram.elements[1];
+      setArchitectureElementSelection([first.id, second.id], first.id); renderArchitecture();
+      document.querySelector("#architecture-group-btn").click();
+      return diagram !== activeArchitectureDiagram() && activeArchitectureDiagram().groups.length === 1 && document.querySelector("#plantuml-source").value.includes('"groups"');
+    })()`);
+    assert(grouped, "manual group was not persisted in lossless PlantUML metadata");
+    assert(await count("#architecture-stage [data-selected-group='true']") === 1, "manual group bounds are not shown");
+    const movedTogether = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const [firstId, secondId] = diagram.groups[0].memberIds; const first = diagram.elements.find(item => item.id === firstId); const second = diagram.elements.find(item => item.id === secondId); const before = { firstX: first.view.x, secondX: second.view.x };
+      const node = document.querySelector('#architecture-stage .uml-node[data-id="' + firstId + '"]');
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 72, clientX: 180, clientY: 180 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 72, clientX: 220, clientY: 180 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 72, clientX: 220, clientY: 180 }));
+      const updated = activeArchitectureDiagram(); return updated.elements.find(item => item.id === firstId).view.x - before.firstX === updated.elements.find(item => item.id === secondId).view.x - before.secondX;
+    })()`);
+    assert(movedTogether, "manual group members did not move together");
+    await evaluate(`architectureSuppressClick = false; document.querySelector("#architecture-ungroup-btn").click()`);
+    assert(await evaluate(`activeArchitectureDiagram().groups.length`) === 0, "ungroup did not retain the elements independently");
+    const shortcutsWork = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); setArchitectureElementSelection(diagram.elements.slice(0, 2).map(item => item.id), diagram.elements[0].id); renderArchitecture();
+      document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ctrlKey: true, key: "g" }));
+      const grouped = activeArchitectureDiagram().groups.length === 1;
+      document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ctrlKey: true, shiftKey: true, key: "u" }));
+      return grouped && activeArchitectureDiagram().groups.length === 0;
+    })()`);
+    assert(shortcutsWork, "Ctrl/Cmd group and ungroup shortcuts did not update the canvas group");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+  });
+
   await test("inspector geometry is preserved separately from UML source", async () => {
-    await evaluate(`document.querySelector("#architecture-stage .uml-node").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+    await evaluate(`(() => { const item = activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "TEST_CTRL"); document.querySelector('#architecture-stage .uml-node[data-id="' + item.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
     assert(await evaluate(`getComputedStyle(document.querySelector(".architecture-geometry-fields")).display`) === "grid", "architecture geometry controls are not arranged as a compact grid");
     const beforeSource = await evaluate(`document.querySelector("#plantuml-source").value`);
     await fill("#architecture-element-x", "333");
@@ -1258,20 +1344,24 @@ behavior "stop-transition" for MONITORING --> SAFE {
 
   await test("native architecture inspector supports smooth text editing", async () => {
     await retry(async () => { assert(await count("#architecture-stage .uml-node") > 0, "architecture canvas did not render UML nodes"); });
-    await evaluate(`document.querySelector("#architecture-stage .uml-node").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+    await evaluate(`(() => { const item = activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "TEST_CTRL"); document.querySelector('#architecture-stage .uml-node[data-id="' + item.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
     assert(await count("#architecture-element-name") === 1, "architecture element inspector did not open");
     assert(await evaluate(`(() => {
       const field = document.querySelector("#architecture-element-name");
       field.focus();
       for (const value of ["T", "Te", "Test controller commercial edit"]) {
-        field.value = value;
+        field.innerHTML = value;
         field.dispatchEvent(new Event("input", { bubbles: true }));
-        if (document.activeElement !== field || field.value !== value) return false;
+        if (document.activeElement !== field || field.textContent !== value) return false;
       }
       return true;
     })()`), "architecture inspector rebuilt or lost focus during text entry");
     await evaluate(`document.querySelector("#architecture-element-name").dispatchEvent(new Event("change", { bubbles: true }))`);
-    assert(await evaluate(`document.querySelector("#architecture-outline").textContent.includes("Test controller commercial edit")`), "architecture inspector edit did not commit to the model outline");
+    assert(await evaluate(`activeArchitectureDiagram().elements.some(item => item.name === "Test controller commercial edit")`), "architecture inspector edit did not commit to the model");
+    assert(await evaluate(`document.querySelector("#architecture-element-name").isContentEditable && document.querySelector("#architecture-element-docs").isContentEditable`), "diagram title and documentation fields are not rich-text editors");
+    assert(await evaluate(`Array.from(document.querySelector(".keynote-size-menu").options).map(item => item.textContent).join(",")`) === "Small,Medium,Large,Extra Large", "Keynote-style text size presets are missing");
+    await evaluate(`(() => { const field = document.querySelector("#architecture-element-name"); field.innerHTML = '<font size="7" face="Georgia" color="#112233">Presentation title</font>'; field.dispatchEvent(new Event("input", { bubbles: true })); field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    assert(await evaluate(`(() => { const item = activeArchitectureDiagram().elements.find(element => element.name === "Presentation title"); return item?.richText?.html.includes('size="7"') && item.richText.html.includes('face="Georgia"'); })()`), "Keynote-style rich formatting was not retained in the diagram model");
   });
 
   await test("native architecture canvas drags shapes with pointer interaction", async () => {
@@ -1299,6 +1389,92 @@ behavior "stop-transition" for MONITORING --> SAFE {
       return Boolean(movedSmoothly && otherStayedPut && viewBoxBefore === viewBoxDuringDrag && sourceIsSemantic && document.querySelector("#architecture-stage .uml-node[data-id='" + id + "']"));
     })()`);
     assert(moved, "architecture shape drag moved the wrong visual target or shifted the canvas viewport");
+  });
+
+  await test("architecture shapes resize from eight handles with snapping and persistence", async () => {
+    const resizeResult = JSON.parse(await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram();
+      const element = diagram.elements.find(item => item.kind !== "package");
+      if (!element) return JSON.stringify({ passed: false, reason: "missing element" });
+      diagram.view.style.snapToGrid = true; diagram.view.style.gridSize = 10;
+      setArchitectureElementSelection([element.id], element.id); renderArchitecture();
+      const handle = document.querySelector('#architecture-stage .selection-handle[data-element-id="' + element.id + '"][data-resize-handle="se"]');
+      if (!handle) return JSON.stringify({ passed: false, reason: "missing handle", selection: architectureSelectedId, count: document.querySelectorAll(".selection-handle").length });
+      const box = handle.getBoundingClientRect(); const startX = box.left + box.width / 2; const startY = box.top + box.height / 2;
+      const before = { width: element.view.width, height: element.view.height };
+      handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 81, clientX: startX, clientY: startY }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 81, clientX: startX + 63, clientY: startY + 47 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 81, clientX: startX + 63, clientY: startY + 47 }));
+      const updated = activeArchitectureDiagram().elements.find(item => item.id === element.id);
+      const reparsed = parseArchitectureDsl(document.querySelector("#plantuml-source").value, activeArchitectureDiagram()).elements.find(item => item.taggedValues.alias === updated.taggedValues.alias);
+      const passed = updated.view.width > before.width + 30 && updated.view.height > before.height + 20 && (updated.view.x + updated.view.width) % 10 === 0 && (updated.view.y + updated.view.height) % 10 === 0 && reparsed.view.width === updated.view.width && reparsed.view.height === updated.view.height;
+      return JSON.stringify({ passed, before, after: updated.view, reparsed: reparsed?.view, sourceHasMetadata: document.querySelector("#plantuml-source").value.includes("@asasbits.element") });
+    })()`));
+    assert(resizeResult.passed, `shape resize handles did not resize, snap, and persist the selected element: ${JSON.stringify(resizeResult)}`);
+    const boundaryResize = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const element = diagram.elements.find(item => item.kind !== "package");
+      setArchitectureElementSelection([element.id], element.id); renderArchitecture();
+      const boundary = document.querySelector('#architecture-stage .resize-boundary-handle[data-element-id="' + element.id + '"][data-resize-handle="e"]');
+      if (!boundary) return false;
+      const box = boundary.getBoundingClientRect(); const x = box.left + box.width / 2; const y = box.top + box.height / 2; const before = element.view.width;
+      boundary.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 82, clientX: x, clientY: y }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 82, clientX: x + 50, clientY: y }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 82, clientX: x + 50, clientY: y }));
+      return activeArchitectureDiagram().elements.find(item => item.id === element.id).view.width >= before + 40;
+    })()`);
+    assert(boundaryResize, "dragging the selected shape boundary did not resize the shape");
+  });
+
+  await test("architecture supports mixed multi-selection, batch alignment, and rich text shapes", async () => {
+    const result = JSON.parse(await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram();
+      const shapes = diagram.elements.filter(item => item.kind !== "package").slice(0, 2);
+      if (shapes.length < 2) return JSON.stringify({ passed: false, reason: "missing shapes" });
+      let relationship = diagram.relationships.find(item => item.source === shapes[0].id && item.target === shapes[1].id);
+      if (!relationship) { relationship = createRelationship("arrow", shapes[0].id, shapes[1].id, "mixed"); diagram.relationships.push(relationship); }
+      const text = createElement("text", "Rich note", shapes[0].view.x, shapes[0].view.y + 180); text.richText = sanitizeDiagramRichText("<strong>Rich</strong> note"); text.properties.body = text.richText.plainText; diagram.elements.push(text); diagram.modelElementIds.push(text.id);
+      setArchitectureElementSelection([shapes[0].id, shapes[1].id, "edge:" + relationship.id], shapes[0].id); syncArchitectureContext(diagram); persistState(); renderArchitecture();
+      document.querySelector('[data-align="left"]').click();
+      const current = activeArchitectureDiagram(); const aligned = shapes.map(shape => current.elements.find(item => item.id === shape.id));
+      return JSON.stringify({ passed: aligned[0].view.x === aligned[1].view.x && document.querySelectorAll("#architecture-stage .uml-edge-selection").length >= 1 && Boolean(document.querySelector('#architecture-stage .uml-node[data-id="' + text.id + '"] foreignObject')) && document.querySelector("#architecture-inspector").textContent.includes("connectors") });
+    })()`));
+    assert(result.passed, `mixed selection, alignment, or rich text rendering failed: ${JSON.stringify(result)}`);
+  });
+
+  await test("connector selection and perimeter attachment behave like draw.io", async () => {
+    const result = JSON.parse(await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const [source, target] = diagram.elements.filter(item => item.kind !== "package").slice(0, 2);
+      if (!source || !target) return JSON.stringify({ passed: false, reason: "missing shapes" });
+      const first = createRelationship("arrow", source.id, target.id, "first"); const second = createRelationship("dependency", source.id, target.id, "second"); diagram.relationships.push(first, second); syncArchitectureContext(diagram); renderArchitecture();
+      document.querySelector('#architecture-stage .uml-edge[data-id="' + first.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); document.querySelector('#architecture-stage .uml-edge[data-id="' + second.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      const ordinarySingle = selectedArchitectureRelationshipIds().length === 1 && selectedArchitectureRelationshipIds()[0] === second.id;
+      document.querySelector('#architecture-stage .uml-edge[data-id="' + first.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); const modifierMulti = selectedArchitectureRelationshipIds().length === 2;
+      setArchitectureElementSelection([]); renderArchitecture();
+      const node = document.querySelector('#architecture-stage .uml-node[data-id="' + target.id + '"]'); node.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 91 }));
+      const hoverGroup = document.querySelector('[data-connection-points-for="' + target.id + '"]'); const hoverPorts = hoverGroup.querySelectorAll(".hover-connection-handle").length;
+      const point = { x: target.view.x + target.view.width * .33, y: target.view.y + 1 }; const attachment = architectureConnectionTarget(point, source.id);
+      return JSON.stringify({ passed: ordinarySingle && modifierMulti && hoverGroup.classList.contains("is-visible") && hoverPorts === 28 && attachment.side === "top" && Math.abs(attachment.offset - .33) <= .02, ordinarySingle, modifierMulti, hoverPorts, attachment });
+    })()`));
+    assert(result.passed, `connector selection or perimeter attachment failed: ${JSON.stringify(result)}`);
+  });
+
+  await test("UML presets and basic arrows change line and endpoint notation", async () => {
+    const relationshipId = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const source = diagram.elements[0]; const target = diagram.elements.find(item => item.id !== source?.id);
+      if (!source || !target) return "";
+      const relationship = createRelationship("association", source.id, target.id, "notation test"); relationship.route.path = "straight";
+      diagram.relationships.push(relationship); architectureSelectedId = "edge:" + relationship.id; syncArchitectureContext(diagram); persistState(); renderArchitecture(); return relationship.id;
+    })()`);
+    assert(Boolean(relationshipId), "could not create the connector notation fixture");
+    await fill("#architecture-edge-kind", "generalization");
+    assert(await evaluate(`(() => { const rel = activeArchitectureDiagram().relationships.find(item => item.id === ${JSON.stringify(relationshipId)}); return rel.kind === "generalization" && rel.style.line === "solid" && rel.style.endMarker === "triangle" && Boolean(document.querySelector('#architecture-stage .uml-edge[data-id="' + rel.id + '"] .hollow-triangle')); })()`), "generalization did not apply its UML line and hollow triangle");
+    await fill("#architecture-edge-kind", "dependency");
+    assert(await evaluate(`(() => { const rel = activeArchitectureDiagram().relationships.find(item => item.id === ${JSON.stringify(relationshipId)}); const edge = document.querySelector('#architecture-stage .uml-edge[data-id="' + rel.id + '"]'); return rel.style.line === "dashed" && rel.style.endMarker === "openArrow" && edge.querySelector(".edge-path").hasAttribute("stroke-dasharray") && Boolean(edge.querySelector(".open-arrow")); })()`), "dependency did not change to a dashed open-arrow connector");
+    await fill("#architecture-edge-kind", "doubleArrow");
+    assert(await evaluate(`(() => { const rel = activeArchitectureDiagram().relationships.find(item => item.id === ${JSON.stringify(relationshipId)}); return rel.style.startMarker === "filledArrow" && rel.style.endMarker === "filledArrow" && document.querySelectorAll('#architecture-stage .uml-edge[data-id="' + rel.id + '"] .filled-arrow').length === 2; })()`), "basic double-ended arrow did not render both arrowheads");
+    await fill("#architecture-edge-start-marker", "openDiamond");
+    await fill("#architecture-edge-end-marker", "circle");
+    assert(await evaluate(`(() => { const edge = document.querySelector('#architecture-stage .uml-edge[data-id=${JSON.stringify(relationshipId)}]'); return Boolean(edge.querySelector(".openDiamond") && edge.querySelector("circle")); })()`), "independent start and end marker overrides were not rendered");
   });
 
   await test("native architecture canvas creates anchored connectors by dragging ports", async () => {
@@ -1729,7 +1905,7 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
 
   await test("blank workspace clears all preloaded worksheet data", async () => {
     await evaluate(`state = blankWorkspace(); save();`);
-    assert(await evaluate(`document.querySelector("#component-count").textContent`) === "0", "reset did not clear architecture components");
+    assert(await evaluate(`state.components.length`) === 0, "reset did not clear architecture components");
     await click('[data-view="fmea"]');
     assert(await count("#fmea-body tr") === 0, "reset did not clear FMEA rows");
     assert(await count("#hara-body tr") === 0, "reset did not clear HARA rows");
