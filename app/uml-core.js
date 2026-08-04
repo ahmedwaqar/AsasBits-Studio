@@ -6,24 +6,59 @@ export const UML_ELEMENT_KINDS = [
   "entity", "lifeline", "activation", "frame", "message", "activity",
   "activityObject", "activityFrame", "interruptibleRegion", "signalSend",
   "signalReceive", "guard", "decision", "merge", "start", "end",
-  "initialState", "finalState", "state", "forkJoin", "swimlane", "note"
+  "initialState", "finalState", "state", "compositeState", "choice", "junction", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "terminate", "forkJoin", "swimlane", "partition", "flowFinal", "expansionRegion", "actorLifeline", "combinedFragment", "gate", "note",
+  "rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"
 ];
 
 export const UML_PALETTE_GROUPS = [
   { name: "Structural", kinds: ["class", "abstractClass", "enumeration", "dataType", "object", "package", "component", "subsystem", "port", "deploymentNode", "artifact"] },
   { name: "Real-Time Software", kinds: ["process", "thread", "task", "executableSoftware"] },
   { name: "Use Case", kinds: ["actor", "useCase", "boundary", "control", "entity"] },
-  { name: "Sequence", kinds: ["lifeline", "activation", "frame", "message"] },
-  { name: "Activity", kinds: ["start", "activity", "activityObject", "decision", "merge", "forkJoin", "swimlane", "interruptibleRegion", "signalSend", "signalReceive", "guard", "activityFrame", "end"] },
-  { name: "State", kinds: ["initialState", "state", "finalState"] },
+  { name: "Sequence", kinds: ["actorLifeline", "lifeline", "activation", "combinedFragment", "gate", "frame", "note"] },
+  { name: "Activity", kinds: ["start", "activity", "activityObject", "decision", "merge", "forkJoin", "swimlane", "partition", "interruptibleRegion", "expansionRegion", "signalSend", "signalReceive", "guard", "activityFrame", "flowFinal", "end"] },
+  { name: "State", kinds: ["initialState", "state", "compositeState", "choice", "junction", "forkJoin", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "terminate", "finalState"] },
+  { name: "General", kinds: ["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"] },
   { name: "Annotation", kinds: ["note"] }
 ];
 
 export const UML_RELATIONSHIP_KINDS = [
-  "association", "dependency", "generalization", "realization", "aggregation",
+  "association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation",
   "composition", "include", "extend", "message", "controlFlow", "objectFlow",
   "interruptFlow", "interfaceConnector", "delegation"
+  , "transition", "synchronousMessage", "asynchronousMessage", "returnMessage", "createMessage", "destroyMessage",
+  "line", "arrow", "doubleArrow"
 ];
+
+export const UML_RELATIONSHIP_PRESETS = {
+  association: { line: "solid", startMarker: "none", endMarker: "none" },
+  directionalAssociation: { line: "solid", startMarker: "none", endMarker: "openArrow" },
+  dependency: { line: "dashed", startMarker: "none", endMarker: "openArrow" },
+  generalization: { line: "solid", startMarker: "none", endMarker: "triangle" },
+  realization: { line: "dashed", startMarker: "none", endMarker: "triangle" },
+  aggregation: { line: "solid", startMarker: "openDiamond", endMarker: "none" },
+  composition: { line: "solid", startMarker: "filledDiamond", endMarker: "none" },
+  include: { line: "dashed", startMarker: "none", endMarker: "openArrow" },
+  extend: { line: "dashed", startMarker: "none", endMarker: "openArrow" },
+  message: { line: "solid", startMarker: "none", endMarker: "filledArrow" },
+  synchronousMessage: { line: "solid", startMarker: "none", endMarker: "filledArrow" },
+  asynchronousMessage: { line: "solid", startMarker: "none", endMarker: "openArrow" },
+  returnMessage: { line: "dashed", startMarker: "none", endMarker: "openArrow" },
+  createMessage: { line: "solid", startMarker: "none", endMarker: "filledArrow" },
+  destroyMessage: { line: "solid", startMarker: "none", endMarker: "cross" },
+  controlFlow: { line: "solid", startMarker: "none", endMarker: "openArrow" },
+  objectFlow: { line: "solid", startMarker: "none", endMarker: "openArrow" },
+  interruptFlow: { line: "solid", startMarker: "none", endMarker: "openArrow" },
+  transition: { line: "solid", startMarker: "none", endMarker: "openArrow" },
+  interfaceConnector: { line: "solid", startMarker: "none", endMarker: "none" },
+  delegation: { line: "solid", startMarker: "none", endMarker: "openArrow" },
+  line: { line: "solid", startMarker: "none", endMarker: "none" },
+  arrow: { line: "solid", startMarker: "none", endMarker: "filledArrow" },
+  doubleArrow: { line: "solid", startMarker: "filledArrow", endMarker: "filledArrow" }
+};
+
+export function relationshipStylePreset(kind) {
+  return { ...(UML_RELATIONSHIP_PRESETS[kind] || UML_RELATIONSHIP_PRESETS.arrow) };
+}
 
 const now = () => new Date().toISOString();
 const id = (prefix) => `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
@@ -52,8 +87,11 @@ const DEFAULT_SHAPES = {
   initialState: [58, 58],
   finalState: [70, 70],
   state: [190, 84],
+  compositeState: [300, 210],
+  choice: [70, 70], junction: [44, 44], historyShallow: [62, 62], historyDeep: [62, 62], entryPoint: [44, 44], exitPoint: [44, 44], terminate: [54, 54],
   forkJoin: [190, 24],
   swimlane: [260, 320],
+  partition: [280, 360], flowFinal: [58, 58], expansionRegion: [340, 220], actorLifeline: [170, 300], combinedFragment: [360, 250], gate: [54, 54],
   package: [220, 130],
   component: [220, 104],
   subsystem: [300, 190],
@@ -66,7 +104,7 @@ const DEFAULT_SHAPES = {
   task: [220, 104],
   executableSoftware: [210, 116],
   note: [180, 110],
-  object: [190, 86]
+  object: [190, 86], rectangle: [180, 92], roundedRectangle: [180, 92], ellipse: [180, 92], circle: [96, 96], diamond: [120, 96], triangle: [120, 100], hexagon: [180, 92], parallelogram: [180, 92], cylinder: [170, 110], document: [180, 110], cloud: [190, 110], container: [320, 220], text: [180, 58], waypoint: [24, 24]
 };
 
 const DEFAULT_STEREOTYPES = {
@@ -117,6 +155,7 @@ export function createRelationship(kind, source, target, label = "") {
     label,
     endpoints: { sourceMultiplicity: "", targetMultiplicity: "", navigable: true, ownership: "none" },
     route: { points: [], labelOffset: { x: 0, y: -8 }, sourceSide: "", targetSide: "" },
+    style: { ...relationshipStylePreset(kind), width: 2, color: "#3c4658", rounded: true },
     validation: []
   };
 }
@@ -128,9 +167,10 @@ export function validateDiagram(diagram) {
   for (const element of diagram.elements || []) {
     if (!UML_ELEMENT_KINDS.includes(element.kind)) warnings.push({ elementId: element.id, message: `Unsupported UML element kind: ${element.kind}` });
     if (!element.name?.trim()) warnings.push({ elementId: element.id, message: "UML element should have a name" });
-    if (diagram.type === "sequence" && !["lifeline", "activation", "message", "frame", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Sequence diagrams should use lifelines, activations, messages, frames, and notes" });
+    if (diagram.type === "sequence" && !["actor", "actorLifeline", "lifeline", "activation", "combinedFragment", "gate", "frame", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Sequence diagrams should use lifelines, activations, fragments, gates, messages, and notes" });
     if (diagram.type === "component" && !["component", "subsystem", "process", "thread", "task", "executableSoftware", "port", "interfaceConnector", "package", "artifact", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Component diagrams should use structural or profiled real-time software elements, ports, interfaces, and annotations" });
-    if (diagram.type === "activity" && !["start", "end", "activity", "activityObject", "activityFrame", "interruptibleRegion", "signalSend", "signalReceive", "guard", "decision", "merge", "forkJoin", "swimlane", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Activity diagrams should use actions, objects, decisions, merges, fork/join bars, swimlanes, regions, signals, guards, notes, and start/end nodes" });
+    if (diagram.type === "activity" && !["start", "end", "flowFinal", "activity", "activityObject", "activityFrame", "interruptibleRegion", "expansionRegion", "signalSend", "signalReceive", "guard", "decision", "merge", "forkJoin", "swimlane", "partition", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "Activity diagrams should use actions, objects, decisions, merges, fork/join bars, partitions, regions, signals, guards, notes, and start/end nodes" });
+    if (diagram.type === "state" && !["initialState", "finalState", "state", "compositeState", "choice", "junction", "forkJoin", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "terminate", "note"].includes(element.kind)) warnings.push({ elementId: element.id, message: "State diagrams should use states, pseudostates, transitions, histories, entry/exit points, and notes" });
     if (diagram.type === "component" && element.kind === "component" && !element.stereotype && !element.view?.style?.showComponentIcon) warnings.push({ elementId: element.id, message: "Component shapes should include a <<component>> stereotype or component icon" });
   }
   for (const rel of diagram.relationships || []) {
@@ -141,9 +181,81 @@ export function validateDiagram(diagram) {
   return { status: warnings.length ? "warning" : "valid", warnings };
 }
 
+function layoutNestedPackageDiagram(diagram) {
+  const elements = diagram.elements || [];
+  const profile = diagram.view?.style?.renderProfile || {};
+  const byId = new Map(elements.map(element => [element.id, element]));
+  const children = new Map();
+  elements.forEach(element => {
+    if (!element.parentId || !byId.has(element.parentId)) return;
+    const siblings = children.get(element.parentId) || [];
+    siblings.push(element); children.set(element.parentId, siblings);
+  });
+  const sizes = new Map();
+  const layouts = new Map();
+  const measure = element => {
+    if (sizes.has(element.id)) return sizes.get(element.id);
+    const nested = children.get(element.id) || [];
+    if (element.kind !== "package" || !nested.length) {
+      const size = element.kind === "note" ? { width: 210, height: 105 } : element.kind === "component" ? { width: 170, height: 76 } : { width: Math.max(150, Number(element.view?.width) || 180), height: Math.max(70, Number(element.view?.height) || 92) };
+      sizes.set(element.id, size); return size;
+    }
+    const items = nested.map(child => ({ child, ...measure(child) }));
+    const gap = Math.max(16, Number(profile.nodeSpacing) || 24); const pad = Math.max(20, Math.round(gap * .85)); const header = 48;
+    const area = items.reduce((sum, item) => sum + (item.width + gap) * (item.height + gap), 0);
+    const packageChildren = items.filter(item => item.child.kind === "package").length;
+    const targetAspect = packageChildren >= 3 ? 6.2 : 2.8;
+    const targetWidth = Math.max(...items.map(item => item.width), Math.min(1900, Math.max(420, Math.sqrt(area * targetAspect))));
+    const rows = []; let row = []; let rowWidth = 0; let rowHeight = 0;
+    items.forEach(item => {
+      const nextWidth = row.length ? rowWidth + gap + item.width : item.width;
+      if (row.length && nextWidth > targetWidth) { rows.push({ items: row, width: rowWidth, height: rowHeight }); row = []; rowWidth = 0; rowHeight = 0; }
+      row.push(item); rowWidth += (row.length > 1 ? gap : 0) + item.width; rowHeight = Math.max(rowHeight, item.height);
+    });
+    if (row.length) rows.push({ items: row, width: rowWidth, height: rowHeight });
+    const contentWidth = Math.max(360, ...rows.map(item => item.width));
+    const contentHeight = rows.reduce((sum, item) => sum + item.height, 0) + Math.max(0, rows.length - 1) * gap;
+    const size = { width: contentWidth + pad * 2, height: header + contentHeight + pad };
+    sizes.set(element.id, size); layouts.set(element.id, { rows, pad, header, gap }); return size;
+  };
+  const place = (element, x, y, z = 1) => {
+    const size = measure(element); element.view.x = Math.round(x); element.view.y = Math.round(y); element.view.width = Math.round(size.width); element.view.height = Math.round(size.height); element.view.z = z;
+    const layout = layouts.get(element.id); if (!layout) return;
+    let rowY = y + layout.header;
+    layout.rows.forEach(row => {
+      let itemX = x + layout.pad;
+      row.items.forEach(item => { place(item.child, itemX, rowY, z + 1); itemX += item.width + layout.gap; });
+      rowY += row.height + layout.gap;
+    });
+  };
+  const roots = elements.filter(element => !element.parentId || !byId.has(element.parentId));
+  roots.forEach(measure);
+  roots.sort((left, right) => {
+    const leftSize = sizes.get(left.id); const rightSize = sizes.get(right.id);
+    return rightSize.width * rightSize.height - leftSize.width * leftSize.height;
+  });
+  const rootGap = Math.max(32, Number(profile.rankSpacing) || 46); const rootArea = roots.reduce((sum, root) => { const size = sizes.get(root.id); return sum + (size.width + rootGap) * (size.height + rootGap); }, 0);
+  const rootTargetWidth = Math.min(3800, Math.max(3000, Math.sqrt(rootArea * 6)));
+  let x = 70; let y = 70; let rowHeight = 0; let z = 1;
+  roots.forEach(root => {
+    const size = sizes.get(root.id);
+    if (x > 70 && x + size.width > rootTargetWidth) { x = 70; y += rowHeight + rootGap; rowHeight = 0; }
+    place(root, x, y, z++); x += size.width + rootGap; rowHeight = Math.max(rowHeight, size.height);
+  });
+  diagram.relationships.forEach(relationship => {
+    relationship.route ||= {}; relationship.route.points = []; relationship.route.labelOffset = { x: 0, y: -12 };
+    relationship.route.path = profile.lineType || (relationship.kind === "dependency" ? "curved" : "rounded-orthogonal");
+    relationship.style ||= {}; relationship.style.rounded = true;
+  });
+  return diagram;
+}
+
 export function applyAutoLayout(diagram, mode = "layered") {
   const next = structuredClone(diagram);
   const elements = next.elements || [];
+  const profile = next.view?.style?.renderProfile || {};
+  const nodeSpacing = Math.max(16, Number(profile.nodeSpacing) || 32);
+  const rankSpacing = Math.max(36, Number(profile.rankSpacing) || 70);
   const incoming = new Map(elements.map((el) => [el.id, 0]));
   const outgoing = new Map(elements.map((el) => [el.id, 0]));
   for (const rel of next.relationships || []) {
@@ -159,33 +271,19 @@ export function applyAutoLayout(diagram, mode = "layered") {
   if (["layered", "layered-tb", "hierarchical"].includes(mode)) {
     const layers = buildLayers(ordered, next.relationships || []);
     layers.forEach((layer, row) => layer.forEach((el, col) => {
-      el.view.x = 120 + col * 280;
-      el.view.y = 110 + row * 185;
+      el.view.x = 120 + col * (220 + nodeSpacing);
+      el.view.y = 110 + row * (115 + rankSpacing);
       el.view.z = row * 100 + col;
     }));
   } else if (["left-right", "layered-lr", "service-flow"].includes(mode)) {
     const layers = buildLayers(ordered, next.relationships || []);
     layers.forEach((layer, col) => layer.forEach((el, row) => {
-      el.view.x = 120 + col * 300;
-      el.view.y = 110 + row * 170;
+      el.view.x = 120 + col * (230 + rankSpacing);
+      el.view.y = 110 + row * (110 + nodeSpacing);
       el.view.z = col * 100 + row;
     }));
-  } else if (mode === "c4-nested") {
-    const containers = ordered.filter((el) => ["package", "subsystem", "component", "deploymentNode"].includes(el.kind));
-    const leaves = ordered.filter((el) => !containers.includes(el));
-    containers.forEach((el, i) => {
-      el.view.x = 80 + (i % 2) * 470;
-      el.view.y = 80 + Math.floor(i / 2) * 330;
-      el.view.width = Math.max(el.view.width, 390);
-      el.view.height = Math.max(el.view.height, 250);
-      el.view.z = i;
-    });
-    leaves.forEach((el, i) => {
-      const parent = containers[i % Math.max(1, containers.length)];
-      el.view.x = parent ? parent.view.x + 35 + (i % 2) * 180 : 140 + (i % 3) * 230;
-      el.view.y = parent ? parent.view.y + 72 + Math.floor(i / 2) * 105 : 140 + Math.floor(i / 3) * 150;
-      el.view.z = 100 + i;
-    });
+  } else if (["c4-nested", "plantuml-nested"].includes(mode)) {
+    layoutNestedPackageDiagram(next);
   } else if (mode === "radial") {
     const hub = ordered.reduce((best, el) => ((incoming.get(el.id) || 0) + (outgoing.get(el.id) || 0)) > ((incoming.get(best.id) || 0) + (outgoing.get(best.id) || 0)) ? el : best, ordered[0]);
     const cx = 520;
@@ -213,7 +311,15 @@ export function applyAutoLayout(diagram, mode = "layered") {
   } else {
     placeGrid(mode === "compact" ? 3 : 2, mode === "compact" ? 220 : 270, mode === "compact" ? 150 : 190);
   }
-  next.relationships.forEach((rel) => {
+  if (profile.direction === "RL" && ["left-right", "layered-lr", "service-flow"].includes(mode)) {
+    const right = Math.max(...elements.map(element => element.view.x + element.view.width));
+    elements.forEach(element => { element.view.x = right - element.view.x - element.view.width + 120; });
+  }
+  if (profile.direction === "BT" && ["layered", "layered-tb", "hierarchical"].includes(mode)) {
+    const bottom = Math.max(...elements.map(element => element.view.y + element.view.height));
+    elements.forEach(element => { element.view.y = bottom - element.view.y - element.view.height + 110; });
+  }
+  if (!["c4-nested", "plantuml-nested"].includes(mode)) next.relationships.forEach((rel) => {
     rel.route = { points: [], labelOffset: { x: 0, y: -10 } };
   });
   next.view.style.layoutMode = mode;
@@ -294,15 +400,54 @@ function boundaryPoint(el, toward) {
   };
 }
 
-function sidePoint(el, side) {
+function polygonRayPoint(el, side, position, points) {
+  const { width, height, x, y } = el.view;
+  const origin = { x: width / 2, y: height / 2 };
+  const target = side === "top" ? { x: width * position, y: 0 } : side === "right" ? { x: width, y: height * position } : side === "bottom" ? { x: width * position, y: height } : { x: 0, y: height * position };
+  const ray = { x: target.x - origin.x, y: target.y - origin.y };
+  const cross = (a, b) => a.x * b.y - a.y * b.x;
+  let nearest = null;
+  points.forEach((point, index) => {
+    const next = points[(index + 1) % points.length]; const segment = { x: next.x - point.x, y: next.y - point.y }; const denominator = cross(ray, segment);
+    if (Math.abs(denominator) < 1e-8) return;
+    const delta = { x: point.x - origin.x, y: point.y - origin.y };
+    const distance = cross(delta, segment) / denominator; const along = cross(delta, ray) / denominator;
+    if (distance >= 0 && along >= 0 && along <= 1 && (nearest === null || distance < nearest)) nearest = distance;
+  });
+  const distance = nearest ?? 1;
+  return { x: x + origin.x + ray.x * distance, y: y + origin.y + ray.y * distance };
+}
+
+export function elementSidePoint(el, side, offset = 0.5) {
   const { x, y, width, height } = el.view;
+  const position = Math.max(0, Math.min(1, Number(offset) || 0.5));
   if (el.kind === "interfaceConnector") return { x: side === "right" ? x + width - 4 : x + 4, y: y + height / 2 };
-  if (side === "top") return { x: x + width / 2, y };
-  if (side === "right") return { x: x + width, y: y + height / 2 };
-  if (side === "bottom") return { x: x + width / 2, y: y + height };
-  if (side === "left") return { x, y: y + height / 2 };
+  if (["ellipse", "circle", "cloud", "useCase"].includes(el.kind)) {
+    const origin = { x: width / 2, y: height / 2 };
+    const target = side === "top" ? { x: width * position, y: 0 } : side === "right" ? { x: width, y: height * position } : side === "bottom" ? { x: width * position, y: height } : { x: 0, y: height * position };
+    const dx = target.x - origin.x; const dy = target.y - origin.y; const rx = Math.max(1, width / 2 - 3); const ry = Math.max(1, height / 2 - 3);
+    const scale = 1 / Math.sqrt((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry));
+    return { x: x + origin.x + dx * scale, y: y + origin.y + dy * scale };
+  }
+  let polygon = null;
+  if (["diamond", "decision", "choice"].includes(el.kind)) polygon = [{ x: width / 2, y: 2 }, { x: width - 2, y: height / 2 }, { x: width / 2, y: height - 2 }, { x: 2, y: height / 2 }];
+  if (el.kind === "triangle") polygon = [{ x: width / 2, y: 2 }, { x: width - 2, y: height - 2 }, { x: 2, y: height - 2 }];
+  if (el.kind === "hexagon") polygon = [{ x: width * .18, y: 2 }, { x: width * .82, y: 2 }, { x: width - 2, y: height / 2 }, { x: width * .82, y: height - 2 }, { x: width * .18, y: height - 2 }, { x: 2, y: height / 2 }];
+  if (el.kind === "parallelogram") polygon = [{ x: width * .15, y: 2 }, { x: width - 2, y: 2 }, { x: width * .85, y: height - 2 }, { x: 2, y: height - 2 }];
+  if (el.kind === "package") {
+    const tabWidth = Math.max(82, Math.min(width * .42, String(el.name || "").length * 7.4 + 28));
+    polygon = [{ x: 0, y: 0 }, { x: tabWidth, y: 0 }, { x: tabWidth + 14, y: 26 }, { x: width, y: 26 }, { x: width, y: height }, { x: 0, y: height }];
+  }
+  if (el.kind === "deploymentNode") polygon = [{ x: 18, y: 0 }, { x: width, y: 0 }, { x: width, y: height - 18 }, { x: width - 18, y: height }, { x: 0, y: height }, { x: 0, y: 18 }];
+  if (polygon) return polygonRayPoint(el, side, position, polygon);
+  if (side === "top") return { x: x + width * position, y };
+  if (side === "right") return { x: x + width, y: y + height * position };
+  if (side === "bottom") return { x: x + width * position, y: y + height };
+  if (side === "left") return { x, y: y + height * position };
   return center(el);
 }
+
+const sidePoint = elementSidePoint;
 
 function sideToward(el, toward) {
   const c = center(el);
@@ -411,19 +556,67 @@ function relationshipGeometry(rel, byId) {
   const source = byId.get(rel.source);
   const target = byId.get(rel.target);
   if (!source || !target) return null;
-  const sourceSide = rel.route?.sourceSide || sideToward(source, center(target));
-  const targetSide = rel.route?.targetSide || sideToward(target, center(source));
-  const start = sidePoint(source, sourceSide);
-  const end = sidePoint(target, targetSide);
-  const points = orthogonalPoints(start, end, sourceSide, targetSide);
-  return { start, end, sourceSide, targetSide, points, path: roundedPath(points) };
+  const sourceAnchor = rel.route?.sourceAnchor || { side: rel.route?.sourceSide || sideToward(source, center(target)), offset: 0.5 };
+  const targetAnchor = rel.route?.targetAnchor || { side: rel.route?.targetSide || sideToward(target, center(source)), offset: 0.5 };
+  const sourceSide = sourceAnchor.side || sideToward(source, center(target));
+  const targetSide = targetAnchor.side || sideToward(target, center(source));
+  const start = sidePoint(source, sourceSide, sourceAnchor.offset);
+  const end = sidePoint(target, targetSide, targetAnchor.offset);
+  const manual = Array.isArray(rel.route?.points) ? rel.route.points : [];
+  const routeKind = rel.route?.path || "orthogonal";
+  const points = manual.length ? [start, ...manual, end] : routeKind === "straight" || routeKind === "curved" ? [start, end] : orthogonalPoints(start, end, sourceSide, targetSide);
+  const path = routeKind === "curved" ? `M ${start.x} ${start.y} Q ${(start.x + end.x) / 2} ${Math.min(start.y, end.y) - Math.max(40, Math.abs(end.x - start.x) * .12)} ${end.x} ${end.y}` : routeKind === "rounded-orthogonal" || rel.style?.rounded !== false ? roundedPath(points) : `M ${points.map(point => `${point.x} ${point.y}`).join(" L ")}`;
+  return { start, end, sourceSide, targetSide, points, path };
 }
 
-function renderRelationship(rel, byId) {
+function segmentIntersection(a, b, c, d) {
+  const ab = { x: b.x - a.x, y: b.y - a.y }; const cd = { x: d.x - c.x, y: d.y - c.y };
+  const denominator = ab.x * cd.y - ab.y * cd.x;
+  if (Math.abs(denominator) < .0001) return null;
+  const ac = { x: c.x - a.x, y: c.y - a.y };
+  const t = (ac.x * cd.y - ac.y * cd.x) / denominator; const u = (ac.x * ab.y - ac.y * ab.x) / denominator;
+  if (t <= .04 || t >= .96 || u <= .04 || u >= .96) return null;
+  return { x: a.x + ab.x * t, y: a.y + ab.y * t, dx: ab.x, dy: ab.y };
+}
+
+function relationshipJumps(relationships, byId) {
+  const geometries = relationships.map(rel => relationshipGeometry(rel, byId));
+  return relationships.map((rel, index) => {
+    if (rel.style?.jump === "none" || rel.route?.path === "curved" || !geometries[index]) return [];
+    const jumps = []; const points = geometries[index].points;
+    for (let earlier = 0; earlier < index; earlier++) {
+      const other = relationships[earlier]; const otherGeometry = geometries[earlier];
+      if (!otherGeometry || other.route?.path === "curved" || [other.source, other.target].includes(rel.source) || [other.source, other.target].includes(rel.target)) continue;
+      for (let segment = 1; segment < points.length; segment++) for (let otherSegment = 1; otherSegment < otherGeometry.points.length; otherSegment++) {
+        const crossing = segmentIntersection(points[segment - 1], points[segment], otherGeometry.points[otherSegment - 1], otherGeometry.points[otherSegment]);
+        if (crossing && !jumps.some(item => Math.hypot(item.x - crossing.x, item.y - crossing.y) < 8)) jumps.push(crossing);
+      }
+    }
+    return jumps;
+  });
+}
+
+function renderConnectorJumps(jumps, rel, background) {
+  const color = rel.style?.color || "#3c4658"; const width = Number(rel.style?.width) || 2; const kind = rel.style?.jump || "arc";
+  return jumps.map(({ x, y, dx, dy }) => {
+    const length = Math.hypot(dx, dy) || 1; const ux = dx / length; const uy = dy / length; const px = -uy; const py = ux; const radius = 7;
+    const start = { x: x - ux * radius, y: y - uy * radius }; const end = { x: x + ux * radius, y: y + uy * radius };
+    const gap = `<path class="connector-jump connector-jump-gap" d="M ${start.x} ${start.y} L ${end.x} ${end.y}" fill="none" stroke="${esc(background)}" stroke-width="${Math.max(width + 5, 7)}" stroke-linecap="round" pointer-events="none"/>`;
+    if (kind === "gap") return gap;
+    const crest = { x: x + px * radius, y: y + py * radius };
+    return `${gap}<path class="connector-jump connector-jump-arc" d="M ${start.x} ${start.y} Q ${crest.x} ${crest.y} ${end.x} ${end.y}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linecap="round" pointer-events="none"/>`;
+  }).join("");
+}
+
+function renderRelationship(rel, byId, jumps = [], background = "#f8fafc", portableText = false) {
   const geometry = relationshipGeometry(rel, byId);
   if (!geometry) return "";
   const { start: a, end: b, points, path } = geometry;
-  const dash = ["realization", "include", "extend", "objectFlow"].includes(rel.kind) ? `stroke-dasharray="7 6"` : rel.kind === "dependency" ? `stroke-dasharray="2 6" stroke-linecap="round"` : "";
+  const preset = relationshipStylePreset(rel.kind);
+  const lineStyle = rel.style?.line || preset.line;
+  const dash = lineStyle === "dashed" ? `stroke-dasharray="7 6"` : lineStyle === "dotted" ? `stroke-dasharray="2 6" stroke-linecap="round"` : "";
+  const color = rel.style?.color || "#3c4658";
+  const width = Number(rel.style?.width) || 2;
   const relClass = rel.kind === "dependency" ? "uml-dependency" : rel.kind === "interfaceConnector" ? "uml-interface-link" : "";
   const midpoint = pathMidpoint(points);
   const interfaceMidpoint = rel.kind === "interfaceConnector" ? pathMidpointGeometry(points) : null;
@@ -431,21 +624,28 @@ function renderRelationship(rel, byId) {
   const interfaceLabelDistance = interfaceMidpoint && Math.abs(Math.sin(interfaceAngle)) > 0.7 ? 62 : 26;
   const labelX = interfaceMidpoint ? interfaceMidpoint.x + Math.sin(interfaceAngle) * interfaceLabelDistance : midpoint.x + (rel.route?.labelOffset?.x || 0);
   const labelY = interfaceMidpoint ? interfaceMidpoint.y - Math.cos(interfaceAngle) * interfaceLabelDistance : midpoint.y + (rel.route?.labelOffset?.y || -8);
-  const cap = renderConnectorCap(rel.kind, points.at(-2) || a, b);
+  const startMarker = rel.style?.startMarker && rel.style.startMarker !== "auto" ? rel.style.startMarker : preset.startMarker;
+  const endMarker = rel.style?.endMarker && rel.style.endMarker !== "auto" ? rel.style.endMarker : preset.endMarker;
+  const startCap = renderConnectorCap(startMarker, points[1] || b, a, color);
+  const endCap = renderConnectorCap(endMarker, points.at(-2) || a, b, color);
   const interrupt = rel.kind === "interruptFlow" ? renderInterruptZigZag(a, b) : "";
   const interfaceAssembly = rel.kind === "interfaceConnector" ? renderInterfaceAssembly(points) : "";
+  const label = rel.label || (rel.kind === "interfaceConnector" ? "interface" : "");
+  const richLabel = !portableText && rel.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(rel.richText.html)
+    ? `<foreignObject x="${labelX - 80}" y="${labelY - 29}" width="160" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="background:rgba(255,255,255,.9);border-radius:4px;box-sizing:border-box;color:${esc(rel.style?.text || "#334155")};font-family:${esc(rel.style?.fontFamily || "Inter,Arial,sans-serif")};font-size:${Number(rel.style?.fontSize) || 12}px;line-height:1.25;overflow:hidden;padding:3px 5px;text-align:center">${rel.richText.html}</div></foreignObject>` : "";
   return `<g class="uml-edge ${relClass}" data-id="${esc(rel.id)}">
     <path class="edge-hit" d="${path}" fill="none" stroke="transparent" stroke-width="16"/>
-    <path class="edge-path" d="${path}" fill="none" stroke="#3c4658" stroke-width="2" stroke-linejoin="round" ${dash}/>
+    <path class="edge-path" d="${path}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linejoin="round" ${dash}/>
+    ${renderConnectorJumps(jumps, rel, background)}
     ${interfaceAssembly}
-    ${cap}
+    ${startCap}
+    ${endCap}
     ${interrupt}
-    <rect class="edge-label-bg" x="${labelX - 48}" y="${labelY - 15}" width="96" height="22" rx="4" fill="#ffffff" opacity=".88"/>
-    <text x="${labelX}" y="${labelY}" text-anchor="middle" class="edge-label">${esc(rel.label || (rel.kind === "interfaceConnector" ? "interface" : rel.kind))}</text>
+    ${richLabel || (label ? `<rect class="edge-label-bg" x="${labelX - 48}" y="${labelY - 15}" width="96" height="22" rx="4" fill="#ffffff" opacity=".88"/><text x="${labelX}" y="${labelY}" text-anchor="middle" class="edge-label">${esc(label)}</text>` : "")}
   </g>`;
 }
 
-function renderConnectorCap(kind, start, end) {
+function renderConnectorCap(kind, start, end, color = "#3c4658") {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const len = Math.hypot(dx, dy) || 1;
@@ -459,24 +659,30 @@ function renderConnectorCap(kind, start, end) {
   });
   const p1 = point(18, 8);
   const p2 = point(18, -8);
-  if (["dependency", "include", "extend", "controlFlow", "objectFlow", "interruptFlow"].includes(kind)) {
-    return `<path class="connector-cap open-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y}" fill="none" stroke="#3c4658" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if (kind === "none") return "";
+  if (kind === "openArrow") {
+    return `<path class="connector-cap open-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y}" fill="none" stroke="${esc(color)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
   }
-  if (["generalization", "realization"].includes(kind)) {
+  if (kind === "triangle") {
     const base = point(20, 0);
     const t1 = point(22, 10);
     const t2 = point(22, -10);
-    return `<path class="connector-cap hollow-triangle" d="M ${end.x} ${end.y} L ${t1.x} ${t1.y} L ${t2.x} ${t2.y} Z" fill="#fff" stroke="#3c4658" stroke-width="2" stroke-linejoin="round"/><line x1="${base.x}" y1="${base.y}" x2="${end.x}" y2="${end.y}" stroke="#3c4658" stroke-width="2" opacity="0"/>`;
+    return `<path class="connector-cap hollow-triangle" d="M ${end.x} ${end.y} L ${t1.x} ${t1.y} L ${t2.x} ${t2.y} Z" fill="#fff" stroke="${esc(color)}" stroke-width="2" stroke-linejoin="round"/><line x1="${base.x}" y1="${base.y}" x2="${end.x}" y2="${end.y}" stroke="${esc(color)}" stroke-width="2" opacity="0"/>`;
   }
-  if (["aggregation", "composition"].includes(kind)) {
+  if (["openDiamond", "filledDiamond"].includes(kind)) {
     const d1 = point(12, 8);
     const d2 = point(24, 0);
     const d3 = point(12, -8);
-    const fill = kind === "composition" ? "#3c4658" : "#fff";
-    return `<path class="connector-cap ${kind}" d="M ${end.x} ${end.y} L ${d1.x} ${d1.y} L ${d2.x} ${d2.y} L ${d3.x} ${d3.y} Z" fill="${fill}" stroke="#3c4658" stroke-width="2" stroke-linejoin="round"/>`;
+    const fill = kind === "filledDiamond" ? color : "#fff";
+    return `<path class="connector-cap ${kind}" d="M ${end.x} ${end.y} L ${d1.x} ${d1.y} L ${d2.x} ${d2.y} L ${d3.x} ${d3.y} Z" fill="${esc(fill)}" stroke="${esc(color)}" stroke-width="2" stroke-linejoin="round"/>`;
   }
-  if (kind === "directionalAssociation" || kind === "message") {
-    return `<path class="connector-cap open-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y}" fill="none" stroke="#3c4658" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if (kind === "filledArrow") {
+    return `<path class="connector-cap filled-arrow" d="M ${p1.x} ${p1.y} L ${end.x} ${end.y} L ${p2.x} ${p2.y} Z" fill="${esc(color)}" stroke="${esc(color)}" stroke-width="2" stroke-linejoin="round"/>`;
+  }
+  if (kind === "circle") return `<circle cx="${end.x}" cy="${end.y}" r="7" fill="#fff" stroke="${esc(color)}" stroke-width="2"/>`;
+  if (kind === "cross") {
+    const c1 = point(8, 8); const c2 = point(8, -8); const c3 = point(-8, 8); const c4 = point(-8, -8);
+    return `<path class="connector-cap cross" d="M ${c1.x} ${c1.y} L ${c4.x} ${c4.y} M ${c2.x} ${c2.y} L ${c3.x} ${c3.y}" fill="none" stroke="${esc(color)}" stroke-width="2.5"/>`;
   }
   return "";
 }
@@ -487,15 +693,25 @@ function renderInterruptZigZag(start, end) {
   return `<path class="interrupt-zigzag" d="M ${midX - 18} ${midY - 10} L ${midX - 6} ${midY + 10} L ${midX + 6} ${midY - 10} L ${midX + 18} ${midY + 10}" fill="none" stroke="#b42318" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
 }
 
-function renderElement(el) {
+function renderElement(el, portableText = false) {
   const { x, y, width: w, height: h } = el.view;
   const name = esc(el.name);
-  const stereo = el.stereotype ? `&laquo;${esc(el.stereotype)}&raquo;` : "";
+  const stereo = el.view?.style?.hideStereotype ? "" : el.stereotype ? `«${esc(el.stereotype)}»` : "";
   const textScale = Number(el.view?.style?.textScale || 1);
-  const textVars = `--title-size:${Math.round(14 * textScale * 10) / 10}px;--member-size:${Math.round(12 * textScale * 10) / 10}px;--stereo-size:${Math.round(11 * textScale * 10) / 10}px`;
+  const visual = { fill: "#ffffff", stroke: "#233044", text: "#172033", opacity: 1, strokeWidth: 2, cornerRadius: 4, ...(el.view?.style || {}) };
+  const surface = `fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 2}" opacity="${Number(visual.opacity) || 1}"`;
+  const fontSize = Number(visual.fontSize) || Math.round(14 * textScale * 10) / 10;
+  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
+  const externalRichLabel = (portableText || !generalKinds.has(el.kind)) && Boolean(el.richText?.html || el.stereotypeRichText?.plainText || el.documentationRichText?.plainText);
+  const textVars = `--title-size:${fontSize}px;--member-size:${Math.max(8, fontSize - 2)}px;--stereo-size:${Math.max(8, fontSize - 3)}px;--label-opacity:${externalRichLabel ? 0 : 1};color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-weight:${esc(visual.fontWeight || 700)};font-style:${esc(visual.fontStyle || "normal")};text-decoration:${esc(visual.textDecoration || "none")}`;
   const titleText = truncateText(el.name, maxCharsFor(w - 16, textScale, 8));
   const body = textLines(el.properties?.body || "");
   const centeredBody = (centerY, maxLines = 2) => textBlock(body.length ? body : [titleText], { x: w / 2, y: centerY, width: w - 18, className: "node-title", anchor: "middle", lineHeight: Math.max(15, 17 * textScale), maxLines, textScale });
+  const hasRichName = el.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.richText.html);
+  const hasShapeDetails = el.kind !== "text" && Boolean(el.stereotypeRichText?.plainText || el.documentationRichText?.plainText);
+  const richBody = !portableText && (hasRichName || hasShapeDetails)
+    ? '<foreignObject x="6" y="4" width="' + Math.max(1, w - 12) + '" height="' + Math.max(1, h - 8) + '"><div xmlns="http://www.w3.org/1999/xhtml" class="shape-rich-label" style="box-sizing:border-box;color:' + esc(visual.text) + ';font-family:' + esc(visual.fontFamily || "Inter,Arial,sans-serif") + ';font-size:' + fontSize + 'px;text-align:' + esc(visual.textAlign || "center") + ';height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:' + (visual.verticalAlign === "top" ? "flex-start" : visual.verticalAlign === "bottom" ? "flex-end" : "center") + '">' + (el.stereotypeRichText?.plainText ? '<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«' + el.stereotypeRichText.html + '»</div>' : '') + '<div class="shape-rich-name" style="font-weight:700">' + (el.richText?.html || esc(el.name)) + '</div>' + (el.kind !== "text" && el.documentationRichText?.plainText ? '<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">' + el.documentationRichText.html + '</div>' : '') + '</div></foreignObject>'
+    : "";
   const drawCompartment = (top = 42) => {
     const attrs = el.properties?.attributes || [];
     const ops = el.properties?.operations || [];
@@ -504,13 +720,44 @@ function renderElement(el) {
     const attrMax = Math.max(0, Math.min(attrs.length, Math.floor(available * 0.48 / lineHeight)));
     const divider = Math.min(h - 34, top + 14 + attrMax * lineHeight);
     const opMax = Math.max(0, Math.floor((h - divider - 14) / lineHeight));
+    const richAttrs = !portableText && (el.properties?.attributesRichText || []).some(value => value?.html && value.html !== esc(value.plainText));
+    const richOps = !portableText && (el.properties?.operationsRichText || []).some(value => value?.html && value.html !== esc(value.plainText));
     return `
       <line x1="0" y1="${top}" x2="${w}" y2="${top}" stroke="#233044" stroke-width="1.5"/>
-      ${textBlock(attrs, { x: 12, y: top + lineHeight, width: w - 24, lineHeight, maxLines: attrMax, textScale })}
+      ${richAttrs ? `<foreignObject x="10" y="${top + 5}" width="${w - 20}" height="${Math.max(1, divider - top - 8)}"><div xmlns="http://www.w3.org/1999/xhtml" style="font:12px Inter,Arial,sans-serif;overflow:hidden">${el.properties.attributesRichText.map(value => `<div>${value.html}</div>`).join("")}</div></foreignObject>` : textBlock(attrs, { x: 12, y: top + lineHeight, width: w - 24, lineHeight, maxLines: attrMax, textScale })}
       <line x1="0" y1="${divider}" x2="${w}" y2="${divider}" stroke="#233044" stroke-width="1.2"/>
-      ${textBlock(ops, { x: 12, y: divider + lineHeight, width: w - 24, lineHeight, maxLines: opMax, textScale })}
+      ${richOps ? `<foreignObject x="10" y="${divider + 5}" width="${w - 20}" height="${Math.max(1, h - divider - 8)}"><div xmlns="http://www.w3.org/1999/xhtml" style="font:12px Inter,Arial,sans-serif;overflow:hidden">${el.properties.operationsRichText.map(value => `<div>${value.html}</div>`).join("")}</div></foreignObject>` : textBlock(ops, { x: 12, y: divider + lineHeight, width: w - 24, lineHeight, maxLines: opMax, textScale })}
     `;
   };
+  if (generalKinds.has(el.kind)) {
+    let shape = `<rect x="0" y="0" width="${w}" height="${h}" rx="${el.kind === "roundedRectangle" ? Math.max(12, Number(visual.cornerRadius) || 18) : el.kind === "container" ? 8 : Number(visual.cornerRadius) || 0}" ${surface}/>`;
+    if (el.kind === "ellipse" || el.kind === "circle") shape = `<ellipse cx="${w / 2}" cy="${h / 2}" rx="${w / 2 - 3}" ry="${h / 2 - 3}" ${surface}/>`;
+    if (el.kind === "diamond") shape = `<polygon points="${w / 2},2 ${w - 2},${h / 2} ${w / 2},${h - 2} 2,${h / 2}" ${surface}/>`;
+    if (el.kind === "triangle") shape = `<polygon points="${w / 2},2 ${w - 2},${h - 2} 2,${h - 2}" ${surface}/>`;
+    if (el.kind === "hexagon") shape = `<polygon points="${w * .18},2 ${w * .82},2 ${w - 2},${h / 2} ${w * .82},${h - 2} ${w * .18},${h - 2} 2,${h / 2}" ${surface}/>`;
+    if (el.kind === "parallelogram") shape = `<polygon points="${w * .15},2 ${w - 2},2 ${w * .85},${h - 2} 2,${h - 2}" ${surface}/>`;
+    if (el.kind === "cylinder") shape = `<path d="M 2 18 C 2 2 ${w - 2} 2 ${w - 2} 18 V ${h - 18} C ${w - 2} ${h - 2} 2 ${h - 2} 2 ${h - 18} Z M 2 18 C 2 34 ${w - 2} 34 ${w - 2} 18" ${surface}/>`;
+    if (el.kind === "document") shape = `<path d="M 2 2 H ${w - 2} V ${h - 18} Q ${w * .75} ${h - 2} ${w / 2} ${h - 18} Q ${w * .25} ${h - 34} 2 ${h - 18} Z" ${surface}/>`;
+    if (el.kind === "cloud") shape = `<path d="M ${w * .2} ${h * .76} C ${w * .02} ${h * .72} ${w * .05} ${h * .42} ${w * .24} ${h * .42} C ${w * .25} ${h * .18} ${w * .53} ${h * .08} ${w * .65} ${h * .3} C ${w * .88} ${h * .2} ${w * .98} ${h * .52} ${w * .82} ${h * .66} C ${w * .75} ${h * .84} ${w * .36} ${h * .85} ${w * .2} ${h * .76} Z" ${surface}/>`;
+    if (el.kind === "text") shape = "";
+    if (el.kind === "waypoint") shape = `<circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 2}" ${surface}/>`;
+    return `<g class="uml-node uml-general-shape" style="${textVars};color:${esc(visual.text)}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">${shape}${el.kind === "container" ? `<line x1="0" y1="36" x2="${w}" y2="36" stroke="${esc(visual.stroke)}"/>` : ""}${el.kind === "waypoint" ? "" : richBody || centeredBody(el.kind === "container" ? 25 : h / 2)}</g>`;
+  }
+  if (["choice", "junction"].includes(el.kind)) {
+    return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><${el.kind === "choice" ? "polygon" : "circle"} ${el.kind === "choice" ? `points="${w / 2},3 ${w - 3},${h / 2} ${w / 2},${h - 3} 3,${h / 2}"` : `cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 3}"`} ${surface}/></g>`;
+  }
+  if (["historyShallow", "historyDeep", "entryPoint", "exitPoint", "gate"].includes(el.kind)) {
+    const label = el.kind === "historyShallow" ? "H" : el.kind === "historyDeep" ? "H*" : el.kind === "entryPoint" ? "in" : el.kind === "exitPoint" ? "out" : "";
+    return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 3}" ${surface}/><text x="${w / 2}" y="${h / 2 + 5}" text-anchor="middle" class="node-title">${label}</text></g>`;
+  }
+  if (el.kind === "terminate") return `<g class="uml-node" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><line x1="8" y1="8" x2="${w - 8}" y2="${h - 8}" stroke="${esc(visual.stroke)}" stroke-width="4"/><line x1="${w - 8}" y1="8" x2="8" y2="${h - 8}" stroke="${esc(visual.stroke)}" stroke-width="4"/></g>`;
+  if (el.kind === "flowFinal") return `<g class="uml-node" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 5}" fill="#fff" stroke="${esc(visual.stroke)}" stroke-width="2"/><line x1="13" y1="13" x2="${w - 13}" y2="${h - 13}" stroke="${esc(visual.stroke)}" stroke-width="3"/></g>`;
+  if (el.kind === "compositeState") return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><rect x="0" y="0" width="${w}" height="${h}" rx="18" ${surface}/><line x1="0" y1="42" x2="${w}" y2="42" stroke="${esc(visual.stroke)}"/><text x="${w / 2}" y="27" text-anchor="middle" class="node-title">${titleText}</text><text x="14" y="67" class="stereo">composite region</text></g>`;
+  if (el.kind === "actorLifeline") return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><circle cx="${w / 2}" cy="18" r="12" fill="#fff" stroke="#233044" stroke-width="2"/><line x1="${w / 2}" y1="30" x2="${w / 2}" y2="58" stroke="#233044" stroke-width="2"/><line x1="${w / 2 - 22}" y1="40" x2="${w / 2 + 22}" y2="40" stroke="#233044" stroke-width="2"/><line x1="${w / 2}" y1="58" x2="${w / 2 - 18}" y2="78" stroke="#233044" stroke-width="2"/><line x1="${w / 2}" y1="58" x2="${w / 2 + 18}" y2="78" stroke="#233044" stroke-width="2"/><text x="${w / 2}" y="98" text-anchor="middle" class="node-title">${titleText}</text><line x1="${w / 2}" y1="108" x2="${w / 2}" y2="${h}" stroke="#697386" stroke-width="2" stroke-dasharray="8 7"/></g>`;
+  if (["combinedFragment", "expansionRegion"].includes(el.kind)) {
+    const operator = el.kind === "combinedFragment" ? (el.properties?.operator || "alt") : "expansion";
+    return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><rect x="0" y="0" width="${w}" height="${h}" fill="none" stroke="${esc(visual.stroke)}" stroke-width="2" ${el.kind === "expansionRegion" ? 'stroke-dasharray="7 5"' : ""}/><path d="M 0 0 H 105 L 126 28 H 0 Z" fill="#edf5ff" stroke="${esc(visual.stroke)}"/><text x="12" y="19" class="node-title">${esc(operator)}</text><text x="16" y="52" class="edge-label">${titleText}</text></g>`;
+  }
   if (["class", "abstractClass", "enumeration", "dataType", "object"].includes(el.kind)) {
     const attrs = el.kind === "enumeration" ? (el.properties?.attributes || []) : null;
     const titleDecoration = el.kind === "object" ? "text-decoration:underline" : el.kind === "abstractClass" ? "font-style:italic" : "";
@@ -623,7 +870,7 @@ function renderElement(el) {
       <text x="${w / 2}" y="${h + 18}" text-anchor="middle" class="edge-label">${name}</text>
     </g>`;
   }
-  if (el.kind === "swimlane") {
+  if (["swimlane", "partition"].includes(el.kind)) {
     const laneCount = Number(el.properties?.laneCount || 3);
     const laneWidth = w / laneCount;
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
@@ -665,11 +912,10 @@ function renderElement(el) {
   if (["component", "subsystem"].includes(el.kind)) {
     const isSubsystem = el.kind === "subsystem";
     const inner = (el.properties?.attributes || []).slice(0, 3);
+    const componentIcon = el.view?.style?.showComponentIcon === false ? "" : `<rect x="${w - 48}" y="16" width="28" height="22" fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="1.7"/><rect x="${w - 58}" y="21" width="16" height="7" fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="1.4"/><rect x="${w - 58}" y="31" width="16" height="7" fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="1.4"/>`;
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
-      <rect x="0" y="0" width="${w}" height="${h}" rx="5" fill="${isSubsystem ? "#f8fafc" : "#fbfdff"}" stroke="#233044" stroke-width="2"/>
-      <rect x="${w - 48}" y="16" width="28" height="22" fill="#fff" stroke="#233044" stroke-width="1.7"/>
-      <rect x="${w - 58}" y="21" width="16" height="7" fill="#fff" stroke="#233044" stroke-width="1.4"/>
-      <rect x="${w - 58}" y="31" width="16" height="7" fill="#fff" stroke="#233044" stroke-width="1.4"/>
+      <rect x="0" y="0" width="${w}" height="${h}" rx="${Number(visual.cornerRadius) || 0}" fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 2}" opacity="${Number(visual.opacity) || 1}"/>
+      ${componentIcon}
       ${stereo ? `<text x="${w / 2}" y="24" text-anchor="middle" class="stereo">${stereo}</text>` : ""}
       <text x="${w / 2}" y="${stereo ? 46 : 36}" text-anchor="middle" class="node-title">${titleText}</text>
       ${isSubsystem ? `<line x1="0" y1="64" x2="${w}" y2="64" stroke="#8792a2" stroke-width="1.4"/>${textBlock(inner, { x: 18, y: 92, width: w - 36, lineHeight: 24, maxLines: Math.max(1, Math.floor((h - 82) / 24)), textScale })}` : ""}
@@ -683,21 +929,20 @@ function renderElement(el) {
       <line x1="${w - 9}" y1="2" x2="${w - 9}" y2="${h - 2}" stroke="#233044" stroke-width="2"/>
       <rect x="16" y="12" width="${semantics.profile === "AADL" ? 42 : 66}" height="20" rx="3" fill="${semantics.profile === "AADL" ? "#e8f3ff" : "#e9f7ef"}" stroke="#64748b" stroke-width="1"/>
       <text x="${semantics.profile === "AADL" ? 37 : 49}" y="26" text-anchor="middle" class="stereo">${semantics.profile}</text>
-      <text x="${w / 2}" y="25" text-anchor="middle" class="stereo">&laquo;${semantics.keyword}&raquo;</text>
+      <text x="${w / 2}" y="25" text-anchor="middle" class="stereo">«${semantics.keyword}»</text>
       <text x="${w / 2}" y="55" text-anchor="middle" class="node-title">${titleText}</text>
       <text x="${w / 2}" y="${h - 20}" text-anchor="middle" class="edge-label">${semantics.detail}</text>
     </g>`;
   }
   if (el.kind === "package") {
-    const contained = Boolean(el.properties?.containsElements ?? (w > 260 || h > 170));
-    const tabWidth = Math.max(92, Math.min(w * 0.42, name.length * 8 + 34));
-    const tabHeight = 30;
-    const label = contained
-      ? `<text x="14" y="21" class="node-title">${esc(truncateText(el.name, maxCharsFor(tabWidth - 16, textScale, 8)))}</text>`
-      : textBlock(body.length ? body : [el.name], { x: w / 2, y: h / 2 + 5, width: w - 24, className: "node-title", anchor: "middle", lineHeight: Math.max(15, 17 * textScale), maxLines: 2, textScale });
+    const tabWidth = Math.max(82, Math.min(w * 0.42, name.length * 7.4 + 28));
+    const tabHeight = 26;
+    // A package keeps its UML tab caption whether or not it currently contains
+    // children. Ungrouping changes containment, not the package's notation.
+    const label = `<text x="14" y="21" class="node-title">${esc(truncateText(el.name, maxCharsFor(tabWidth - 16, textScale, 8)))}</text>`;
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
-      <path d="M 0 ${tabHeight} H ${w} V ${h} H 0 Z" fill="#fffdf5" stroke="#233044" stroke-width="2"/>
-      <path d="M 0 0 H ${tabWidth} L ${tabWidth + 18} ${tabHeight} H 0 Z" fill="#f8e7ae" stroke="#233044" stroke-width="2"/>
+      <path d="M 0 ${tabHeight} H ${w} V ${h} H 0 Z" fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 1.5}" opacity="${Number(visual.opacity) || 1}"/>
+      <path d="M 0 0 H ${tabWidth} L ${tabWidth + 14} ${tabHeight} H 0 Z" fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 1.5}"/>
       ${label}
     </g>`;
   }
@@ -713,7 +958,7 @@ function renderElement(el) {
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
       <path d="M 0 0 H ${w - 24} L ${w} 24 V ${h} H 0 Z" fill="#ffffff" stroke="#233044" stroke-width="2"/>
       <path d="M ${w - 24} 0 V 24 H ${w}" fill="none" stroke="#233044" stroke-width="1.5"/>
-      <text x="${w / 2}" y="28" text-anchor="middle" class="stereo">${executable ? "&laquo;executable&raquo; · UML artifact" : stereo}</text>
+      <text x="${w / 2}" y="28" text-anchor="middle" class="stereo">${executable ? "«executable» · UML artifact" : stereo}</text>
       <text x="${w / 2}" y="50" text-anchor="middle" class="node-title">${titleText}</text>
       ${executable ? `<text x="${w / 2}" y="${h - 20}" text-anchor="middle" class="edge-label">deployable binary</text>` : ""}
     </g>`;
@@ -738,10 +983,12 @@ function renderElement(el) {
     </g>`;
   }
   if (el.kind === "note") {
+    const richNote = !portableText && el.documentationRichText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.documentationRichText.html)
+      ? `<foreignObject x="12" y="14" width="${Math.max(1, w - 28)}" height="${Math.max(1, h - 24)}"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-size:${fontSize}px;line-height:1.3;overflow:hidden">${el.documentationRichText.html}</div></foreignObject>` : "";
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
       <path d="M 0 0 H ${w - 24} L ${w} 24 V ${h} H 0 Z" fill="#fff8d6" stroke="#7a5d00" stroke-width="2"/>
       <path d="M ${w - 24} 0 V 24 H ${w}" fill="#f8e7ae" stroke="#7a5d00" stroke-width="1.5"/>
-      ${textBlock(body.length ? body : [el.name], { x: 14, y: 32, width: w - 28, lineHeight: Math.max(15, 17 * textScale), maxLines: Math.max(1, Math.floor((h - 28) / Math.max(15, 17 * textScale))), textScale })}
+      ${richNote || textBlock(body.length ? body : [el.name], { x: 14, y: 32, width: w - 28, lineHeight: Math.max(15, 17 * textScale), maxLines: Math.max(1, Math.floor((h - 28) / Math.max(15, 17 * textScale))), textScale })}
     </g>`;
   }
   return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
@@ -750,52 +997,114 @@ function renderElement(el) {
   </g>`;
 }
 
+function richTextStyle(value, fallback = {}) {
+  const style = value?.html?.match(/\bstyle="([^"]+)"/i)?.[1] || "";
+  return {
+    color: style.match(/(?:^|;)\s*color:\s*(#[0-9a-f]{3,8})/i)?.[1] || fallback.color || "#172033",
+    family: style.match(/(?:^|;)\s*font-family:\s*([^;]+)/i)?.[1] || fallback.family || "Arial,sans-serif",
+    size: style.match(/(?:^|;)\s*font-size:\s*([\d.]+(?:pt|px))/i)?.[1] || fallback.size || "14px",
+    weight: /<(b|strong)\b/i.test(value?.html || "") ? "bold" : "normal",
+    italic: /<(i|em)\b/i.test(value?.html || "") ? "italic" : "normal",
+    decoration: /<u\b/i.test(value?.html || "") ? "underline" : /<(s|strike)\b/i.test(value?.html || "") ? "line-through" : "none"
+  };
+}
+
+function renderPortableRichField(value, x, y, width, className, fallbackStyle) {
+  if (!value?.plainText) return ""; const style = richTextStyle(value, fallbackStyle); const numericSize = Number.parseFloat(style.size) || 14;
+  return `<text class="${className}" x="${x + width / 2}" y="${y}" text-anchor="middle" fill="${esc(style.color)}" font-family="${esc(style.family)}" font-size="${esc(style.size)}" font-weight="${style.weight}" font-style="${style.italic}" text-decoration="${style.decoration}">${value.plainText.split(/\n+/).map((line, index) => `<tspan x="${x + width / 2}" dy="${index ? numericSize * 1.25 : 0}">${esc(line)}</tspan>`).join("")}</text>`;
+}
+
+function renderRichLabelOverlay(el, portableText = false) {
+  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
+  if (!portableText && generalKinds.has(el.kind)) return "";
+  const { x, y, width, height } = el.view; const fallback = { color: el.view?.style?.text || "#172033", family: el.view?.style?.fontFamily || "Inter,Arial,sans-serif", size: `${Number(el.view?.style?.fontSize) || 14}px` };
+  if (portableText) return `<g class="shape-rich-overlay portable" pointer-events="none">${renderPortableRichField(el.stereotypeRichText, x + 8, y + 18, width - 16, "shape-rich-stereotype", { ...fallback, size: "10pt" })}${renderPortableRichField(el.richText, x + 8, y + height * .44, width - 16, "shape-rich-name", fallback)}${renderPortableRichField(el.documentationRichText, x + 8, y + height * .7, width - 16, "shape-rich-description", { ...fallback, size: "10pt" })}</g>`;
+  if (!el.richText?.plainText && !el.stereotypeRichText?.plainText && !el.documentationRichText?.plainText) return "";
+  return `<foreignObject class="shape-rich-overlay" x="${x + 6}" y="${y + 4}" width="${Math.max(1, width - 12)}" height="${Math.max(1, height - 8)}" pointer-events="none"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(fallback.color)};font-family:${esc(fallback.family)};font-size:${esc(fallback.size)};height:100%;overflow:hidden;text-align:${esc(el.view?.style?.textAlign || "center")};display:flex;flex-direction:column;justify-content:center">${el.stereotypeRichText?.plainText ? `<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«${el.stereotypeRichText.html}»</div>` : ""}<div class="shape-rich-name" style="font-weight:700">${el.richText?.html || esc(el.name)}</div>${el.documentationRichText?.plainText ? `<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">${el.documentationRichText.html}</div>` : ""}</div></foreignObject>`;
+}
+
+function renderElementWithRichText(el, portableText = false) { return `${renderElement(el, portableText)}${renderRichLabelOverlay(el, portableText)}`; }
+
+function renderGroupSelection(elements) {
+  const pad = 10;
+  const left = Math.min(...elements.map(element => element.view.x)) - pad;
+  const top = Math.min(...elements.map(element => element.view.y)) - pad;
+  const right = Math.max(...elements.map(element => element.view.x + element.view.width)) + pad;
+  const bottom = Math.max(...elements.map(element => element.view.y + element.view.height)) + pad;
+  return `<g class="uml-group-selection" data-selected-group="true">
+    <rect class="selection-outline group-selection-outline" x="${left}" y="${top}" width="${right - left}" height="${bottom - top}" rx="8"/>
+    <circle class="selection-handle" cx="${left}" cy="${top}" r="4"/>
+    <circle class="selection-handle" cx="${right}" cy="${top}" r="4"/>
+    <circle class="selection-handle" cx="${right}" cy="${bottom}" r="4"/>
+    <circle class="selection-handle" cx="${left}" cy="${bottom}" r="4"/>
+  </g>`;
+}
+
 export function renderSvg(diagram, options = {}) {
-  const box = options.viewport || bounds(diagram || { elements: [] });
-  const byId = new Map((diagram.elements || []).map((e) => [e.id, e]));
+  const cleanExport = Boolean(options.exportMode);
+  const portableText = options.exportMode === "keynote";
+  const renderProfile = diagram.view?.style?.renderProfile || {};
+  const visibleLayers = new Set((diagram.layers || []).filter(layer => layer.visible !== false).map(layer => layer.id));
+  const allElements = diagram.elements || [];
+  const nestingDepth = (element) => { const seen = new Set([element.id]); let depth = 0; let parentId = element.parentId; while (parentId && !seen.has(parentId)) { seen.add(parentId); depth++; parentId = allElements.find(candidate => candidate.id === parentId)?.parentId; } return depth; };
+  const elements = allElements.filter(element => !diagram.layers?.length || visibleLayers.has(element.layerId)).sort((left, right) => nestingDepth(left) - nestingDepth(right) || Number(left.view?.z || 0) - Number(right.view?.z || 0));
+  const visibleIds = new Set(elements.map(element => element.id));
+  const relationships = (diagram.relationships || []).filter(relationship => (!diagram.layers?.length || visibleLayers.has(relationship.layerId)) && visibleIds.has(relationship.source) && visibleIds.has(relationship.target));
+  const renderedDiagram = { ...diagram, elements, relationships };
+  const box = options.viewport || bounds(renderedDiagram || { elements: [] });
+  const byId = new Map(elements.map((e) => [e.id, e]));
+  const background = renderProfile.background || diagram.view?.style?.background || "#f8fafc";
+  const jumps = relationshipJumps(relationships, byId);
   const metadata = options.includeMetadata ? `<metadata>${esc(JSON.stringify({ app: "UML Vector Studio", version: "0.1.0", diagramId: diagram.id, exportedAt: now(), source: diagram }))}</metadata>` : "";
   const selected = options.selectedId ? byId.get(options.selectedId) : null;
-  const selectedRel = options.selectedRelationshipId ? (diagram.relationships || []).find((rel) => rel.id === options.selectedRelationshipId) : null;
-  const selection = selected && !options.includeMetadata ? renderSelection(selected) : "";
-  const relationshipSelection = selectedRel && !options.includeMetadata ? renderRelationshipSelection(selectedRel, byId) : "";
-  const connectionPreview = options.connectionPreview && !options.includeMetadata ? renderConnectionPreview(options.connectionPreview, byId) : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" role="img" aria-label="${esc(diagram.name)}">
+  const selectedElements = (options.selectedIds || []).map(id => byId.get(id)).filter(Boolean);
+  const selectedRelationshipIds = new Set([...(options.selectedRelationshipIds || []), ...(options.selectedRelationshipId ? [options.selectedRelationshipId] : [])]);
+  const selectedRelationships = relationships.filter(rel => selectedRelationshipIds.has(rel.id));
+  const gridSize = Math.max(2, Number(diagram.view?.style?.gridSize) || 10);
+  const selection = !options.includeMetadata && !cleanExport && selectedElements.length > 1 ? renderGroupSelection(selectedElements) : selected && !options.includeMetadata && !cleanExport ? renderSelection(selected) : "";
+  const relationshipSelection = !options.includeMetadata && !cleanExport ? selectedRelationships.map((rel, index) => renderRelationshipSelection(rel, byId, index === 0 && selectedRelationships.length === 1)).join("") : "";
+  const connectionPreview = options.connectionPreview && !options.includeMetadata && !cleanExport ? renderConnectionPreview(options.connectionPreview, byId) : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(diagram.name)}">
   <defs>
-    <pattern id="editor-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <path d="M 24 0 H 0 V 24" fill="none" stroke="#dfe6f1" stroke-width="1"/>
+    <pattern id="editor-grid" width="${gridSize}" height="${gridSize}" patternUnits="userSpaceOnUse">
+      <path d="M ${gridSize} 0 H 0 V ${gridSize}" fill="none" stroke="${renderProfile.theme === "superhero" ? "#405264" : "#dfe6f1"}" stroke-width=".8"/>
     </pattern>
     <style>
-      .uml-node{cursor:move}.uml-edge{cursor:pointer}.edge-hit{pointer-events:stroke}.node-title{font-family:Inter,Arial,sans-serif;font-size:var(--title-size,14px);font-weight:700;fill:#172033}.member{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--member-size,12px);fill:#172033}.stereo{font-family:Inter,Arial,sans-serif;font-size:var(--stereo-size,11px);fill:#516072}.edge-label{font-family:Inter,Arial,sans-serif;font-size:12px;fill:#334155}.selection-outline{fill:none;stroke:#1f6feb;stroke-width:2;stroke-dasharray:6 4;pointer-events:none}.selection-handle{fill:#fff;stroke:#1f6feb;stroke-width:2;pointer-events:none}.connection-handle,.edge-endpoint-handle{fill:#fff;stroke:#137c68;stroke-width:2;cursor:crosshair;pointer-events:all}.connection-handle:hover,.edge-endpoint-handle:hover{fill:#137c68;stroke:#fff}.connection-preview{pointer-events:none}.connection-target{fill:none;stroke:#137c68;stroke-width:3;stroke-dasharray:7 5;pointer-events:none}
+      .uml-node{cursor:move;${renderProfile.shadowing ? "filter:drop-shadow(0 3px 4px rgba(15,23,42,.18))" : ""}}.uml-edge{cursor:pointer}.edge-hit{pointer-events:stroke}.node-title{font-family:Inter,Arial,sans-serif;font-size:var(--title-size,14px);font-weight:700;fill:currentColor}.member{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--member-size,12px);fill:currentColor}.stereo{font-family:Inter,Arial,sans-serif;font-size:var(--stereo-size,11px);fill:currentColor;opacity:.72}.edge-label{font-family:Inter,Arial,sans-serif;font-size:12px;fill:${esc(renderProfile.text || "#334155")}}.selection-outline{fill:none;stroke:#1f6feb;stroke-width:2;stroke-dasharray:6 4;pointer-events:none}.selection-handle{fill:#fff;stroke:#1f6feb;stroke-width:2;pointer-events:none}.selection-handle[data-resize-handle],.resize-boundary-handle{pointer-events:all}.selection-handle[data-resize-handle^="n"],.selection-handle[data-resize-handle^="s"],.resize-boundary-handle[data-resize-handle="n"],.resize-boundary-handle[data-resize-handle="s"]{cursor:ns-resize}.selection-handle[data-resize-handle="e"],.selection-handle[data-resize-handle="w"],.resize-boundary-handle[data-resize-handle="e"],.resize-boundary-handle[data-resize-handle="w"]{cursor:ew-resize}.selection-handle[data-resize-handle="ne"],.selection-handle[data-resize-handle="sw"]{cursor:nesw-resize}.selection-handle[data-resize-handle="nw"],.selection-handle[data-resize-handle="se"]{cursor:nwse-resize}.connection-handle,.edge-endpoint-handle,.edge-waypoint-handle{fill:#fff;stroke:#137c68;stroke-width:2;cursor:crosshair;pointer-events:all}.connection-handle:hover,.edge-endpoint-handle:hover,.edge-waypoint-handle:hover{fill:#137c68;stroke:#fff}.connection-preview{pointer-events:none}.connection-target{fill:none;stroke:#137c68;stroke-width:3;stroke-dasharray:7 5;pointer-events:none}
+      .connection-hover-points{opacity:0;pointer-events:none;transition:opacity .12s ease}.connection-hover-points.is-visible{opacity:1;pointer-events:all}.connection-hover-points .connection-handle{fill:#fff;stroke:#1f6feb;stroke-width:1.7}.connection-hover-points .connection-handle:hover{fill:#1f6feb;stroke:#fff;transform-box:fill-box;transform-origin:center;transform:scale(1.25)}
+      .uml-node .node-title{opacity:var(--label-opacity,1)}.uml-node .stereo{opacity:calc(var(--label-opacity,1) * .72)}
     </style>
   </defs>
   ${metadata}
-  <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="#f8fafc"/>
-  ${!options.includeMetadata ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
-  ${(diagram.relationships || []).map((r) => renderRelationship(r, byId)).join("\n")}
+  <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="${esc(background)}"/>
+  ${!options.includeMetadata && !cleanExport && diagram.view?.style?.grid !== false ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
+  ${elements.filter(element => element.kind === "package").map(element => renderElementWithRichText(element, portableText)).join("\n")}
+  ${relationships.map((r, index) => renderRelationship(r, byId, jumps[index], background, portableText)).join("\n")}
   ${connectionPreview}
-  ${(diagram.elements || []).map(renderElement).join("\n")}
+  ${elements.filter(element => element.kind !== "package").map(element => renderElementWithRichText(element, portableText)).join("\n")}
+  ${!options.includeMetadata && !cleanExport ? elements.filter(element => !selectedElements.includes(element)).map(renderHoverConnectionPoints).join("\n") : ""}
   ${relationshipSelection}
   ${selection}
 </svg>`;
 }
 
-function renderRelationshipSelection(rel, byId) {
+function renderRelationshipSelection(rel, byId, handles = true) {
   const geometry = relationshipGeometry(rel, byId);
   if (!geometry) return "";
   const { start: a, end: b, path } = geometry;
+  const waypoints = rel.route?.points || [];
   return `<g class="uml-edge-selection" data-selected="${esc(rel.id)}">
     <path d="${path}" fill="none" stroke="#1f6feb" stroke-width="7" opacity=".18" pointer-events="none"/>
-    <circle class="edge-endpoint-handle" data-relationship-id="${esc(rel.id)}" data-endpoint="source" cx="${a.x}" cy="${a.y}" r="7"/>
-    <circle class="edge-endpoint-handle" data-relationship-id="${esc(rel.id)}" data-endpoint="target" cx="${b.x}" cy="${b.y}" r="7"/>
+    ${handles ? `<circle class="edge-endpoint-handle" data-relationship-id="${esc(rel.id)}" data-endpoint="source" cx="${a.x}" cy="${a.y}" r="7"/><circle class="edge-endpoint-handle" data-relationship-id="${esc(rel.id)}" data-endpoint="target" cx="${b.x}" cy="${b.y}" r="7"/>${waypoints.map((point, index) => `<circle class="edge-waypoint-handle" data-relationship-id="${esc(rel.id)}" data-waypoint-index="${index}" cx="${point.x}" cy="${point.y}" r="6"/>`).join("")}` : ""}
   </g>`;
 }
 
 function renderConnectionPreview(preview, byId) {
   const fixed = byId.get(preview.fixedElementId);
   if (!fixed) return "";
-  const start = sidePoint(fixed, preview.fixedSide);
+  const start = sidePoint(fixed, preview.fixedSide, preview.fixedOffset);
   const target = byId.get(preview.targetId);
-  const end = target && preview.targetSide ? sidePoint(target, preview.targetSide) : preview.point || start;
+  const end = target && preview.targetSide ? sidePoint(target, preview.targetSide, preview.targetOffset) : preview.point || start;
   const targetSide = target && preview.targetSide ? preview.targetSide : sideToward({ kind: "preview", view: { x: end.x - 1, y: end.y - 1, width: 2, height: 2 } }, start);
   const path = roundedPath(orthogonalPoints(start, end, preview.fixedSide, targetSide));
   const targetOutline = target ? `<rect class="connection-target" x="${target.view.x - 5}" y="${target.view.y - 5}" width="${target.view.width + 10}" height="${target.view.height + 10}" rx="7"/>` : "";
@@ -814,21 +1123,33 @@ function renderSelection(el) {
   const right = x + w + pad;
   const bottom = y + h + pad;
   const points = [
-    [left, top], [(left + right) / 2, top], [right, top],
-    [right, (top + bottom) / 2], [right, bottom], [(left + right) / 2, bottom],
-    [left, bottom], [left, (top + bottom) / 2]
+    [left, top, "nw"], [(left + right) / 2, top, "n"], [right, top, "ne"],
+    [right, (top + bottom) / 2, "e"], [right, bottom, "se"], [(left + right) / 2, bottom, "s"],
+    [left, bottom, "sw"], [left, (top + bottom) / 2, "w"]
   ];
   const connectionPoints = el.kind === "interfaceConnector" ? [
-    [x + 4, y + h / 2, "left"], [x + w - 4, y + h / 2, "right"]
-  ] : [
-    [x + w / 2, y, "top"], [x + w, y + h / 2, "right"],
-    [x + w / 2, y + h, "bottom"], [x, y + h / 2, "left"]
-  ];
+    [x + 4, y + h / 2, "left", .5], [x + w - 4, y + h / 2, "right", .5]
+  ] : ["top", "right", "bottom", "left"].flatMap(side => [.125, .25, .375, .5, .625, .75, .875].map(offset => {
+    const point = sidePoint(el, side, offset); return [point.x, point.y, side, offset];
+  }));
   return `<g class="uml-selection" data-selected="${esc(el.id)}">
     <rect class="selection-outline" x="${left}" y="${top}" width="${w + pad * 2}" height="${h + pad * 2}" rx="6"/>
-    ${points.map(([cx, cy]) => `<rect class="selection-handle" x="${cx - 4}" y="${cy - 4}" width="8" height="8" rx="1.5"/>`).join("")}
-    ${connectionPoints.map(([cx, cy, side]) => `<circle class="connection-handle" data-element-id="${esc(el.id)}" data-side="${side}" cx="${cx}" cy="${cy}" r="7"/>`).join("")}
+    <rect class="resize-boundary-handle" data-element-id="${esc(el.id)}" data-resize-handle="n" x="${left + 8}" y="${top - 5}" width="${Math.max(1, right - left - 16)}" height="12" fill="transparent"/>
+    <rect class="resize-boundary-handle" data-element-id="${esc(el.id)}" data-resize-handle="e" x="${right - 6}" y="${top + 8}" width="12" height="${Math.max(1, bottom - top - 16)}" fill="transparent"/>
+    <rect class="resize-boundary-handle" data-element-id="${esc(el.id)}" data-resize-handle="s" x="${left + 8}" y="${bottom - 6}" width="${Math.max(1, right - left - 16)}" height="12" fill="transparent"/>
+    <rect class="resize-boundary-handle" data-element-id="${esc(el.id)}" data-resize-handle="w" x="${left - 5}" y="${top + 8}" width="12" height="${Math.max(1, bottom - top - 16)}" fill="transparent"/>
+    ${points.map(([cx, cy, handle]) => `<rect class="selection-handle" data-element-id="${esc(el.id)}" data-resize-handle="${handle}" x="${cx - 4}" y="${cy - 4}" width="8" height="8" rx="1.5"/>`).join("")}
+    ${connectionPoints.map(([cx, cy, side, offset]) => `<circle class="connection-handle" data-element-id="${esc(el.id)}" data-side="${side}" data-offset="${offset}" cx="${cx}" cy="${cy}" r="6"/>`).join("")}
   </g>`;
+}
+
+function renderHoverConnectionPoints(el) {
+  if (el.kind === "waypoint") return "";
+  const offsets = [.125, .25, .375, .5, .625, .75, .875];
+  const points = ["top", "right", "bottom", "left"].flatMap(side => offsets.map(offset => {
+    const point = sidePoint(el, side, offset); return [point.x, point.y, side, offset];
+  }));
+  return `<g class="connection-hover-points" data-connection-points-for="${esc(el.id)}">${points.map(([cx, cy, side, offset]) => `<circle class="connection-handle hover-connection-handle" data-element-id="${esc(el.id)}" data-side="${side}" data-offset="${offset}" cx="${cx}" cy="${cy}" r="5"/>`).join("")}</g>`;
 }
 
 export function parseNotation(text, type = "class") {

@@ -4,7 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#173f3a" />
-    <title>AsasBits Studio</title>
+    <meta name="description" content="AsasBits Studio is an open-source safety engineering and systems engineering app for UML architecture, HARA, FMEA, FMEDA, fault-tree analysis, requirements, and verification." />
+    <meta name="keywords" content="AsasBits Studio App, safety engineering, systems engineering, UML, HARA, FMEA, FMEDA, fault tree analysis, functional safety, cobot safety" />
+    <meta name="robots" content="index,follow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="AsasBits Studio App" />
+    <meta property="og:description" content="Open-source safety engineering workspace for architecture, risk analysis, requirements, and verification." />
+    <meta property="og:url" content="https://github.com/ahmedwaqar/AsasBits-Studio" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="AsasBits Studio App" />
+    <meta name="twitter:description" content="Open-source safety engineering workspace for architecture, risk analysis, requirements, and verification." />
+    <title>AsasBits Studio App | Safety Engineering Workspace</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -265,12 +275,12 @@
       <section class="view" id="hara-view">
         <div class="catalog-intro">
           <div><p class="eyebrow">ISO 26262-3 concept phase</p><h2>Hazard analysis &amp; risk assessment</h2><p>Define hazardous events from malfunctioning behaviour and operational situations. Classify severity, exposure, and controllability to derive the Automotive Safety Integrity Level.</p></div>
-          <button class="button primary" id="add-hara-btn">Add hazardous event</button>
+          <div class="toolbar-actions"><button class="button secondary" id="hara-template-btn">Customize template</button><button class="button primary" id="add-hara-btn">Add hazardous event</button></div>
         </div>
         <div class="hara-summary" id="hara-summary"></div>
         <div class="table-card">
           <div class="table-meta"><span><strong id="hara-count">0</strong> hazardous events</span><span>ASIL is derived from S / E / C classification</span></div>
-          <div class="table-scroll"><table class="hara-table"><thead><tr><th>Event</th><th>Hazard &amp; situation</th><th>Malfunctioning behaviour</th><th>S</th><th>E</th><th>C</th><th>ASIL</th><th>Safety goal</th><th></th></tr></thead><tbody id="hara-body"></tbody></table></div>
+          <div class="table-scroll"><table class="hara-table"><thead id="hara-head"></thead><tbody id="hara-body"></tbody></table></div>
         </div>
         <div class="catalog-intro hara-goal-heading">
           <div><p class="eyebrow">Functional safety concept</p><h2>Safety goals</h2><p>Capture top-level safety objectives and trace each goal to one or more classified hazardous events.</p></div>
@@ -472,14 +482,29 @@
           <div><p class="eyebrow">Native UML architecture</p><h2>System architecture</h2><p>Model components and interfaces directly in the safety workspace. The architecture context feeds requirements, FMEA, FMEDA, quantitative safety, and fault-tree starter generation.</p></div>
         </div>
         <section class="architecture-workbench">
+          <div class="diagram-library-bar">
+            <div class="diagram-tabs" id="architecture-diagram-tabs" role="tablist" aria-label="Project diagrams"></div>
+            <div class="toolbar-actions">
+              <span class="autosave-status" id="architecture-save-status" role="status">Saved</span>
+              <button class="button primary small" id="architecture-new-diagram-btn">New diagram</button>
+              <button class="button secondary small" id="architecture-manage-diagrams-btn">Manage</button>
+            </div>
+          </div>
           <div class="architecture-toolbar">
             <div><strong id="architecture-diagram-title">System architecture</strong><span id="architecture-diagram-meta">0 elements</span></div>
             <div class="toolbar-actions">
               <button class="button secondary small" id="architecture-undo-btn">Undo</button>
               <button class="button secondary small" id="architecture-redo-btn">Redo</button>
+              <button class="button secondary small" id="architecture-group-btn" title="Group selection (Ctrl/Cmd+G)" disabled>Group</button>
+              <button class="button secondary small" id="architecture-ungroup-btn" title="Ungroup selection (Ctrl/Cmd+Shift+U)" disabled>Ungroup</button>
               <button class="button secondary small" id="architecture-convert-plantuml-btn" title="Convert this legacy source to PlantUML-first syntax">Convert to PlantUML</button>
-              <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
+              <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="plantuml-nested">PlantUML nested</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
             </div>
+          </div>
+          <div class="diagram-format-toolbar" id="architecture-format-toolbar" aria-label="Diagram formatting and arrangement">
+            <button type="button" data-align="left" title="Align selected shapes left">⇤</button><button type="button" data-align="center" title="Align selected shape centers horizontally">↔</button><button type="button" data-align="right" title="Align selected shapes right">⇥</button>
+            <button type="button" data-align="top" title="Align selected shapes top">↥</button><button type="button" data-align="middle" title="Align selected shape centers vertically">↕</button><button type="button" data-align="bottom" title="Align selected shapes bottom">↧</button>
+            <button type="button" data-distribute="horizontal" title="Distribute selected shapes horizontally">⋯</button><button type="button" data-distribute="vertical" title="Distribute selected shapes vertically">⋮</button>
           </div>
           <div class="architecture-native-grid">
             <aside class="architecture-palette">
@@ -489,22 +514,18 @@
             </aside>
             <div class="architecture-splitter" id="architecture-palette-splitter" role="separator" aria-label="Resize UML palette" aria-orientation="vertical" tabindex="0"></div>
             <section class="architecture-canvas-card">
-              <div class="canvas-topline"><button id="architecture-validation" class="canvas-status" type="button">Validation pending</button><div class="zoom-tools"><div class="architecture-simulation-controls" aria-label="Diagram simulation controls"><button class="button primary small" id="architecture-simulation-run">Run</button><button class="button secondary small" id="architecture-simulation-step">Step</button><button class="button secondary small" id="architecture-simulation-reset">Reset</button><label><span>Speed</span><select id="architecture-simulation-speed" title="Simulation playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><strong id="architecture-simulation-time">0 ms</strong></div><label class="connector-tool"><span>Connector</span><select id="architecture-connector-kind" title="Connector type"></select></label><button class="button secondary small" id="architecture-fit-btn" title="Fit complete diagram into the canvas">Fit</button><button class="button secondary small" id="architecture-detach-btn" title="Open a larger detached diagram view">Detach</button><button class="icon-btn" id="architecture-zoom-out" title="Zoom out">−</button><span id="architecture-zoom-value">100%</span><button class="icon-btn" id="architecture-zoom-in" title="Zoom in">+</button></div></div>
+              <div class="canvas-topline"><button id="architecture-validation" class="canvas-status" type="button">Validation pending</button><div class="zoom-tools"><div class="architecture-simulation-controls" aria-label="Diagram simulation controls"><button class="button primary small" id="architecture-simulation-run">Run</button><button class="button secondary small" id="architecture-simulation-step">Step</button><button class="button secondary small" id="architecture-simulation-reset">Reset</button><label><span>Speed</span><select id="architecture-simulation-speed" title="Simulation playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><strong id="architecture-simulation-time">0 ms</strong></div><label class="connector-tool"><span>Connector</span><select id="architecture-connector-kind" title="Connector type"></select></label><button class="button secondary small" id="architecture-grid-btn" aria-pressed="true">Grid</button><button class="button secondary small" id="architecture-snap-btn" aria-pressed="true">Snap</button><button class="button secondary small" id="architecture-fit-btn" title="Fit complete diagram into the canvas">Fit</button><button class="button secondary small" id="architecture-export-svg-btn" title="Export active diagram as SVG">SVG</button><button class="button secondary small" id="architecture-export-png-btn" title="Export active diagram as PNG">PNG</button><button class="button secondary small" id="architecture-detach-btn" title="Open a larger detached diagram view">Detach</button><button class="icon-btn" id="architecture-zoom-out" title="Zoom out">−</button><span id="architecture-zoom-value">100%</span><button class="icon-btn" id="architecture-zoom-in" title="Zoom in">+</button></div></div>
               <div class="architecture-canvas" id="architecture-canvas"><div class="architecture-stage" id="architecture-stage"></div></div>
             </section>
             <div class="architecture-splitter" id="architecture-inspector-splitter" role="separator" aria-label="Resize UML inspector" aria-orientation="vertical" tabindex="0"></div>
             <aside class="architecture-inspector">
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Architecture context</p><h3>Components in scope</h3></div><span class="count-badge" id="component-count">0</span></div>
-                <div id="component-list"></div>
+              <section class="component-panel native canvas-organization-panel">
+                <div class="card-header"><div><p class="eyebrow">Canvas organization</p><h3>Layers</h3></div><button class="mini-btn" id="architecture-add-layer" title="Add layer">+</button></div>
+                <div id="architecture-layers"></div>
               </section>
               <section class="component-panel native">
                 <div class="card-header"><div><p class="eyebrow">Inspector</p><h3>Selected element</h3></div></div>
                 <div id="architecture-inspector"></div>
-              </section>
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Outline</p><h3>Model elements</h3></div></div>
-                <div id="architecture-outline"></div>
               </section>
             </aside>
           </div>
@@ -532,6 +553,27 @@
           <div class="architecture-detached-canvas" id="architecture-detached-canvas"><div id="architecture-detached-stage"></div></div>
           <div class="architecture-dialog-resize-hint">Drag the lower-right edge to resize this window</div>
         </div>
+      </dialog>
+
+      <dialog id="architecture-diagram-dialog" class="professional-dialog">
+        <form method="dialog" id="architecture-diagram-form">
+          <div class="dialog-header"><div><p class="eyebrow">Diagram library</p><h2>Create diagram</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+          <input type="hidden" name="id" />
+          <div class="form-grid">
+            <label class="wide"><span>Diagram name</span><input name="name" required maxlength="100" placeholder="e.g. Safe-stop state machine" /></label>
+            <label class="wide"><span>Diagram type</span><select name="type"><option value="component">Component</option><option value="state">State</option><option value="sequence">Sequence</option><option value="activity">Activity</option><option value="general">General</option></select></label>
+          </div>
+          <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Create diagram</button></div>
+        </form>
+      </dialog>
+
+      <dialog id="architecture-diagram-manager" class="professional-dialog">
+        <form method="dialog">
+          <div class="dialog-header"><div><p class="eyebrow">Project diagrams</p><h2>Diagram library</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+          <label><span>Find diagram</span><input id="architecture-diagram-search" type="search" placeholder="Search by name or type" /></label>
+          <div id="architecture-diagram-list" class="management-list diagram-management-list"></div>
+          <div class="dialog-actions"><button class="button primary" type="button" data-close-dialog>Done</button></div>
+        </form>
       </dialog>
     </main>
 
@@ -622,6 +664,7 @@
           <label><span>Exposure</span><select name="exposure"><option value="E0">E0 · Incredible</option><option value="E1">E1 · Very low probability</option><option value="E2">E2 · Low probability</option><option value="E3">E3 · Medium probability</option><option value="E4">E4 · High probability</option></select></label>
           <label><span>Controllability</span><select name="controllability"><option value="C0">C0 · Controllable in general</option><option value="C1">C1 · Simply controllable</option><option value="C2">C2 · Normally controllable</option><option value="C3">C3 · Difficult or uncontrollable</option></select></label>
           <div class="asil-preview"><span>Derived ASIL</span><strong id="asil-preview">QM</strong></div>
+          <div id="hara-custom-fields" class="form-grid wide hara-custom-fields"></div>
         </div>
         <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save hazardous event</button></div>
       </form>
@@ -762,6 +805,34 @@
           </section>
         </div>
         <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save activity</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="stage-tools-dialog" class="professional-dialog">
+      <form method="dialog" id="stage-tools-form">
+        <div class="dialog-header"><div><p class="eyebrow">Project Stage navigation</p><h2 id="stage-tools-title">Stage tools</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <input type="hidden" name="phaseId" />
+        <p class="dialog-copy">Choose tools from All tools and arrange their shortcuts in this Project Stage. Every tool remains available in All tools.</p>
+        <div id="stage-tools-list" class="stage-tools-list"></div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save stage tools</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="hara-template-dialog" class="professional-dialog">
+      <form method="dialog" id="hara-template-form">
+        <div class="dialog-header"><div><p class="eyebrow">Organization-specific HARA</p><h2>Customize HARA template</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <p class="dialog-copy">ISO 26262 core fields and ASIL derivation remain locked. Add typed fields for organization-specific review and evidence.</p>
+        <input type="hidden" name="id" />
+        <div class="form-grid">
+          <label><span>Field label</span><input name="label" maxlength="80" required /></label>
+          <label><span>Field type</span><select name="type"><option value="text">Text</option><option value="textarea">Multiline text</option><option value="number">Number</option><option value="date">Date</option><option value="checkbox">Checkbox</option><option value="select">Selection list</option></select></label>
+          <label class="wide"><span>Help text</span><input name="helpText" maxlength="180" /></label>
+          <label class="wide" id="hara-field-options-wrap"><span>Selection options <small>one per line</small></span><textarea name="options"></textarea></label>
+          <label><span>Default value</span><input name="defaultValue" /></label>
+          <label class="checkbox-label"><input type="checkbox" name="required" /><span>Required</span></label>
+        </div>
+        <div class="dialog-actions"><button class="button secondary" type="button" id="hara-field-reset">Clear</button><button class="button primary" value="default">Save field</button></div>
+        <div id="hara-template-fields" class="management-list"></div>
       </form>
     </dialog>
 

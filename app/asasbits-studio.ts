@@ -2,7 +2,8 @@ import { architectureAlias, architectureComponentsFromDiagram, architectureWorks
 import { parseArchitectureDsl, serializeArchitectureDsl } from "./architecture-dsl";
 import { verifyArchitecture, type VerificationReport } from "./architecture-verifier";
 import { compileBehaviorModel, createInitialSimulationState, simulationBranches, stepSimulation, type BehaviorModel, type SimulationState } from "./behavior-analysis";
-import { UML_PALETTE_GROUPS, UML_RELATIONSHIP_KINDS, applyAutoLayout, createElement, createRelationship, renderSvg, validateDiagram } from "./uml-core.js";
+import { UML_PALETTE_GROUPS, applyAutoLayout, createElement, createRelationship, elementSidePoint, relationshipStylePreset, renderSvg, validateDiagram } from "./uml-core.js";
+import { DIAGRAM_TYPES, alignDiagramElements, createDiagramTemplate, distributeDiagramElements, groupElements, groupedElementIds, normalizeArchitectureWorkspace, normalizeDiagram, packageMemberIds, sanitizeDiagramRichText, snapCoordinate, ungroupElements, uniqueDiagramName } from "./diagram-workspace";
 
 // Application configuration and persisted project formats.
 
@@ -20,15 +21,38 @@ const NAV_COLLAPSED_KEY = "asasbits-navigation-collapsed-v1";
 const GUIDE_PROGRESS_KEY = "asasbits-guide-progress-v1";
 const directoryHandles = new Map<string, any>();
 const PROJECT_STATUSES = ["Planning", "Active", "On hold", "Complete"];
+const RELATIONSHIP_LABELS: Record<string, string> = {
+  association: "Association", directionalAssociation: "Directed association", dependency: "Dependency", generalization: "Generalization",
+  realization: "Realization", aggregation: "Shared aggregation", composition: "Composite aggregation", include: "Use-case include",
+  extend: "Use-case extend", message: "Message", synchronousMessage: "Synchronous message", asynchronousMessage: "Asynchronous message",
+  returnMessage: "Reply / return message", createMessage: "Create message", destroyMessage: "Destroy message", controlFlow: "Control flow",
+  objectFlow: "Object flow", interruptFlow: "Interrupting flow", transition: "State transition", interfaceConnector: "Assembly connector",
+  delegation: "Delegation connector", line: "Line", arrow: "Arrow", doubleArrow: "Double-ended arrow"
+};
+const CONNECTOR_MARKERS = [
+  ["auto", "Automatic (from type)"], ["none", "None"], ["openArrow", "Open arrow"], ["filledArrow", "Filled arrow"],
+  ["triangle", "Hollow triangle"], ["openDiamond", "Hollow diamond"], ["filledDiamond", "Filled diamond"], ["circle", "Circle"], ["cross", "Cross"]
+];
+function relationshipOptions(selected = "") {
+  const groups: [string, string[]][] = [
+    ["UML structural", ["association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation", "composition", "include", "extend", "interfaceConnector", "delegation"]],
+    ["UML behavioural", ["transition", "controlFlow", "objectFlow", "interruptFlow", "message", "synchronousMessage", "asynchronousMessage", "returnMessage", "createMessage", "destroyMessage"]],
+    ["Basic connectors", ["line", "arrow", "doubleArrow"]]
+  ];
+  return groups.map(([label, kinds]) => `<optgroup label="${label}">${kinds.map(kind => `<option value="${kind}" ${kind === selected ? "selected" : ""}>${RELATIONSHIP_LABELS[kind] || kind}</option>`).join("")}</optgroup>`).join("");
+}
+function markerOptions(selected = "auto") {
+  return CONNECTOR_MARKERS.map(([value, label]) => `<option value="${value}" ${value === selected ? "selected" : ""}>${label}</option>`).join("");
+}
 
 // Engineering workflow feature: reusable phases and safety-checkpoint defaults.
 function engineeringWorkflowTemplate() {
   const phases = [
-    { id: crypto.randomUUID(), name: "Define", purpose: "Establish purpose, boundaries, stakeholders, lifecycle, and applicable obligations." },
-    { id: crypto.randomUUID(), name: "Explore", purpose: "Understand operating contexts, hazards, misuse, assumptions, and unacceptable outcomes." },
-    { id: crypto.randomUUID(), name: "Architect", purpose: "Develop system structure, interfaces, safety functions, and risk-reduction strategies." },
-    { id: crypto.randomUUID(), name: "Specify", purpose: "Derive requirements, allocations, acceptance criteria, and verification methods." },
-    { id: crypto.randomUUID(), name: "Verify and assure", purpose: "Confirm implementation, validate assumptions, close risks, and assemble evidence." }
+    { id: crypto.randomUUID(), name: "Define", purpose: "Establish purpose, boundaries, stakeholders, lifecycle, and applicable obligations.", toolIds: ["architecture"] },
+    { id: crypto.randomUUID(), name: "Explore", purpose: "Understand operating contexts, hazards, misuse, assumptions, and unacceptable outcomes.", toolIds: ["situations", "hazards", "hara", "sil"] },
+    { id: crypto.randomUUID(), name: "Architect", purpose: "Develop system structure, interfaces, safety functions, and risk-reduction strategies.", toolIds: ["fmea", "fmeda", "fault-tree", "quantitative"] },
+    { id: crypto.randomUUID(), name: "Specify", purpose: "Derive requirements, allocations, acceptance criteria, and verification methods.", toolIds: ["requirements"] },
+    { id: crypto.randomUUID(), name: "Verify and assure", purpose: "Confirm implementation, validate assumptions, close risks, and assemble evidence.", toolIds: ["assurance"] }
   ];
   const activity = (phase, title, objective, safetyCheckpoint, analysis, completionCriteria) => ({
     id: crypto.randomUUID(), phaseId: phases[phase].id, title, objective, owner: "", inputs: "", outputs: "", safetyCheckpoint, analysis, standardReference: "", completionCriteria, evidence: "", status: "Not started"
@@ -253,11 +277,13 @@ let activeTestTab = "cases";
 let editedTestSteps: FeatureRecord[] = [];
 let activeTestFieldScope = "case";
 let activeTestRunStartedAt = "";
+let editedStageToolIds: string[] = [];
 let faultTreeZoom = 1;
 let faultTreeSearch = "";
 let faultTreeCutSetLimit = 25;
 let faultTreeEditorLayer = "All";
 let architectureSelectedId = "";
+let architectureSelectedIds = new Set<string>();
 let architectureSelectedConstraintId = "";
 let architectureZoom = 1;
 let detachedArchitectureZoom = 1;
@@ -271,10 +297,18 @@ let architecturePaletteGroup = "Structural";
 let architectureConnectorKind = "dependency";
 let architectureInspectorEditing = false;
 let architectureInspectorRenderTimer: ReturnType<typeof setTimeout>;
+let architectureRichTextSession: { fieldId: string; range: Range | null; originalHtml: string; historyRemembered: boolean } | null = null;
 let architectureSourceTimer: ReturnType<typeof setTimeout>;
-let architectureDrag: { id: string; pointerId: number; startX: number; startY: number; x: number; y: number; latestX: number; latestY: number; moved: boolean; remembered: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
-let architectureConnection: { pointerId: number; relationshipId: string; endpoint: "source" | "target"; fixedElementId: string; fixedSide: string; point: { x: number; y: number }; targetId: string; targetSide: string; moved: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
+let architectureSavedTimer: ReturnType<typeof setTimeout>;
+let architectureDrag: { id: string; pointerId: number; startX: number; startY: number; x: number; y: number; originalParentId: string; positions: Record<string, { x: number; y: number }>; latestX: number; latestY: number; moved: boolean; remembered: boolean; bypassSnap: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
+let architectureResize: { id: string; pointerId: number; handle: string; start: { x: number; y: number }; original: { x: number; y: number; width: number; height: number }; moved: boolean; remembered: boolean; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
+let architectureConnection: { pointerId: number; relationshipId: string; endpoint: "source" | "target"; fixedElementId: string; fixedSide: string; fixedOffset: number; point: { x: number; y: number }; targetId: string; targetSide: string; targetOffset: number; moved: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
+let architectureWaypointDrag: { pointerId: number; relationshipId: string; index: number; moved: boolean } | null = null;
+let architectureMarquee: { pointerId: number; start: { x: number; y: number }; current: { x: number; y: number }; additive: boolean; moved: boolean } | null = null;
+let architectureClipboard: FeatureRecord | null = null;
 let architectureSuppressClick = false;
+let architectureSelectionHandledByPointer = false;
+let architecturePointerSelectionWasGroup = false;
 let architectureVerification: VerificationReport | null = null;
 let simulationModel: BehaviorModel | null = null;
 let simulationState: SimulationState | null = null;
@@ -308,9 +342,11 @@ const asilClass = asil => `asil-${asil.replace("ASIL ", "").toLowerCase()}`;
 
 // Validation and migration boundary for stored and imported project data.
 function migrateWorkspace(workspace, defaults = blankWorkspace()) {
+  const needsLegacyArchitectureMigration = !workspace.architecture?.diagrams?.length;
   for (const [key, value] of Object.entries(defaults)) workspace[key] ??= structuredClone(value);
   for (const [key, value] of Object.entries(defaults.assurance)) workspace.assurance[key] ??= structuredClone(value);
-  if (!workspace.architecture?.diagrams?.length) workspace.architecture = architectureWorkspaceFromPlantUml(workspace.plantuml || "@startuml\n@enduml");
+  if (needsLegacyArchitectureMigration) workspace.architecture = architectureWorkspaceFromPlantUml(workspace.plantuml || "@startuml\n@enduml");
+  normalizeArchitectureWorkspace(workspace.architecture);
   workspace.architecture.diagrams.forEach(diagram => {
     normalizeLegacyInterfaceConnectors(diagram);
     const legacyConstraints = diagram.elements?.filter(element => element.kind === "constraint") || [];
@@ -329,7 +365,9 @@ function migrateWorkspace(workspace, defaults = blankWorkspace()) {
       diagram.source = serializeArchitectureDsl(diagram);
     } else diagram.source ||= serializeArchitectureDsl(diagram);
   });
-  workspace.architecture.activeDiagramId ||= workspace.architecture.diagrams[0]?.id;
+  normalizeArchitectureWorkspace(workspace.architecture);
+  const primaryDiagram = workspace.architecture.diagrams.find(diagram => diagram.id === workspace.architecture.primaryDiagramId);
+  if (primaryDiagram) workspace.components = architectureComponentsFromDiagram(primaryDiagram);
   workspace.simulator ??= structuredClone(defaults.simulator || { seed: 1, scenarios: [], bounds: {} });
   workspace.simulator.seed = Number(workspace.simulator.seed) || 1;
   workspace.simulator.scenarios ??= [];
@@ -337,7 +375,17 @@ function migrateWorkspace(workspace, defaults = blankWorkspace()) {
   workspace.hazards.forEach(hazard => {
     hazard.status ??= "Open"; hazard.owner ??= ""; hazard.control ??= ""; hazard.residualRisk ??= ""; hazard.closureEvidence ??= "";
   });
+  const assignedTools = new Set();
+  workspace.workflow.phases.forEach(phase => {
+    if (!Array.isArray(phase.toolIds)) {
+      phase.toolIds = workspace.workflow.activities.filter(activity => activity.phaseId === phase.id).map(activity => activity.analysis).filter(Boolean).filter(toolId => !assignedTools.has(toolId) && assignedTools.add(toolId));
+    }
+    phase.toolIds = [...new Set(phase.toolIds.filter(toolId => typeof toolId === "string"))];
+  });
   workspace.workflow.activities.forEach(activity => activity.predecessor ??= "");
+  workspace.haraTemplate ??= { fields: [] };
+  workspace.haraTemplate.fields = Array.isArray(workspace.haraTemplate.fields) ? workspace.haraTemplate.fields : [];
+  workspace.hara.forEach(row => row.custom ??= {});
   // Layer selection is a transient review filter; every project opens at the complete tree.
   workspace.faultTree.activeLayer = "All";
   workspace.faultTree.layerCount = Number.isInteger(workspace.faultTree.layerCount) && workspace.faultTree.layerCount >= 1 && workspace.faultTree.layerCount <= 12 ? workspace.faultTree.layerCount : 3;
@@ -586,6 +634,10 @@ function persistState() {
 }
 function save() { invalidateArchitectureVerification(); persistState(); renderAll(); }
 function switchWorkspace(id, historyMode: string | false = "push") {
+  const architectureEditor = $("#plantuml-source") as HTMLTextAreaElement;
+  if (document.activeElement === architectureEditor) architectureEditor.blur();
+  clearTimeout(architectureSourceTimer);
+  architectureSourceDraft = "";
   if (notepadDirty) saveNotepad();
   refreshWorkspaceRegistry();
   if (!workspaceRegistry.workspaces.some(workspace => workspace.id === id)) return;
@@ -1399,8 +1451,12 @@ function faultTreeCutSets(model: FaultTreeModel, id = model.top): { sets: string
 }
 function activeArchitectureDiagram() {
   state.architecture ??= architectureWorkspaceFromPlantUml(state.plantuml || "@startuml\n@enduml");
-  if (!state.architecture.diagrams?.length) state.architecture = architectureWorkspaceFromPlantUml(state.plantuml || "@startuml\n@enduml");
-  return state.architecture.diagrams.find(diagram => diagram.id === state.architecture.activeDiagramId) || state.architecture.diagrams[0];
+  normalizeArchitectureWorkspace(state.architecture);
+  return normalizeDiagram(state.architecture.diagrams.find(diagram => diagram.id === state.architecture.activeDiagramId) || state.architecture.diagrams[0]);
+}
+function primaryArchitectureDiagram() {
+  normalizeArchitectureWorkspace(state.architecture);
+  return state.architecture.diagrams.find(diagram => diagram.id === state.architecture.primaryDiagramId) || state.architecture.diagrams[0];
 }
 function setActiveArchitectureDiagram(diagram) {
   normalizeLegacyInterfaceConnectors(diagram);
@@ -1419,14 +1475,44 @@ function invalidateSimulationPlayback(message = "") {
 }
 function invalidateArchitectureVerification() { architectureVerification = null; }
 function syncArchitectureContext(diagram = activeArchitectureDiagram(), { updateSource = true } = {}) {
-  if (diagram.elements?.length) {
-    state.components = architectureComponentsFromDiagram(diagram);
-    state.plantuml = plantUmlFromArchitectureDiagram(diagram);
-  } else {
-    state.components = [];
-    state.plantuml = plantUmlFromArchitectureDiagram(diagram);
-  }
+  if (diagram.id === state.architecture.primaryDiagramId) state.components = architectureComponentsFromDiagram(diagram);
+  state.plantuml = plantUmlFromArchitectureDiagram(diagram);
   if (updateSource) diagram.source = serializeArchitectureDsl(diagram);
+}
+function setArchitectureSaveStatus(status: "saving" | "saved" | "error" = "saved") {
+  const element = $("#architecture-save-status");
+  if (!element) return;
+  clearTimeout(architectureSavedTimer);
+  element.className = `autosave-status ${status === "saved" ? "" : status}`;
+  element.textContent = status === "saving" ? "Saving…" : status === "error" ? "Save failed" : "Saved";
+  if (status === "saving") architectureSavedTimer = setTimeout(() => setArchitectureSaveStatus("saved"), 350);
+}
+function switchArchitectureDiagram(id: string) {
+  const diagram = state.architecture.diagrams.find(item => item.id === id);
+  if (!diagram || diagram.id === state.architecture.activeDiagramId) return;
+  const editor = $<HTMLTextAreaElement>("#plantuml-source");
+  if (document.activeElement === editor) editor.blur();
+  clearTimeout(architectureSourceTimer);
+  state.architecture.activeDiagramId = diagram.id;
+  architectureSelectedId = ""; architectureSelectedConstraintId = ""; architectureHistory = []; architectureFuture = [];
+  invalidateSimulationPlayback(); invalidateArchitectureVerification();
+  persistState(); setArchitectureSaveStatus("saved"); renderArchitecture();
+}
+function renderDiagramLibrary() {
+  normalizeArchitectureWorkspace(state.architecture);
+  $("#architecture-diagram-tabs").innerHTML = state.architecture.diagrams.map(diagram => `<button class="diagram-tab" type="button" role="tab" aria-selected="${diagram.id === state.architecture.activeDiagramId}" data-open-diagram="${esc(diagram.id)}" title="${esc(diagram.type)} diagram · ${esc(diagram.name)}">${esc(diagram.name)}</button>`).join("");
+}
+function renderDiagramManager() {
+  const query = String($<HTMLInputElement>("#architecture-diagram-search")?.value || "").trim().toLowerCase();
+  const diagrams = state.architecture.diagrams.filter(diagram => !query || `${diagram.name} ${diagram.type}`.toLowerCase().includes(query));
+  $("#architecture-diagram-list").innerHTML = diagrams.length ? diagrams.map(diagram => {
+    const index = state.architecture.diagrams.indexOf(diagram);
+    return `<article class="diagram-management-row ${diagram.id === state.architecture.activeDiagramId ? "active" : ""}"><div><strong>${esc(diagram.name)}${diagram.id === state.architecture.primaryDiagramId ? '<span class="primary-diagram-badge">Primary</span>' : ""}</strong><small>${esc(diagram.type)} · ${diagram.elements.length} elements · revision ${diagram.revision || 1}</small></div><div class="toolbar-actions"><button type="button" class="button secondary small" data-open-diagram="${esc(diagram.id)}">Open</button><button type="button" class="button secondary small" data-rename-diagram="${esc(diagram.id)}">Rename</button><button type="button" class="button secondary small" data-duplicate-diagram="${esc(diagram.id)}">Duplicate</button><button type="button" class="button secondary small" data-primary-diagram="${esc(diagram.id)}" ${diagram.id === state.architecture.primaryDiagramId ? "disabled" : ""}>Make primary</button><button type="button" class="mini-btn" title="Move up" data-move-diagram="${esc(diagram.id)}" data-direction="-1" ${index === 0 ? "disabled" : ""}>↑</button><button type="button" class="mini-btn" title="Move down" data-move-diagram="${esc(diagram.id)}" data-direction="1" ${index === state.architecture.diagrams.length - 1 ? "disabled" : ""}>↓</button><button type="button" class="button danger small" data-delete-diagram="${esc(diagram.id)}" ${state.architecture.diagrams.length === 1 ? "disabled" : ""}>Delete</button></div></article>`;
+  }).join("") : '<p class="empty-state">No diagrams match this search.</p>';
+}
+function saveArchitectureWorkspace() {
+  try { setArchitectureSaveStatus("saving"); persistState(); }
+  catch (error) { setArchitectureSaveStatus("error"); throw error; }
 }
 function applyArchitectureSource(source = ($("#plantuml-source") as HTMLTextAreaElement).value, { remember = true } = {}) {
   const status = $("#render-status");
@@ -1436,7 +1522,10 @@ function applyArchitectureSource(source = ($("#plantuml-source") as HTMLTextArea
     let parsed = parseArchitectureDsl(source, current);
     const hasNewEntities = parsed.elements.some(element => !priorByAlias.has(String(element.taggedValues?.alias || "").toLowerCase()));
     if (hasNewEntities) {
-      const laidOut = applyAutoLayout(parsed, current.view?.style?.layoutMode || "left-right");
+      const hasNestedPackages = parsed.elements.some(element => element.parentId && parsed.elements.some(parent => parent.id === element.parentId && parent.kind === "package"));
+      const direction = parsed.view?.style?.renderProfile?.direction || "";
+      const directedMode = ["LR", "RL"].includes(direction) ? "left-right" : ["TB", "BT"].includes(direction) ? "layered" : current.view?.style?.layoutMode || "left-right";
+      const laidOut = applyAutoLayout(parsed, hasNestedPackages ? "plantuml-nested" : directedMode);
       laidOut.elements.forEach(element => {
         const prior = priorByAlias.get(String(element.taggedValues?.alias || "").toLowerCase());
         if (prior?.view) element.view = structuredClone(prior.view);
@@ -1484,7 +1573,7 @@ function mutateArchitecture(mutator, { updateSource = true } = {}) {
   invalidateArchitectureVerification();
   setActiveArchitectureDiagram(diagram);
   syncArchitectureContext(diagram, { updateSource });
-  persistState();
+  saveArchitectureWorkspace();
   renderArchitecture();
   renderMetrics();
   renderFaultTreeBuilder();
@@ -1495,6 +1584,13 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
   const rel = diagram.relationships.find(item => `edge:${item.id}` === architectureSelectedId);
   const numericValue = target instanceof HTMLInputElement ? target.valueAsNumber : Number.NaN;
   const geometryField = ["architecture-element-x", "architecture-element-y", "architecture-element-width", "architecture-element-height"].includes(target.id);
+  const selectedElements = diagram.elements.filter(element => selectedArchitectureElementIds(diagram).includes(element.id) && !diagram.layers.find(layer => layer.id === element.layerId)?.locked);
+  const selectedRelationships = diagram.relationships.filter(rel => selectedArchitectureRelationshipIds(diagram).includes(rel.id) && !diagram.layers.find(layer => layer.id === rel.layerId)?.locked);
+  if (target.id === "architecture-batch-fill") selectedElements.forEach(element => element.view.style.fill = target.value);
+  if (target.id === "architecture-batch-stroke") selectedElements.forEach(element => element.view.style.stroke = target.value);
+  if (target.id === "architecture-batch-text") selectedElements.forEach(element => element.view.style.text = target.value);
+  if (target.id === "architecture-batch-edge-color") selectedRelationships.forEach(rel => rel.style.color = target.value);
+  if (target.id === "architecture-batch-edge-path" && target.value) selectedRelationships.forEach(rel => rel.route.path = target.value);
   if (selected && target.id === "architecture-element-name") selected.name = target.value;
   if (selected && target.id === "architecture-element-kind") selected.kind = target.value;
   if (selected && target.id === "architecture-element-alias") {
@@ -1502,10 +1598,24 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
     const nextAlias = architectureAlias(target.value);
     selected.taggedValues.alias = nextAlias;
   }
+  if (selected && target.id === "architecture-element-parent") {
+    const descendants = new Set(architectureDescendantIds(selected.id, diagram));
+    selected.parentId = target.value && !descendants.has(target.value) ? target.value : "";
+    diagram.elements.filter(element => element.kind === "package").forEach(element => { element.properties ||= {}; element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id); });
+  }
   if (selected && target.id === "architecture-element-x" && Number.isFinite(numericValue)) selected.view.x = numericValue;
   if (selected && target.id === "architecture-element-y" && Number.isFinite(numericValue)) selected.view.y = numericValue;
   if (selected && target.id === "architecture-element-width" && numericValue >= 20) selected.view.width = numericValue;
   if (selected && target.id === "architecture-element-height" && numericValue >= 20) selected.view.height = numericValue;
+  if (selected && target.id === "architecture-element-fill") selected.view.style.fill = target.value;
+  if (selected && target.id === "architecture-element-stroke") selected.view.style.stroke = target.value;
+  if (selected && target.id === "architecture-element-text") selected.view.style.text = target.value;
+  if (selected && target.id === "architecture-element-opacity" && numericValue >= 0.1 && numericValue <= 1) selected.view.style.opacity = numericValue;
+  if (selected && target.id === "architecture-element-stroke-width" && numericValue >= 1 && numericValue <= 8) selected.view.style.strokeWidth = numericValue;
+  if (selected && target.id === "architecture-element-corner-radius" && numericValue >= 0) selected.view.style.cornerRadius = numericValue;
+  if (selected && target.id === "architecture-element-font-family") selected.view.style.fontFamily = target.value;
+  if (selected && target.id === "architecture-element-font-size" && numericValue >= 8 && numericValue <= 96) selected.view.style.fontSize = numericValue;
+  if (selected && target.id === "architecture-element-text-align") selected.view.style.textAlign = target.value;
   if (selected && target.id === "architecture-element-docs") { selected.properties ||= {}; selected.properties.documentation = target.value; selected.properties.body = target.value; }
   const selectedConstraint = selected?.properties?.constraints?.find(item => item.id === architectureSelectedConstraintId);
   if (selectedConstraint && target.id === "architecture-constraint-name") selectedConstraint.name = target.value;
@@ -1513,15 +1623,55 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
   if (selectedConstraint && target.id === "architecture-constraint-severity") selectedConstraint.severity = target.value;
   if (selectedConstraint && target.id === "architecture-constraint-message") selectedConstraint.message = target.value;
   if (rel && target.id === "architecture-edge-label") rel.label = target.value;
-  if (rel && target.id === "architecture-edge-kind") rel.kind = target.value;
-  if (rel && target.id === "architecture-edge-source") { rel.source = target.value; rel.route.sourceSide = ""; }
-  if (rel && target.id === "architecture-edge-target") { rel.target = target.value; rel.route.targetSide = ""; }
-  if (!selected && !rel) return false;
+  if (rel && target.id === "architecture-edge-kind") {
+    rel.kind = target.value;
+    rel.style = { ...(rel.style || {}), ...relationshipStylePreset(target.value) };
+  }
+  if (rel && target.id === "architecture-edge-source") { rel.source = target.value; rel.route.sourceSide = ""; rel.route.sourceAnchor = { side: "", offset: .5, fixed: false }; }
+  if (rel && target.id === "architecture-edge-target") { rel.target = target.value; rel.route.targetSide = ""; rel.route.targetAnchor = { side: "", offset: .5, fixed: false }; }
+  if (rel && target.id === "architecture-edge-path") rel.route.path = target.value;
+  if (rel && target.id === "architecture-edge-line") rel.style.line = target.value;
+  if (rel && target.id === "architecture-edge-jump") rel.style.jump = target.value;
+  if (rel && target.id === "architecture-edge-color") rel.style.color = target.value;
+  if (rel && target.id === "architecture-edge-width" && numericValue >= 1 && numericValue <= 8) rel.style.width = numericValue;
+  if (rel && target.id === "architecture-edge-start-marker") rel.style.startMarker = target.value;
+  if (rel && target.id === "architecture-edge-end-marker") rel.style.endMarker = target.value;
+  if (!selected && !rel && !target.id.startsWith("architecture-batch-")) return false;
   diagram.revision = (diagram.revision || 0) + 1;
   invalidateArchitectureVerification();
   syncArchitectureContext(diagram, { updateSource: !geometryField });
   persistState();
   return true;
+}
+function upgradeArchitectureRichTextField(id: string, kind: string, richText, fallback = "", multiline = false, richId = "", richIndex = -1) {
+  const original = $<HTMLElement>(`#${id}`); if (!original) return;
+  const editor = document.createElement("div"); editor.id = id; editor.className = `diagram-rich-field ${multiline ? "multiline" : ""}`; editor.contentEditable = "true"; editor.dataset.richField = kind; editor.dataset.richOriginal = richText?.html || esc(fallback); if (richId) editor.dataset.richId = richId; if (richIndex >= 0) editor.dataset.richIndex = String(richIndex); editor.setAttribute("role", "textbox"); editor.setAttribute("aria-multiline", String(multiline)); editor.innerHTML = editor.dataset.richOriginal; original.replaceWith(editor);
+}
+function attachArchitectureRichToolbar(id: string) {
+  const editor = $<HTMLElement>(`#${id}`); const label = editor?.closest("label"); if (!editor || !label) return;
+  label.insertAdjacentHTML("afterbegin", `<div class="inspector-rich-toolbar" data-rich-for="${id}" aria-label="${esc(label.querySelector("span")?.textContent || "Text")} formatting"><div class="rich-preset-row"><label><span>Font</span><select data-rich-style="font-family" title="Font family"><option value="Inter">Inter</option><option value="Arial">Arial</option><option value="Georgia">Georgia</option><option value="monospace">Monospace</option></select></label><label><span>Size</span><select data-rich-style="font-size" title="Text size preset"><option value="10pt">Small · 10pt</option><option value="12pt" selected>Medium · 12pt</option><option value="18pt">Large · 18pt</option><option value="24pt">Extra Large · 24pt</option></select></label><label class="rich-size-exact"><span>Exact</span><input data-rich-size-exact type="number" min="6" max="96" step="1" value="12" title="Exact font size in points" /><small>pt</small></label></div><div class="rich-command-row"><button type="button" data-rich-command="bold" title="Bold"><strong>B</strong></button><button type="button" data-rich-command="italic" title="Italic"><em>I</em></button><button type="button" data-rich-command="underline" title="Underline"><u>U</u></button><button type="button" data-rich-command="strikeThrough" title="Strike-through"><s>S</s></button><input data-rich-style="color" type="color" value="#172033" title="Text colour" /><button type="button" data-rich-command="justifyLeft" title="Align left">≡</button><button type="button" data-rich-command="justifyCenter" title="Align center">≣</button><button type="button" data-rich-command="justifyRight" title="Align right">≡</button><button type="button" data-rich-command="insertUnorderedList" title="Bulleted list">•</button><button type="button" data-rich-command="insertOrderedList" title="Numbered list">1.</button><button type="button" data-rich-command="createLink" title="Add link">🔗</button><button type="button" data-rich-command="removeFormat" title="Clear formatting">Tx</button></div></div>`);
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT); const text = walker.nextNode(); const range = document.createRange();
+  if (text) { range.selectNodeContents(text); range.collapse(true); } else range.selectNodeContents(editor);
+  syncArchitectureRichToolbar(editor, range);
+}
+function updateArchitectureRichTextField(editor: HTMLElement) {
+  const richText = sanitizeDiagramRichText(editor.innerHTML); const diagram = activeArchitectureDiagram();
+  const selected = diagram.elements.find(element => element.id === architectureSelectedId); const rel = diagram.relationships.find(item => `edge:${item.id}` === architectureSelectedId);
+  if (editor.dataset.richField === "element-title" && selected) { selected.richText = richText; selected.name = richText.plainText.replace(/\s*\n\s*/g, " ") || "Text"; if (selected.kind === "text") selected.properties.body = selected.name; }
+  if (editor.dataset.richField === "element-stereotype" && selected) { selected.stereotypeRichText = richText; selected.stereotype = richText.plainText.replace(/\s*\n\s*/g, " "); }
+  if (editor.dataset.richField === "element-documentation" && selected) { selected.documentationRichText = richText; selected.properties ||= {}; selected.properties.documentation = richText.plainText; selected.properties.body = richText.plainText; }
+  if (editor.dataset.richField === "connector-label" && rel) { rel.richText = richText; rel.label = richText.plainText; }
+  const constraint = selected?.properties?.constraints?.find(item => item.id === architectureSelectedConstraintId);
+  if (editor.dataset.richField === "constraint-name" && constraint) { constraint.nameRichText = richText; constraint.name = richText.plainText; }
+  if (editor.dataset.richField === "constraint-message" && constraint) { constraint.messageRichText = richText; constraint.message = richText.plainText; }
+  if (editor.dataset.richField === "diagram-name") { diagram.nameRichText = richText; diagram.name = richText.plainText || "Untitled diagram"; }
+  const group = (diagram.groups || []).find(item => item.id === editor.dataset.richId);
+  if (editor.dataset.richField === "group-name" && group) { group.nameRichText = richText; group.name = richText.plainText || "Group"; }
+  const layer = diagram.layers.find(item => item.id === editor.dataset.richId);
+  if (editor.dataset.richField === "layer-name" && layer) { layer.nameRichText = richText; layer.name = richText.plainText || "Layer"; }
+  const collection = editor.dataset.richField === "attribute" ? "attributes" : editor.dataset.richField === "operation" ? "operations" : "";
+  if (selected && collection) { const index = Number(editor.dataset.richIndex); selected.properties[`${collection}RichText`] ||= []; selected.properties[`${collection}RichText`][index] = richText; selected.properties[collection][index] = richText.plainText; }
+  diagram.revision = (diagram.revision || 0) + 1; invalidateArchitectureVerification(); syncArchitectureContext(diagram); persistState(); renderArchitectureCanvas();
 }
 function scheduleArchitectureInspectorRefresh(delay = 260) {
   clearTimeout(architectureInspectorRenderTimer);
@@ -1583,11 +1733,13 @@ function applySimulationOverlay(stage: HTMLElement) {
 function renderArchitectureCanvas() {
   const diagram = activeArchitectureDiagram();
   const stage = $("#architecture-stage") as HTMLElement;
+  const selectedIds = selectedArchitectureElementIds(diagram);
   stage.style.transform = `scale(${architectureZoom})`;
   stage.innerHTML = renderSvg(diagram, {
     selectedId: architectureSelectedId.startsWith("edge:") ? "" : architectureSelectedId,
-    selectedRelationshipId: architectureSelectedId.startsWith("edge:") ? architectureSelectedId.slice(5) : "",
-    viewport: architectureDrag?.viewport || architectureConnection?.viewport,
+    selectedIds,
+    selectedRelationshipIds: selectedArchitectureRelationshipIds(diagram),
+    viewport: architectureDrag?.viewport || architectureResize?.viewport || architectureConnection?.viewport,
     connectionPreview: architectureConnection ? {
       fixedElementId: architectureConnection.fixedElementId,
       fixedSide: architectureConnection.fixedSide,
@@ -1693,21 +1845,101 @@ function architectureSideToward(element, point: { x: number; y: number }) {
   if (element.kind === "interfaceConnector") return dx >= 0 ? "right" : "left";
   return Math.abs(dx / element.view.width) >= Math.abs(dy / element.view.height) ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "bottom" : "top");
 }
-function architectureAnchorPoint(element, side: string) {
-  const { x, y, width, height } = element.view;
-  if (element.kind === "interfaceConnector") return { x: side === "right" ? x + width - 4 : x + 4, y: y + height / 2 };
-  if (side === "top") return { x: x + width / 2, y };
-  if (side === "right") return { x: x + width, y: y + height / 2 };
-  if (side === "bottom") return { x: x + width / 2, y: y + height };
-  return { x, y: y + height / 2 };
+function architectureAnchorPoint(element, side: string, offset = 0.5) {
+  return elementSidePoint(element, side, offset);
+}
+function architectureDescendantIds(parentId: string, diagram = activeArchitectureDiagram()) {
+  const result: string[] = []; const visit = id => diagram.elements.filter(element => element.parentId === id).forEach(element => { result.push(element.id); visit(element.id); });
+  visit(parentId); return result;
+}
+function selectedArchitectureElementIds(diagram = activeArchitectureDiagram()) {
+  if (architectureSelectedId && !architectureSelectedIds.has(architectureSelectedId)) architectureSelectedIds = new Set([architectureSelectedId]);
+  architectureSelectedIds = new Set([...architectureSelectedIds].filter(id => id.startsWith("edge:") ? diagram.relationships.some(rel => `edge:${rel.id}` === id) : diagram.elements.some(element => element.id === id)));
+  return [...architectureSelectedIds].filter(id => !id.startsWith("edge:"));
+}
+function selectedArchitectureRelationshipIds(diagram = activeArchitectureDiagram()) {
+  selectedArchitectureElementIds(diagram);
+  return [...architectureSelectedIds].filter(id => id.startsWith("edge:")).map(id => id.slice(5));
+}
+function setArchitectureElementSelection(ids: string[], primaryId = ids[0] || "") {
+  architectureSelectedIds = new Set(ids);
+  architectureSelectedId = primaryId && architectureSelectedIds.has(primaryId) ? primaryId : ids[0] || "";
+}
+function toggleArchitectureRelationshipSelection(id: string, additive = false) {
+  const token = `edge:${id}`;
+  if (!additive) architectureSelectedIds = new Set([token]);
+  else if (architectureSelectedIds.has(token)) architectureSelectedIds.delete(token); else architectureSelectedIds.add(token);
+  architectureSelectedId = architectureSelectedIds.has(token) ? token : [...architectureSelectedIds][0] || "";
+}
+function architectureContainerGroupIds(element, diagram = activeArchitectureDiagram()) {
+  const manual = (diagram.groups || []).find(group => group.memberIds.includes(element.id));
+  if (manual) return [...manual.memberIds];
+  let root = element;
+  const seen = new Set([element.id]);
+  while (root.parentId && !seen.has(root.parentId)) {
+    const parent = diagram.elements.find(candidate => candidate.id === root.parentId);
+    if (!parent || parent.kind !== "package") break;
+    seen.add(parent.id); root = parent;
+  }
+  return root.kind === "package" ? packageMemberIds(diagram, root.id) : [element.id];
+}
+function selectArchitectureElement(element, additive = false, drill = true) {
+  const diagram = activeArchitectureDiagram();
+  const unit = architectureContainerGroupIds(element, diagram);
+  const current = selectedArchitectureElementIds(diagram);
+  if (additive) {
+    const next = new Set(current);
+    const removing = unit.every(id => next.has(id));
+    unit.forEach(id => removing ? next.delete(id) : next.add(id));
+    setArchitectureElementSelection([...next], next.has(element.id) ? element.id : [...next][0]);
+    return;
+  }
+  const sameUnit = current.length === unit.length && unit.every(id => architectureSelectedIds.has(id));
+  const individualMemberAlreadySelected = current.length === 1 && current[0] === element.id && unit.length > 1;
+  setArchitectureElementSelection((drill && sameUnit && unit.length > 1) || individualMemberAlreadySelected ? [element.id] : unit, element.id);
+}
+function architectureSelectionGroup(diagram = activeArchitectureDiagram()) {
+  const ids = selectedArchitectureElementIds(diagram);
+  const manual = (diagram.groups || []).find(group => group.memberIds.length === ids.length && group.memberIds.every(id => ids.includes(id)));
+  if (manual) return { kind: "manual", id: manual.id, memberIds: manual.memberIds };
+  const container = diagram.elements.find(element => element.kind === "package" && packageMemberIds(diagram, element.id).length === ids.length && packageMemberIds(diagram, element.id).every(id => ids.includes(id)));
+  return container ? { kind: "package", id: container.id, memberIds: ids } : null;
+}
+function groupArchitectureSelection() {
+  const ids = selectedArchitectureElementIds();
+  if (ids.length < 2 || architectureSelectionGroup()) return;
+  mutateArchitecture(diagram => {
+    const group = groupElements(diagram, ids, `Group ${(diagram.groups || []).length + 1}`);
+    if (group) setArchitectureElementSelection(group.memberIds as string[], group.memberIds[0] as string);
+  });
+}
+function ungroupArchitectureSelection() {
+  const selection = architectureSelectionGroup();
+  if (!selection) return;
+  mutateArchitecture(diagram => {
+    if (selection.kind === "manual") ungroupElements(diagram, selection.id);
+    else {
+      const container = diagram.elements.find(element => element.id === selection.id);
+      diagram.elements.filter(element => element.parentId === selection.id).forEach(element => { element.parentId = container?.parentId || ""; });
+      if (container) { container.properties ||= {}; container.properties.containsElements = false; }
+    }
+    if (selection.kind === "manual") setArchitectureElementSelection(selection.memberIds, selection.memberIds[0]);
+    else setArchitectureElementSelection([selection.id], selection.id);
+  });
+}
+function architectureNestingTarget(element, diagram = activeArchitectureDiagram()) {
+  const excluded = new Set([element.id, ...architectureDescendantIds(element.id, diagram)]);
+  const center = { x: element.view.x + element.view.width / 2, y: element.view.y + element.view.height / 2 };
+  return diagram.elements.filter(candidate => candidate.kind === "package" && !excluded.has(candidate.id) && center.x >= candidate.view.x && center.x <= candidate.view.x + candidate.view.width && center.y >= candidate.view.y && center.y <= candidate.view.y + candidate.view.height)
+    .sort((left, right) => left.view.width * left.view.height - right.view.width * right.view.height)[0] || null;
 }
 function architectureConnectionTarget(point: { x: number; y: number }, fixedElementId: string) {
   const target = [...activeArchitectureDiagram().elements].reverse().find(element => element.id !== fixedElementId && point.x >= element.view.x && point.x <= element.view.x + element.view.width && point.y >= element.view.y && point.y <= element.view.y + element.view.height);
-  if (!target) return { id: "", side: "" };
+  if (!target) return { id: "", side: "", offset: 0.5 };
   const fixed = activeArchitectureDiagram().elements.find(element => element.id === fixedElementId);
   if (target.kind === "interfaceConnector") {
     const fixedCenterX = fixed ? fixed.view.x + fixed.view.width / 2 : point.x;
-    return { id: target.id, side: fixedCenterX >= target.view.x + target.view.width / 2 ? "right" : "left" };
+    return { id: target.id, side: fixedCenterX >= target.view.x + target.view.width / 2 ? "right" : "left", offset: 0.5 };
   }
   const edgeDistances = [
     [point.y - target.view.y, "top"],
@@ -1718,7 +1950,12 @@ function architectureConnectionTarget(point: { x: number; y: number }, fixedElem
   edgeDistances.sort((a, b) => a[0] - b[0]);
   const nearEdge = edgeDistances[0][0] <= Math.min(target.view.width, target.view.height) * 0.22;
   const fixedCenter = fixed ? { x: fixed.view.x + fixed.view.width / 2, y: fixed.view.y + fixed.view.height / 2 } : point;
-  return { id: target.id, side: nearEdge ? edgeDistances[0][1] : architectureSideToward(target, fixedCenter) };
+  const side = nearEdge ? edgeDistances[0][1] : architectureSideToward(target, fixedCenter);
+  const rawOffset = ["top", "bottom"].includes(side) ? (point.x - target.view.x) / target.view.width : (point.y - target.view.y) / target.view.height;
+  // Endpoints slide continuously around the perimeter, like draw.io. Keep a
+  // small inset from corners so marker geometry remains legible.
+  const offset = Math.round(Math.max(.04, Math.min(.96, rawOffset)) * 100) / 100;
+  return { id: target.id, side, offset };
 }
 function scheduleArchitectureConnectionFrame(clientX: number, clientY: number) {
   if (!architectureConnection) return;
@@ -1726,6 +1963,7 @@ function scheduleArchitectureConnectionFrame(clientX: number, clientY: number) {
   const target = architectureConnectionTarget(architectureConnection.point, architectureConnection.fixedElementId);
   architectureConnection.targetId = target.id;
   architectureConnection.targetSide = target.side;
+  architectureConnection.targetOffset = target.offset;
   if (!architectureConnection.frame) architectureConnection.frame = requestAnimationFrame(() => {
     if (!architectureConnection) return;
     architectureConnection.frame = 0;
@@ -1739,9 +1977,61 @@ function applyArchitectureDragFrame() {
   if (!element) return;
   const dx = (architectureDrag.latestX - architectureDrag.startX) / architectureZoom;
   const dy = (architectureDrag.latestY - architectureDrag.startY) / architectureZoom;
-  element.view.x = Math.round((architectureDrag.x + dx) * 10) / 10;
-  element.view.y = Math.round((architectureDrag.y + dy) * 10) / 10;
+  const style = activeArchitectureDiagram().view?.style || {};
+  let nextX = architectureDrag.x + dx; let nextY = architectureDrag.y + dy;
+  if (!architectureDrag.bypassSnap && style.snapToGrid !== false) { nextX = snapCoordinate(nextX, style.gridSize); nextY = snapCoordinate(nextY, style.gridSize); }
+  if (!architectureDrag.bypassSnap && style.snapToShapes !== false) {
+    const peers = activeArchitectureDiagram().elements.filter(item => item.id !== element.id);
+    const threshold = 6;
+    const xCandidates = peers.flatMap(item => [item.view.x, item.view.x + item.view.width / 2 - element.view.width / 2, item.view.x + item.view.width - element.view.width]);
+    const yCandidates = peers.flatMap(item => [item.view.y, item.view.y + item.view.height / 2 - element.view.height / 2, item.view.y + item.view.height - element.view.height]);
+    const closeX = xCandidates.find(value => Math.abs(value - nextX) <= threshold); const closeY = yCandidates.find(value => Math.abs(value - nextY) <= threshold);
+    if (closeX !== undefined) nextX = closeX; if (closeY !== undefined) nextY = closeY;
+  }
+  element.view.x = Math.round(nextX * 10) / 10;
+  element.view.y = Math.round(nextY * 10) / 10;
+  const appliedX = element.view.x - architectureDrag.x; const appliedY = element.view.y - architectureDrag.y;
+  Object.entries(architectureDrag.positions).forEach(([id, position]) => {
+    if (id === element.id) return; const child = activeArchitectureDiagram().elements.find(item => item.id === id); if (!child) return;
+    child.view.x = Math.round((position.x + appliedX) * 10) / 10; child.view.y = Math.round((position.y + appliedY) * 10) / 10;
+  });
   renderArchitectureCanvas();
+}
+function applyArchitectureResize(clientX: number, clientY: number, bypassSnap = false) {
+  if (!architectureResize) return;
+  const element = activeArchitectureDiagram().elements.find(item => item.id === architectureResize?.id);
+  if (!element) return;
+  const point = architectureClientPoint(clientX, clientY);
+  const dx = point.x - architectureResize.start.x;
+  const dy = point.y - architectureResize.start.y;
+  const original = architectureResize.original;
+  const style = activeArchitectureDiagram().view?.style || {};
+  const snap = (value: number) => !bypassSnap && style.snapToGrid !== false ? snapCoordinate(value, style.gridSize) : value;
+  let left = original.x; let top = original.y; let right = original.x + original.width; let bottom = original.y + original.height;
+  if (architectureResize.handle.includes("w")) left = snap(original.x + dx);
+  if (architectureResize.handle.includes("e")) right = snap(original.x + original.width + dx);
+  if (architectureResize.handle.includes("n")) top = snap(original.y + dy);
+  if (architectureResize.handle.includes("s")) bottom = snap(original.y + original.height + dy);
+  const minimum = 20;
+  if (right - left < minimum) architectureResize.handle.includes("w") ? left = right - minimum : right = left + minimum;
+  if (bottom - top < minimum) architectureResize.handle.includes("n") ? top = bottom - minimum : bottom = top + minimum;
+  element.view.x = Math.round(left * 10) / 10;
+  element.view.y = Math.round(top * 10) / 10;
+  element.view.width = Math.round((right - left) * 10) / 10;
+  element.view.height = Math.round((bottom - top) * 10) / 10;
+  renderArchitectureCanvas();
+}
+function commitArchitectureResize() {
+  if (!architectureResize?.moved) return;
+  const diagram = activeArchitectureDiagram();
+  diagram.revision = (diagram.revision || 0) + 1;
+  invalidateSimulationPlayback("Model changed. Run simulation to start again.");
+  invalidateArchitectureVerification();
+  syncArchitectureContext(diagram);
+  persistState();
+  renderArchitecture();
+  renderMetrics();
+  renderFaultTreeBuilder();
 }
 function commitArchitectureDrag() {
   if (!architectureDrag?.moved) return;
@@ -1750,8 +2040,12 @@ function commitArchitectureDrag() {
     applyArchitectureDragFrame();
   }
   const diagram = activeArchitectureDiagram();
+  const movedElement = diagram.elements.find(element => element.id === architectureDrag.id);
+  if (movedElement) movedElement.parentId = architectureNestingTarget(movedElement, diagram)?.id || "";
+  const nestingChanged = Boolean(movedElement && movedElement.parentId !== architectureDrag.originalParentId);
+  diagram.elements.filter(element => element.kind === "package").forEach(element => { element.properties ||= {}; element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id); });
   diagram.revision = (diagram.revision || 0) + 1;
-  syncArchitectureContext(diagram, { updateSource: false });
+  syncArchitectureContext(diagram, { updateSource: nestingChanged });
   persistState();
   renderArchitecture();
   renderMetrics();
@@ -1760,14 +2054,14 @@ function commitArchitectureDrag() {
 function deleteArchitectureSelection() {
   if (!architectureSelectedId) return;
   mutateArchitecture(diagram => {
-    const relId = architectureSelectedId.startsWith("edge:") ? architectureSelectedId.slice(5) : "";
-    if (relId) diagram.relationships = diagram.relationships.filter(rel => rel.id !== relId);
-    else {
-      diagram.elements = diagram.elements.filter(element => element.id !== architectureSelectedId);
-      diagram.modelElementIds = diagram.modelElementIds.filter(id => id !== architectureSelectedId);
-      diagram.relationships = diagram.relationships.filter(rel => rel.source !== architectureSelectedId && rel.target !== architectureSelectedId);
-    }
-    architectureSelectedId = "";
+    const elementIds = new Set(selectedArchitectureElementIds(diagram));
+    const relationshipIds = new Set(selectedArchitectureRelationshipIds(diagram));
+    diagram.elements.forEach(element => { if (element.parentId && elementIds.has(element.parentId)) element.parentId = diagram.elements.find(parent => parent.id === element.parentId)?.parentId || ""; });
+    diagram.elements = diagram.elements.filter(element => !elementIds.has(element.id));
+    diagram.modelElementIds = diagram.modelElementIds.filter(id => !elementIds.has(id));
+    diagram.relationships = diagram.relationships.filter(rel => !relationshipIds.has(rel.id) && !elementIds.has(rel.source) && !elementIds.has(rel.target));
+    diagram.groups = (diagram.groups || []).map(group => ({ ...group, memberIds: group.memberIds.filter(id => !elementIds.has(id)) })).filter(group => group.memberIds.length > 1);
+    architectureSelectedIds.clear(); architectureSelectedId = "";
   });
 }
 function starterFailureModes(component: { id: string; name: string }) {
@@ -2558,6 +2852,8 @@ function renderFaultTree() {
 
 // ISO 26262 HARA and safety-goal feature.
 function renderHara() {
+  const customFields = (state.haraTemplate?.fields || []).filter(field => !field.archived && field.visible !== false);
+  $("#hara-head").innerHTML = `<tr><th>Event</th><th>Hazard and situation</th><th>Malfunction</th><th>S</th><th>E</th><th>C</th><th>ASIL</th><th>Safety goal</th>${customFields.map(field => `<th title="${esc(field.helpText || field.label)}">${esc(field.label)}</th>`).join("")}<th>Actions</th></tr>`;
   $("#hara-count").textContent = state.hara.length;
   $("#hara-summary").innerHTML = ["QM", "ASIL A", "ASIL B", "ASIL C", "ASIL D"].map(asil => `<div class="hara-stat"><strong>${state.hara.filter(row => deriveAsil(row.severity, row.exposure, row.controllability) === asil).length}</strong><span>${asil} events</span></div>`).join("");
   $("#hara-body").innerHTML = state.hara.map(row => {
@@ -2567,6 +2863,7 @@ function renderHara() {
       <td><strong>${esc(row.hazard)} · ${esc(named("hazards", row.hazard))}</strong><span class="subtext">${esc(row.situation)} · ${esc(named("situations", row.situation))}</span></td>
       <td>${esc(row.malfunction)}</td><td>${esc(row.severity)}</td><td>${esc(row.exposure)}</td><td>${esc(row.controllability)}</td>
       <td><span class="asil ${asilClass(asil)}">${esc(asil)}</span></td><td>${esc(row.safetyGoal || "—")}<span class="subtext">${esc(goalBy(row.safetyGoal)?.text || "Not linked")}</span></td>
+      ${customFields.map(field => `<td>${formatHaraCustomValue(field, row.custom?.[field.key])}</td>`).join("")}
       <td><div class="row-actions"><button class="mini-btn" title="Edit" data-edit-hara="${row.id}">✎</button><button class="mini-btn" title="Delete" data-delete-hara="${row.id}">×</button></div></td>
     </tr>`;
   }).join("");
@@ -2611,7 +2908,7 @@ function renderWorkflow() {
     const phaseActivities = activities.filter(activity => activity.phaseId === phase.id);
     const phaseReady = phaseActivities.length && phaseActivities.every(activity => workflowGateReady(activity));
     return `<section class="workflow-phase">
-      <div class="workflow-phase-header"><div><p class="eyebrow">Phase ${phaseIndex + 1}</p><h3>${esc(phase.name)}</h3><p>${esc(phase.purpose)}</p></div><div class="workflow-phase-actions"><span class="status ${phaseReady ? "verified" : "draft"}">${phaseReady ? "Gate ready" : `${phaseActivities.filter(activity => activity.status === "Complete").length}/${phaseActivities.length} complete`}</span><button class="mini-btn" title="Delete phase" data-delete-workflow-phase="${phase.id}">×</button></div></div>
+      <div class="workflow-phase-header"><div><p class="eyebrow">Phase ${phaseIndex + 1}</p><h3>${esc(phase.name)}</h3><p>${esc(phase.purpose)}</p><div class="stage-tool-chips">${(phase.toolIds || []).map(id => featureById(id)).filter(Boolean).map(feature => `<button type="button" data-view="${feature.id}">${esc(feature.shortTitle || feature.title)}</button>`).join("") || "<span>No stage tools assigned</span>"}</div></div><div class="workflow-phase-actions"><span class="status ${phaseReady ? "verified" : "draft"}">${phaseReady ? "Gate ready" : `${phaseActivities.filter(activity => activity.status === "Complete").length}/${phaseActivities.length} complete`}</span><button class="button secondary small" type="button" data-manage-stage-tools="${phase.id}">Tools</button><button class="mini-btn" title="Delete phase" data-delete-workflow-phase="${phase.id}">×</button></div></div>
       <div class="workflow-activity-list">${phaseActivities.length ? phaseActivities.map(activity => {
         const ready = workflowGateReady(activity);
         const statusClass = activity.status === "Complete" ? "verified" : activity.status === "In progress" ? "planned" : "draft";
@@ -2649,20 +2946,29 @@ function renderWorkflow() {
 // Architecture feature.
 function renderArchitecture() {
   const diagram = activeArchitectureDiagram();
+  renderDiagramLibrary();
   applyArchitecturePaneSizes();
   syncArchitectureContext(diagram, { updateSource: !diagram.source });
   const validation = validateDiagram(diagram);
+  const selectedIds = selectedArchitectureElementIds(diagram);
+  const selectedRelationshipIds = selectedArchitectureRelationshipIds(diagram);
   const selectedElement = diagram.elements.find(element => element.id === architectureSelectedId);
   const selectedRelationship = diagram.relationships.find(rel => `edge:${rel.id}` === architectureSelectedId);
   $("#architecture-diagram-title").textContent = diagram.name || "System architecture";
-  $("#architecture-diagram-meta").textContent = `${diagram.type} diagram · ${diagram.elements.length} elements · ${diagram.relationships.length} relationships`;
+  const renderProfile = diagram.view?.style?.renderProfile;
+  $("#architecture-diagram-meta").textContent = `${diagram.type} diagram · ${diagram.elements.length} elements · ${diagram.relationships.length} relationships · ${(diagram.groups || []).length} manual groups${renderProfile ? ` · ${renderProfile.theme} · ${renderProfile.direction} · ${renderProfile.lineType}` : ""}`;
+  const selectedGroup = architectureSelectionGroup(diagram);
+  ($<HTMLButtonElement>("#architecture-group-btn")).disabled = selectedIds.length < 2 || Boolean(selectedGroup);
+  ($<HTMLButtonElement>("#architecture-ungroup-btn")).disabled = !selectedGroup;
   $("#architecture-convert-plantuml-btn").hidden = diagram.sourceFormat === "plantuml-asasbits-v1";
   const layoutSelect = $("#architecture-layout") as HTMLSelectElement;
   if (diagram.view?.style?.layoutMode && [...layoutSelect.options].some(option => option.value === diagram.view.style.layoutMode)) layoutSelect.value = diagram.view.style.layoutMode;
   $("#architecture-palette-group").innerHTML = UML_PALETTE_GROUPS.map(group => `<option value="${esc(group.name)}" ${group.name === architecturePaletteGroup ? "selected" : ""}>${esc(group.name)}</option>`).join("");
   $("#architecture-palette").innerHTML = UML_PALETTE_GROUPS.filter(group => group.name === architecturePaletteGroup).map(group => `<div class="palette-grid">${group.kinds.map(kind => `<button class="shape-pick" data-add-architecture="${esc(kind)}" title="Add ${esc(kind)}"><span>${esc(kind.replace(/([A-Z])/g, " $1").replace(/^./, char => char.toUpperCase()))}</span></button>`).join("")}</div>`).join("");
   renderArchitectureCanvas();
-  $("#architecture-connector-kind").innerHTML = UML_RELATIONSHIP_KINDS.map(kind => `<option value="${esc(kind)}" ${kind === architectureConnectorKind ? "selected" : ""}>${esc(kind.replace(/([A-Z])/g, " $1"))}</option>`).join("");
+  $("#architecture-connector-kind").innerHTML = relationshipOptions(architectureConnectorKind);
+  $("#architecture-grid-btn").setAttribute("aria-pressed", String(diagram.view.style.grid !== false));
+  $("#architecture-snap-btn").setAttribute("aria-pressed", String(diagram.view.style.snapToGrid !== false || diagram.view.style.snapToShapes !== false));
   $("#architecture-zoom-value").textContent = `${Math.round(architectureZoom * 100)}%`;
   const validationClass = validation.status === "valid" ? "valid" : validation.status === "warning" ? "warning" : "error";
   $("#architecture-validation").className = `canvas-status ${validationClass}`;
@@ -2670,13 +2976,21 @@ function renderArchitecture() {
   renderArchitectureSimulationUI();
   const plantumlEditor = $("#plantuml-source") as HTMLTextAreaElement;
   if (document.activeElement !== plantumlEditor) plantumlEditor.value = diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram);
-  $("#component-count").textContent = state.components.length;
-  $("#component-list").innerHTML = state.components.length ? state.components.map(x => `<div class="component-item"><strong>${esc(x.name)}</strong><span>${esc(x.id)}</span></div>`).join("") : `<p class="dialog-copy">Define component-like entities in UML source or add them from the palette.</p>`;
-  $("#architecture-outline").innerHTML = diagram.elements.length ? diagram.elements.map(element => `<button class="${element.id === architectureSelectedId ? "active" : ""}" data-select-architecture="${esc(element.id)}">${esc(element.kind)} · ${esc(element.name)}</button>`).join("") : `<p class="dialog-copy">Add elements from the palette.</p>`;
-  if (selectedRelationship) {
+  $("#architecture-layers").innerHTML = diagram.layers.map(layer => `<div class="layer-row ${layer.id === diagram.activeLayerId ? "active" : ""}"><button type="button" data-select-layer="${esc(layer.id)}">${esc(layer.name)}</button><button type="button" class="mini-btn" data-toggle-layer="${esc(layer.id)}" title="${layer.visible === false ? "Show" : "Hide"} layer">${layer.visible === false ? "◌" : "●"}</button><button type="button" class="mini-btn" data-lock-layer="${esc(layer.id)}" title="${layer.locked ? "Unlock" : "Lock"} layer">${layer.locked ? "🔒" : "○"}</button></div>`).join("");
+  if (selectedIds.length + selectedRelationshipIds.length > 1 && !selectedGroup) {
+    const shapes = diagram.elements.filter(element => selectedIds.includes(element.id));
+    const edges = diagram.relationships.filter(rel => selectedRelationshipIds.includes(rel.id));
+    $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${shapes.length} shapes · ${edges.length} connectors</strong><p>Style changes apply to every compatible unlocked item. Geometry commands affect shapes only.</p></div><div class="architecture-style-fields">${shapes.length ? '<label><span>Fill</span><input id="architecture-batch-fill" type="color" value="#ffffff" /></label><label><span>Border</span><input id="architecture-batch-stroke" type="color" value="#233044" /></label><label><span>Text</span><input id="architecture-batch-text" type="color" value="#172033" /></label>' : ""}${edges.length ? '<label><span>Connector colour</span><input id="architecture-batch-edge-color" type="color" value="#3c4658" /></label><label><span>Connector path</span><select id="architecture-batch-edge-path"><option value="">Mixed</option><option>straight</option><option>orthogonal</option><option>rounded-orthogonal</option><option>curved</option></select></label>' : ""}</div><button class="button secondary small" id="architecture-delete-selection">Delete selection</button>`;
+  } else if (selectedRelationship) {
     const sourceOptions = diagram.elements.map(element => `<option value="${esc(element.id)}" ${element.id === selectedRelationship.source ? "selected" : ""}>${esc(element.name)}</option>`).join("");
     const targetOptions = diagram.elements.map(element => `<option value="${esc(element.id)}" ${element.id === selectedRelationship.target ? "selected" : ""}>${esc(element.name)}</option>`).join("");
-    $("#architecture-inspector").innerHTML = `<label><span>Connector label</span><input id="architecture-edge-label" value="${esc(selectedRelationship.label || "")}" /></label><label><span>Connector type</span><select id="architecture-edge-kind">${UML_RELATIONSHIP_KINDS.map(kind => `<option value="${esc(kind)}" ${kind === selectedRelationship.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Source</span><select id="architecture-edge-source">${sourceOptions}</select></label><label><span>Destination</span><select id="architecture-edge-target">${targetOptions}</select></label><button class="button secondary small" id="architecture-delete-selection">Delete connector</button>`;
+    $("#architecture-inspector").innerHTML = `<label><span>Relationship preset</span><select id="architecture-edge-kind">${relationshipOptions(selectedRelationship.kind)}</select><small>Changing the preset applies its standard UML line and endpoints. You can then override either marker.</small></label><label><span>Connector label</span><input id="architecture-edge-label" value="${esc(selectedRelationship.label || "")}" /></label><label><span>Source</span><select id="architecture-edge-source">${sourceOptions}</select></label><label><span>Destination</span><select id="architecture-edge-target">${targetOptions}</select></label><div class="architecture-style-fields"><label><span>Path</span><select id="architecture-edge-path">${["straight", "orthogonal", "rounded-orthogonal", "curved"].map(value => `<option ${value === selectedRelationship.route.path ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Line</span><select id="architecture-edge-line">${["solid", "dashed", "dotted"].map(value => `<option ${value === selectedRelationship.style.line ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Start marker</span><select id="architecture-edge-start-marker">${markerOptions(selectedRelationship.style.startMarker)}</select></label><label><span>End marker</span><select id="architecture-edge-end-marker">${markerOptions(selectedRelationship.style.endMarker)}</select></label><label><span>Colour</span><input id="architecture-edge-color" type="color" value="${esc(selectedRelationship.style.color)}" /></label><label><span>Width</span><input id="architecture-edge-width" type="number" min="1" max="8" value="${selectedRelationship.style.width}" /></label></div><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-add-waypoint">Add waypoint</button><button type="button" class="button secondary small" id="architecture-clear-waypoints" ${selectedRelationship.route.points.length ? "" : "disabled"}>Clear waypoints</button></div><button class="button secondary small" id="architecture-delete-selection">Delete connector</button>`;
+    const startMarkerField = $("#architecture-edge-start-marker")?.closest("label");
+    startMarkerField?.insertAdjacentHTML("beforebegin", `<label><span>Line jumps</span><select id="architecture-edge-jump" title="How this connector crosses connectors drawn beneath it">${[["arc", "Arc"], ["gap", "Gap"], ["none", "None"]].map(([value, label]) => `<option value="${value}" ${value === (selectedRelationship.style.jump || "arc") ? "selected" : ""}>${label}</option>`).join("")}</select></label>`);
+  } else if (selectedGroup && selectedIds.length > 1) {
+    const packageGroup = selectedGroup.kind === "package";
+    $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${packageGroup ? "PlantUML package group" : "Canvas group"}</strong><p>${selectedIds.length} elements are selected and move together. ${packageGroup ? "Package membership is synchronized with the PlantUML nesting structure." : "This group affects canvas editing only and is retained in AsasBits metadata."}</p><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-ungroup-selection">${packageGroup ? "Release package contents" : "Ungroup"}</button></div><small>${packageGroup ? "Click a child again to drill into the package, or drag a child outside after drilling down." : "Click a member again to edit it independently."}</small></div>`;
+    if (!packageGroup) $("#architecture-inspector").insertAdjacentHTML("afterbegin", `<label><span>Group name</span><input id="architecture-group-name" value="${esc((diagram.groups || []).find(item => item.id === selectedGroup.id)?.name || "Group")}" /></label>`);
   } else if (selectedElement) {
     const targets = diagram.elements.filter(element => element.id !== selectedElement.id);
     const selectedAlias = String(selectedElement.taggedValues?.alias || "");
@@ -2685,10 +2999,34 @@ function renderArchitecture() {
     const selectedConstraint = attachedConstraints.find(item => item.id === architectureSelectedConstraintId);
     const constraintEditor = selectedConstraint ? `<div class="constraint-verification-fields"><div class="constraint-rule-guide"><strong>Constraint on ${esc(selectedAlias)}</strong><p>This is a semantic limitation of the component, not a diagram shape. Use <code>SELF</code> to reference ${esc(selectedAlias)}.</p><code>connected(SELF, DRIVE, "dependency")</code><code>hasTrace(SELF, "requirement")</code><p>Combine expressions with <code>not</code>, <code>and</code>, <code>or</code>, and parentheses.</p></div><label><span>Constraint name</span><input id="architecture-constraint-name" value="${esc(selectedConstraint.name)}" /></label><label><span>Rule</span><textarea id="architecture-constraint-assertion" placeholder='e.g. connected(SELF, ROBOT, "dependency")'>${esc(selectedConstraint.assertion || "")}</textarea></label><label><span>Failure severity</span><select id="architecture-constraint-severity">${["error", "warning", "info"].map(value => `<option value="${value}" ${value === (selectedConstraint.severity || "error") ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Failure message</span><textarea id="architecture-constraint-message" placeholder="Explain the violated limitation and the expected component behavior.">${esc(selectedConstraint.message || "")}</textarea></label><button type="button" class="button secondary small" id="architecture-delete-constraint">Delete constraint</button></div>` : "";
     const componentRuleFields = isComponent ? `<div class="component-constraint-controls"><div><strong>Component constraints</strong><p>Record limitations separately from the component description. Rules can reference this component as <code>SELF</code>.</p></div><button type="button" class="button secondary small" data-add-component-constraint="${esc(selectedElement.id)}">Add constraint</button>${attachedConstraints.map(item => `<button type="button" class="component-constraint-link ${item.id === architectureSelectedConstraintId ? "active" : ""}" data-select-component-constraint="${esc(item.id)}">${esc(item.name)}</button>`).join("")}${constraintEditor}</div>` : "";
-    $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label><div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><label><span>Description</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${componentRuleFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${UML_RELATIONSHIP_KINDS.map(kind => `<option value="${esc(kind)}">${esc(kind)}</option>`).join("")}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
+    const invalidParents = new Set([selectedElement.id, ...architectureDescendantIds(selectedElement.id, diagram)]);
+    const parentField = `<label><span>Nested in package</span><select id="architecture-element-parent"><option value="">Top level</option>${diagram.elements.filter(element => element.kind === "package" && !invalidParents.has(element.id)).map(element => `<option value="${esc(element.id)}" ${element.id === selectedElement.parentId ? "selected" : ""}>${esc(element.name)}</option>`).join("")}</select></label>`;
+    $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label>${parentField}<div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><small>Drag any of the eight blue selection handles to resize. Hold Alt/Option to bypass grid snapping.</small><div class="architecture-style-fields"><label><span>Fill</span><input id="architecture-element-fill" type="color" value="${esc(selectedElement.view.style.fill)}" /></label><label><span>Border</span><input id="architecture-element-stroke" type="color" value="${esc(selectedElement.view.style.stroke)}" /></label><label><span>Text</span><input id="architecture-element-text" type="color" value="${esc(selectedElement.view.style.text)}" /></label><label><span>Opacity</span><input id="architecture-element-opacity" type="number" min="0.1" max="1" step="0.1" value="${selectedElement.view.style.opacity}" /></label><label><span>Border width</span><input id="architecture-element-stroke-width" type="number" min="1" max="8" value="${selectedElement.view.style.strokeWidth}" /></label><label><span>Corner radius</span><input id="architecture-element-corner-radius" type="number" min="0" max="80" value="${selectedElement.view.style.cornerRadius}" /></label></div><label><span>Description</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${componentRuleFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${relationshipOptions()}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
+    $("#architecture-element-name")?.closest("label")?.insertAdjacentHTML("afterend", `<label><span>Stereotype</span><input id="architecture-element-stereotype" value="${esc(selectedElement.stereotype || "")}" /></label>`);
+    const documentationField = $("#architecture-element-docs")?.closest("label");
+    const compartments = [...(selectedElement.properties?.attributes || []).map((value, index) => `<label><span>Attribute ${index + 1}</span><input id="architecture-attribute-${index}" value="${esc(value)}" /></label>`), ...(selectedElement.properties?.operations || []).map((value, index) => `<label><span>Operation ${index + 1}</span><input id="architecture-operation-${index}" value="${esc(value)}" /></label>`)].join("");
+    if (compartments) documentationField?.insertAdjacentHTML("beforebegin", `<div class="constraint-verification-fields"><strong>UML compartments</strong>${compartments}</div>`);
   } else {
-    $("#architecture-inspector").innerHTML = `<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
+    const activeLayer = diagram.layers.find(layer => layer.id === diagram.activeLayerId) || diagram.layers[0];
+    $("#architecture-inspector").innerHTML = `<label><span>Diagram name</span><input id="architecture-diagram-rich-name" value="${esc(diagram.name)}" /></label>${activeLayer ? `<label><span>Active layer name</span><input id="architecture-layer-name" value="${esc(activeLayer.name)}" /></label>` : ""}<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
   }
+  if (selectedRelationship) upgradeArchitectureRichTextField("architecture-edge-label", "connector-label", selectedRelationship.richText, selectedRelationship.label);
+  if (selectedElement) {
+    [
+      ["architecture-element-name", "element-title", selectedElement.richText, selectedElement.name],
+      ["architecture-element-stereotype", "element-stereotype", selectedElement.stereotypeRichText, selectedElement.stereotype || ""],
+      ["architecture-element-docs", "element-documentation", selectedElement.documentationRichText, selectedElement.properties?.documentation || selectedElement.properties?.body || ""]
+    ].forEach(([id, kind, richText, fallback]) => { upgradeArchitectureRichTextField(id, kind, richText, fallback, true); attachArchitectureRichToolbar(id); });
+    (selectedElement.properties?.attributes || []).forEach((value, index) => upgradeArchitectureRichTextField(`architecture-attribute-${index}`, "attribute", selectedElement.properties.attributesRichText?.[index], value, false, "", index));
+    (selectedElement.properties?.operations || []).forEach((value, index) => upgradeArchitectureRichTextField(`architecture-operation-${index}`, "operation", selectedElement.properties.operationsRichText?.[index], value, false, "", index));
+    const constraint = selectedElement.properties?.constraints?.find(item => item.id === architectureSelectedConstraintId);
+    if (constraint) {
+      upgradeArchitectureRichTextField("architecture-constraint-name", "constraint-name", constraint.nameRichText, constraint.name);
+      upgradeArchitectureRichTextField("architecture-constraint-message", "constraint-message", constraint.messageRichText, constraint.message, true);
+    }
+  }
+  if (selectedGroup?.kind === "manual") { const group = (diagram.groups || []).find(item => item.id === selectedGroup.id); if (group) upgradeArchitectureRichTextField("architecture-group-name", "group-name", group.nameRichText, group.name, false, group.id); }
+  if (!selectedElement && !selectedRelationship && !selectedGroup) { const activeLayer = diagram.layers.find(layer => layer.id === diagram.activeLayerId) || diagram.layers[0]; upgradeArchitectureRichTextField("architecture-diagram-rich-name", "diagram-name", diagram.nameRichText, diagram.name); if (activeLayer) upgradeArchitectureRichTextField("architecture-layer-name", "layer-name", activeLayer.nameRichText, activeLayer.name, false, activeLayer.id); }
   renderArchitectureVerification();
   renderDetachedArchitecture();
 }
@@ -3159,18 +3497,19 @@ function navigationItem(feature, extraClass = "", routeAttribute = "data-view") 
 function renderNavigation() {
   const recommended = recommendedWorkflowActivity();
   const workflow = state.workflow || engineeringWorkflowTemplate();
-  const workflowIds = new Set(workflow.activities.map(activity => activity.analysis).filter(id => featureById(id)));
+  const workflowIds = new Set(workflow.phases.flatMap(phase => phase.toolIds || []).filter(id => featureById(id)));
   const phaseHtml = workflow.phases.map((phase, index) => {
     const activities = workflow.activities.filter(activity => activity.phaseId === phase.id);
     const complete = activities.filter(activity => activity.status === "Complete" && (!featureById(activity.analysis) || featureHasArtifacts(activity.analysis))).length;
-    const isActive = activities.some(activity => activity.analysis === activeView() || activity.id === recommended?.id);
+    const stageTools = (phase.toolIds || []).map(featureById).filter(Boolean);
+    const isActive = stageTools.some(feature => feature.id === activeView()) || activities.some(activity => activity.id === recommended?.id);
     return `<details class="nav-stage" ${isActive ? "open" : ""}>
       <summary title="${esc(phase.name)}"><span class="stage-number">${index + 1}</span><span class="nav-stage-copy"><strong>${esc(phase.name)}</strong><small>${complete}/${activities.length} ready</small></span><span class="stage-progress" aria-label="${complete} of ${activities.length} ready"><i style="width:${activities.length ? complete / activities.length * 100 : 0}%"></i></span></summary>
-      <div class="nav-activities">${activities.map(activity => {
-        const feature = featureById(activity.analysis);
-        const ready = activity.status === "Complete" && (!feature || featureHasArtifacts(activity.analysis));
-        return `<button class="nav-activity ${activity.id === recommended?.id ? "recommended" : ""} ${feature?.id === activeView() ? "active" : ""}" data-workflow-view="${feature?.id || "workflow"}" title="${esc(activity.title)}"><span class="activity-state ${ready ? "ready" : activity.status === "In progress" ? "working" : ""}"></span><span>${esc(activity.title)}</span>${activity.status === "Complete" && !ready ? '<small>Evidence needed</small>' : ""}</button>`;
-      }).join("") || '<span class="nav-empty">No activities</span>'}</div>
+      <div class="nav-activities">${stageTools.map(feature => {
+        const linked = activities.filter(activity => activity.analysis === feature.id);
+        const ready = featureHasArtifacts(feature.id) && (!linked.length || linked.every(activity => activity.status === "Complete"));
+        return `<button class="nav-activity ${recommended?.analysis === feature.id ? "recommended" : ""} ${feature.id === activeView() ? "active" : ""}" data-workflow-view="${feature.id}" title="${esc(feature.title)}"><span class="activity-state ${ready ? "ready" : linked.some(activity => activity.status === "In progress") ? "working" : ""}"></span><span>${esc(feature.shortTitle || feature.title)}</span></button>`;
+      }).join("") || '<span class="nav-empty">Choose tools from All tools</span>'}</div>
     </details>`;
   }).join("");
   const recommendedFeature = featureById(recommended?.analysis) || featureById("workflow");
@@ -3220,6 +3559,18 @@ function fillWorkflowActivityForm(activity: FeatureRecord = {}) {
   ["phaseId", "owner", "predecessor", "title", "objective", "inputs", "outputs", "safetyCheckpoint", "analysis", "status", "standardReference", "completionCriteria", "evidence"].forEach(key => { if (activity[key] !== undefined) form.elements[key].value = activity[key]; });
   $("#workflow-activity-dialog").showModal();
 }
+function renderStageToolEditor() {
+  $("#stage-tools-list").innerHTML = FEATURES.map(feature => {
+    const selectedIndex = editedStageToolIds.indexOf(feature.id); const selected = selectedIndex >= 0;
+    const assigned = state.workflow.phases.find(phase => phase.toolIds?.includes(feature.id));
+    return `<div class="stage-tool-row ${selected ? "selected" : ""}"><label><input type="checkbox" data-stage-tool="${feature.id}" ${selected ? "checked" : ""}/><span class="nav-icon">${feature.icon}</span><span><strong>${esc(feature.title)}</strong><small>${assigned && !selected ? `Currently in ${esc(assigned.name)}` : esc(feature.purpose)}</small></span></label><div><button type="button" class="mini-btn" data-move-stage-tool="${feature.id}" data-direction="-1" ${!selected || selectedIndex === 0 ? "disabled" : ""}>↑</button><button type="button" class="mini-btn" data-move-stage-tool="${feature.id}" data-direction="1" ${!selected || selectedIndex === editedStageToolIds.length - 1 ? "disabled" : ""}>↓</button></div></div>`;
+  }).join("");
+}
+function openStageTools(phaseId: string) {
+  const phase = state.workflow.phases.find(item => item.id === phaseId); if (!phase) return;
+  const form = $<HTMLFormElement>("#stage-tools-form"); form.querySelector<HTMLInputElement>("[name=phaseId]").value = phase.id;
+  editedStageToolIds = [...(phase.toolIds || [])]; $("#stage-tools-title").textContent = `${phase.name} tools`; renderStageToolEditor(); $("#stage-tools-dialog").showModal();
+}
 
 function openCatalog(group) {
   $("#catalog-form").reset();
@@ -3248,7 +3599,37 @@ function fillHaraForm(row: FeatureRecord = {}) {
   form.elements.situation.innerHTML = options(state.situations, row.situation);
   form.elements.safetyGoal.innerHTML = options(state.safetyGoals.map(goal => ({ id: goal.id, name: goal.text })), row.safetyGoal, true);
   ["eventId", "malfunction", "consequence", "severity", "exposure", "controllability"].forEach(key => { if (row[key] !== undefined) form.elements[key].value = row[key]; });
+  const fields = (state.haraTemplate?.fields || []).filter(field => !field.archived && field.visible !== false);
+  $("#hara-custom-fields").innerHTML = fields.map(field => haraCustomInput(field, row.custom?.[field.key] ?? field.defaultValue)).join("");
   updateAsilPreview(); $("#hara-dialog").showModal();
+}
+
+function formatHaraCustomValue(field, value) {
+  if (field.type === "checkbox") return value === true || value === "true" ? "Yes" : "No";
+  return esc(value === undefined || value === null || value === "" ? "—" : String(value));
+}
+
+function haraCustomInput(field, value) {
+  const name = `custom_${field.key}`; const required = field.required ? "required" : ""; const help = field.helpText ? `<small>${esc(field.helpText)}</small>` : "";
+  let control;
+  if (field.type === "textarea") control = `<textarea name="${esc(name)}" ${required}>${esc(value || "")}</textarea>`;
+  else if (field.type === "select") control = `<select name="${esc(name)}" ${required}><option value="">Choose…</option>${(field.options || []).map(option => `<option ${String(value ?? "") === option ? "selected" : ""}>${esc(option)}</option>`).join("")}</select>`;
+  else if (field.type === "checkbox") control = `<input type="checkbox" name="${esc(name)}" ${value === true || value === "true" ? "checked" : ""} />`;
+  else control = `<input type="${field.type === "number" || field.type === "date" ? field.type : "text"}" name="${esc(name)}" value="${esc(value ?? "")}" ${required} />`;
+  return `<label class="${field.type === "textarea" ? "wide" : ""}"><span>${esc(field.label)}${field.required ? " *" : ""}</span>${control}${help}</label>`;
+}
+
+function normalizeHaraFieldKey(label) { return String(label || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); }
+function renderHaraTemplate() {
+  const fields = state.haraTemplate.fields || [];
+  $("#hara-template-fields").innerHTML = fields.length ? fields.map((field, index) => `<article class="management-row ${field.archived ? "is-archived" : ""}"><div><strong>${esc(field.label)}</strong><span>${esc(field.type)} · ${field.required ? "Required" : "Optional"}${field.archived ? " · Archived" : field.visible === false ? " · Hidden" : ""}</span></div><div class="row-actions"><button type="button" class="mini-btn" title="Move up" data-hara-field-up="${field.id}" ${index === 0 ? "disabled" : ""}>↑</button><button type="button" class="mini-btn" title="Move down" data-hara-field-down="${field.id}" ${index === fields.length - 1 ? "disabled" : ""}>↓</button><button type="button" class="mini-btn" title="Edit" data-hara-field-edit="${field.id}">✎</button><button type="button" class="mini-btn" title="${field.archived ? "Restore" : "Archive"}" data-hara-field-archive="${field.id}">${field.archived ? "↺" : "×"}</button></div></article>`).join("") : `<p class="dialog-copy">No custom fields. The locked ISO 26262 fields remain available.</p>`;
+}
+function resetHaraTemplateForm() {
+  const form = $<HTMLFormElement>("#hara-template-form"); const elements = form.elements as any; form.reset(); elements.id.value = ""; $("#hara-field-options-wrap").style.display = "none";
+}
+function editHaraTemplateField(field) {
+  resetHaraTemplateForm(); const form = $<HTMLFormElement>("#hara-template-form"); const elements = form.elements as any;
+  elements.id.value = field.id; elements.label.value = field.label; elements.type.value = field.type; elements.helpText.value = field.helpText || ""; elements.options.value = (field.options || []).join("\n"); elements.defaultValue.value = field.defaultValue ?? ""; elements.required.checked = Boolean(field.required); $("#hara-field-options-wrap").style.display = field.type === "select" ? "" : "none";
 }
 function fillGoalForm(goal: FeatureRecord = {}) {
   const form = $("#goal-form"); form.reset();
@@ -3412,9 +3793,38 @@ document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); ($("#export-btn") as HTMLElement).click(); }
   if (event.key === "F1") { event.preventDefault(); openGuide(); }
   const editable = eventElement(event).closest("input, textarea, select, [contenteditable='true']");
+  if (activeView() === "architecture" && !editable && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+    event.preventDefault(); const diagram = activeArchitectureDiagram(); setArchitectureElementSelection([...diagram.elements.map(item => item.id), ...diagram.relationships.map(item => `edge:${item.id}`)], diagram.elements[0]?.id || (diagram.relationships[0] ? `edge:${diagram.relationships[0].id}` : "")); renderArchitecture();
+  }
+  if (activeView() === "architecture" && !editable && event.key === "Escape") { setArchitectureElementSelection([]); renderArchitecture(); }
+  if (activeView() === "architecture" && !editable && event.key === "Enter" && architectureSelectedId) {
+    const target = architectureSelectedId.startsWith("edge:") ? $<HTMLElement>(`.uml-edge[data-id="${CSS.escape(architectureSelectedId.slice(5))}"]`) : $<HTMLElement>(`.uml-node[data-id="${CSS.escape(architectureSelectedId)}"]`);
+    if (target) { event.preventDefault(); const bounds = target.getBoundingClientRect(); openArchitectureRichTextEditor(target, bounds.left + bounds.width / 2, bounds.top + bounds.height / 2); }
+  }
   if ((event.key === "Delete" || event.key === "Backspace") && activeView() === "architecture" && architectureSelectedId && !editable) {
     event.preventDefault();
     deleteArchitectureSelection();
+  }
+  if (activeView() === "architecture" && !editable && (event.ctrlKey || event.metaKey) && ["c", "v", "d"].includes(event.key.toLowerCase())) {
+    const diagram = activeArchitectureDiagram(); const key = event.key.toLowerCase(); event.preventDefault();
+    if (key === "c") { const element = diagram.elements.find(item => item.id === architectureSelectedId); if (element) architectureClipboard = structuredClone(element); }
+    if (key === "v" || key === "d") {
+      const source = key === "d" ? diagram.elements.find(item => item.id === architectureSelectedId) : architectureClipboard;
+      if (source) mutateArchitecture(current => { const copy = structuredClone(source); copy.id = `el_${crypto.randomUUID().slice(0, 8)}`; copy.name = `${source.name} copy`; copy.taggedValues.alias = architectureAlias(copy.name); copy.view.x += 20; copy.view.y += 20; current.elements.push(copy); current.modelElementIds.push(copy.id); architectureSelectedId = copy.id; });
+    }
+  }
+  if (activeView() === "architecture" && !editable && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "g" && !event.shiftKey) {
+    event.preventDefault(); groupArchitectureSelection();
+  }
+  if (activeView() === "architecture" && !editable && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "u") {
+    event.preventDefault(); ungroupArchitectureSelection();
+  }
+  if (activeView() === "architecture" && !editable && architectureSelectedId && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+    const diagram = activeArchitectureDiagram();
+    const movingIds = [...new Set(selectedArchitectureElementIds(diagram).flatMap(id => groupedElementIds(diagram, id)).flatMap(id => [id, ...architectureDescendantIds(id, diagram)]))];
+    if (!movingIds.length) return;
+    event.preventDefault(); const step = event.shiftKey ? 10 : 1;
+    mutateArchitecture(current => current.elements.filter(element => movingIds.includes(element.id)).forEach(element => { if (event.key === "ArrowLeft") element.view.x -= step; if (event.key === "ArrowRight") element.view.x += step; if (event.key === "ArrowUp") element.view.y -= step; if (event.key === "ArrowDown") element.view.y += step; }));
   }
 });
 $("#new-workspace-btn").addEventListener("click", openNewProjectWizard);
@@ -3750,6 +4160,7 @@ document.addEventListener("click", event => {
     else if (confirm(`Delete lifecycle record "${id}"?`)) { state.assurance[kind] = state.assurance[kind].filter(item => item.id !== id); auditAssurance("Deleted", kind, id); save(); }
   }
   const editWorkflow = target.closest<HTMLElement>("[data-edit-workflow-activity]"); if (editWorkflow) fillWorkflowActivityForm(state.workflow.activities.find(activity => activity.id === editWorkflow.dataset.editWorkflowActivity));
+  const manageStageTools = target.closest<HTMLElement>("[data-manage-stage-tools]"); if (manageStageTools) openStageTools(manageStageTools.dataset.manageStageTools);
   const toggleWorkflow = target.closest<HTMLInputElement>("[data-toggle-workflow-activity]");
   if (toggleWorkflow) {
     const activity = state.workflow.activities.find(item => item.id === toggleWorkflow.dataset.toggleWorkflowActivity);
@@ -3819,7 +4230,7 @@ $("#workflow-phase-form").addEventListener("submit", event => {
     data.name = requireUniqueIdentifier(state.workflow.phases, requireValue(data.name, "Phase name"), "Phase name", { field: "name" });
     data.purpose = requireValue(data.purpose, "Phase purpose");
   } catch (error) { return handleFormError(error); }
-  state.workflow.phases.push({ id: crypto.randomUUID(), name: data.name, purpose: data.purpose });
+  state.workflow.phases.push({ id: crypto.randomUUID(), name: data.name, purpose: data.purpose, toolIds: [] });
   $("#workflow-phase-dialog").close(); save();
 });
 $("#workflow-activity-form").addEventListener("submit", event => {
@@ -3852,6 +4263,23 @@ $("#workflow-activity-form").addEventListener("submit", event => {
   }
   if (existing) Object.assign(existing, activity); else state.workflow.activities.push(activity);
   $("#workflow-activity-dialog").close(); save();
+});
+$("#stage-tools-list").addEventListener("change", event => {
+  const input = eventElement(event).closest<HTMLInputElement>("[data-stage-tool]"); if (!input) return;
+  if (input.checked && !editedStageToolIds.includes(input.dataset.stageTool)) editedStageToolIds.push(input.dataset.stageTool);
+  if (!input.checked) editedStageToolIds = editedStageToolIds.filter(id => id !== input.dataset.stageTool);
+  renderStageToolEditor();
+});
+$("#stage-tools-list").addEventListener("click", event => {
+  const button = eventElement(event).closest<HTMLElement>("[data-move-stage-tool]"); if (!button) return;
+  const index = editedStageToolIds.indexOf(button.dataset.moveStageTool); const next = index + Number(button.dataset.direction || 0);
+  if (index >= 0 && next >= 0 && next < editedStageToolIds.length) [editedStageToolIds[index], editedStageToolIds[next]] = [editedStageToolIds[next], editedStageToolIds[index]];
+  renderStageToolEditor();
+});
+$("#stage-tools-form").addEventListener("submit", event => {
+  event.preventDefault(); const phaseId = formValues(event.target as HTMLFormElement).phaseId; const phase = state.workflow.phases.find(item => item.id === phaseId); if (!phase) return;
+  state.workflow.phases.forEach(item => { if (item.id !== phase.id) item.toolIds = (item.toolIds || []).filter(id => !editedStageToolIds.includes(id)); });
+  phase.toolIds = [...editedStageToolIds]; $("#stage-tools-dialog").close(); save();
 });
 
 // FMEA, catalogue, and requirements forms.
@@ -4050,12 +4478,51 @@ $("#fmea-search").addEventListener("input", renderFmea);
 // HARA and safety-goal forms.
 $("#add-hara-btn").addEventListener("click", () => fillHaraForm());
 $("#add-goal-btn").addEventListener("click", () => fillGoalForm());
+$("#hara-template-btn").addEventListener("click", () => { resetHaraTemplateForm(); renderHaraTemplate(); $("#hara-template-dialog").showModal(); });
+$("#hara-field-reset").addEventListener("click", resetHaraTemplateForm);
+$("#hara-template-form").addEventListener("change", event => { if ((event.target as HTMLInputElement).name === "type") $("#hara-field-options-wrap").style.display = (event.target as HTMLInputElement).value === "select" ? "" : "none"; });
+$("#hara-template-form").addEventListener("submit", event => {
+  event.preventDefault(); const form = event.target as HTMLFormElement; const data = formValues(form); const fields = state.haraTemplate.fields || [];
+  const existing = fields.find(field => field.id === data.id); const key = existing?.key || normalizeHaraFieldKey(data.label);
+  const options = String(data.options || "").split(/\r?\n/).map(option => option.trim()).filter(Boolean);
+  try {
+    data.label = requireValue(data.label, "Field label");
+    if (!key || !/^[a-z][a-z0-9_]*$/.test(key)) throw new Error("Field label must produce a key beginning with a letter.");
+    if (!existing && fields.length >= 50) throw new Error("A HARA template can contain at most 50 custom fields.");
+    if (fields.some(field => field.id !== data.id && field.key === key)) throw new Error("Use a unique HARA field label.");
+    if (data.type === "select" && options.length < 1) throw new Error("Selection fields need at least one option.");
+  } catch (error) { return handleFormError(error); }
+  const field = { id: existing?.id || crypto.randomUUID(), key, label: data.label.trim(), type: data.type, helpText: data.helpText.trim(), required: (form.elements as any).required.checked, defaultValue: data.defaultValue, options, visible: existing?.visible !== false, archived: Boolean(existing?.archived) };
+  if (existing) Object.assign(existing, field); else fields.push(field);
+  resetHaraTemplateForm(); save(); renderHaraTemplate();
+});
+$("#hara-template-fields").addEventListener("click", event => {
+  const target = eventElement(event); const action = target.closest<HTMLElement>("[data-hara-field-edit],[data-hara-field-archive],[data-hara-field-up],[data-hara-field-down]"); if (!action) return;
+  const id = action.dataset.haraFieldEdit || action.dataset.haraFieldArchive || action.dataset.haraFieldUp || action.dataset.haraFieldDown; const fields = state.haraTemplate.fields; const index = fields.findIndex(field => field.id === id); if (index < 0) return;
+  if (action.dataset.haraFieldEdit) return editHaraTemplateField(fields[index]);
+  if (action.dataset.haraFieldArchive) fields[index].archived = !fields[index].archived;
+  if (action.dataset.haraFieldUp && index > 0) [fields[index - 1], fields[index]] = [fields[index], fields[index - 1]];
+  if (action.dataset.haraFieldDown && index < fields.length - 1) [fields[index + 1], fields[index]] = [fields[index], fields[index + 1]];
+  save(); renderHaraTemplate();
+});
 $("#hara-form").addEventListener("change", updateAsilPreview);
 $("#hara-form").addEventListener("submit", event => {
   event.preventDefault(); const data = formValues(event.target as HTMLFormElement);
   try { data.eventId = requireUniqueIdentifier(state.hara, requireIdentifier(data.eventId, "Hazardous-event identifier"), "Hazardous-event identifier", { field: "eventId", ignoreField: "id", ignoreValue: data.id }); data.hazard = requireValue(data.hazard, "Linked hazard"); data.situation = requireValue(data.situation, "Operational situation"); data.malfunction = requireValue(data.malfunction, "Malfunctioning behaviour"); data.consequence = requireValue(data.consequence, "Consequence"); } catch (error) { return handleFormError(error); }
   const existing = state.hara.find(row => row.id === data.id);
-  const row = { id: data.id || crypto.randomUUID(), eventId: data.eventId, hazard: data.hazard, situation: data.situation, malfunction: data.malfunction, consequence: data.consequence, severity: data.severity, exposure: data.exposure, controllability: data.controllability, safetyGoal: data.safetyGoal };
+  const custom = { ...(existing?.custom || {}) };
+  try {
+    (state.haraTemplate.fields || []).filter(field => !field.archived && field.visible !== false).forEach(field => {
+      const control = (event.target as HTMLFormElement).elements[`custom_${field.key}`];
+      let value: any = field.type === "checkbox" ? Boolean(control?.checked) : String(control?.value ?? "").trim();
+      if (field.required && (value === "" || value === false)) throw new Error(`${field.label} is required.`);
+      if (field.type === "number" && value !== "" && !Number.isFinite(Number(value))) throw new Error(`${field.label} must be a number.`);
+      if (field.type === "select" && value && !(field.options || []).includes(value)) throw new Error(`${field.label} has an invalid selection.`);
+      if (field.type === "number" && value !== "") value = Number(value);
+      custom[field.key] = value;
+    });
+  } catch (error) { return handleFormError(error); }
+  const row = { id: data.id || crypto.randomUUID(), eventId: data.eventId, hazard: data.hazard, situation: data.situation, malfunction: data.malfunction, consequence: data.consequence, severity: data.severity, exposure: data.exposure, controllability: data.controllability, safetyGoal: data.safetyGoal, custom };
   if (existing) Object.assign(existing, row); else state.hara.push(row);
   $("#hara-dialog").close(); save();
 });
@@ -4120,7 +4587,154 @@ $("#fmeda-form").addEventListener("submit", event => {
 });
 
 // Native architecture workbench and source-first UML DSL synchronization.
+$("#architecture-new-diagram-btn").addEventListener("click", () => {
+  const form = $<HTMLFormElement>("#architecture-diagram-form"); form.reset(); form.querySelector<HTMLInputElement>("[name=id]").value = "";
+  $("#architecture-diagram-dialog h2").textContent = "Create diagram";
+  $("#architecture-diagram-dialog").showModal();
+});
+$("#architecture-manage-diagrams-btn").addEventListener("click", () => { $<HTMLInputElement>("#architecture-diagram-search").value = ""; renderDiagramManager(); $("#architecture-diagram-manager").showModal(); });
+$("#architecture-diagram-search").addEventListener("input", renderDiagramManager);
+$("#architecture-diagram-tabs").addEventListener("click", event => {
+  const target = eventElement(event).closest<HTMLElement>("[data-open-diagram]");
+  if (target?.dataset.openDiagram) switchArchitectureDiagram(target.dataset.openDiagram);
+});
+$("#architecture-diagram-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const data = formValues(event.target as HTMLFormElement);
+  try {
+    const name = requireValue(data.name, "Diagram name");
+    if (data.id) {
+      const diagram = state.architecture.diagrams.find(item => item.id === data.id);
+      if (!diagram) throw new Error("The diagram no longer exists.");
+      if (state.architecture.diagrams.some(item => item.id !== diagram.id && sameIdentifier(item.name, name))) throw new Error(`Diagram name "${name}" already exists.`);
+      diagram.name = name; diagram.nameRichText = sanitizeDiagramRichText(name); diagram.type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES); diagram.source = serializeArchitectureDsl(diagram);
+    } else {
+      const type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES);
+      const diagram = createDiagramTemplate(type, uniqueDiagramName(state.architecture.diagrams, name));
+      state.architecture.diagrams.push(diagram); state.architecture.activeDiagramId = diagram.id;
+      architectureHistory = []; architectureFuture = []; architectureSelectedId = "";
+    }
+    saveArchitectureWorkspace(); $("#architecture-diagram-dialog").close(); renderArchitecture(); renderDiagramManager();
+  } catch (error) { handleFormError(error); }
+});
+$("#architecture-diagram-list").addEventListener("click", event => {
+  const target = eventElement(event).closest<HTMLElement>("button"); if (!target) return;
+  const openId = target.dataset.openDiagram;
+  if (openId) { switchArchitectureDiagram(openId); renderDiagramManager(); return; }
+  const renameId = target.dataset.renameDiagram;
+  if (renameId) {
+    const diagram = state.architecture.diagrams.find(item => item.id === renameId); if (!diagram) return;
+    const form = $<HTMLFormElement>("#architecture-diagram-form"); form.reset(); form.querySelector<HTMLInputElement>("[name=id]").value = diagram.id; form.querySelector<HTMLInputElement>("[name=name]").value = diagram.name; form.querySelector<HTMLSelectElement>("[name=type]").value = diagram.type;
+    $("#architecture-diagram-dialog h2").textContent = "Edit diagram details"; $("#architecture-diagram-dialog").showModal(); return;
+  }
+  const duplicateId = target.dataset.duplicateDiagram;
+  if (duplicateId) {
+    const source = state.architecture.diagrams.find(item => item.id === duplicateId); if (!source) return;
+    const copy = normalizeDiagram(structuredClone(source)); copy.id = crypto.randomUUID(); copy.name = uniqueDiagramName(state.architecture.diagrams, `${source.name} copy`); copy.revision = 1;
+    const copiedIds = new Map(copy.elements.map(element => [element.id, `el_${crypto.randomUUID().slice(0, 8)}`]));
+    copy.elements.forEach(element => { const previous = element.id; element.id = copiedIds.get(previous); if (element.parentId) element.parentId = copiedIds.get(element.parentId) || ""; });
+    copy.groups = (copy.groups || []).map(group => ({ ...group, id: `group_${crypto.randomUUID().slice(0, 8)}`, memberIds: group.memberIds.map(id => copiedIds.get(id)).filter(Boolean) }));
+    copy.relationships.forEach(rel => { rel.source = copiedIds.get(rel.source) || rel.source; rel.target = copiedIds.get(rel.target) || rel.target; });
+    copy.relationships.forEach(rel => rel.id = `rel_${crypto.randomUUID().slice(0, 8)}`); copy.modelElementIds = copy.elements.map(element => element.id); copy.source = serializeArchitectureDsl(copy);
+    state.architecture.diagrams.push(copy); state.architecture.activeDiagramId = copy.id; saveArchitectureWorkspace(); renderArchitecture(); renderDiagramManager(); return;
+  }
+  const primaryId = target.dataset.primaryDiagram;
+  if (primaryId) {
+    state.architecture.primaryDiagramId = primaryId; state.components = architectureComponentsFromDiagram(primaryArchitectureDiagram()); saveArchitectureWorkspace(); renderAll(); renderDiagramManager(); return;
+  }
+  const moveId = target.dataset.moveDiagram;
+  if (moveId) {
+    const index = state.architecture.diagrams.findIndex(item => item.id === moveId); const next = index + Number(target.dataset.direction || 0);
+    if (index >= 0 && next >= 0 && next < state.architecture.diagrams.length) [state.architecture.diagrams[index], state.architecture.diagrams[next]] = [state.architecture.diagrams[next], state.architecture.diagrams[index]];
+    saveArchitectureWorkspace(); renderArchitecture(); renderDiagramManager(); return;
+  }
+  const deleteId = target.dataset.deleteDiagram;
+  if (deleteId) {
+    const diagram = state.architecture.diagrams.find(item => item.id === deleteId); if (!diagram || state.architecture.diagrams.length === 1) return;
+    const primary = diagram.id === state.architecture.primaryDiagramId;
+    if (primary) return alert("Choose Make primary on a replacement diagram before deleting the current primary diagram.");
+    if (!confirm(`Delete diagram "${diagram.name}"?`)) return;
+    state.architecture.diagrams = state.architecture.diagrams.filter(item => item.id !== diagram.id);
+    if (state.architecture.activeDiagramId === diagram.id) state.architecture.activeDiagramId = state.architecture.diagrams[0].id;
+    state.components = architectureComponentsFromDiagram(primaryArchitectureDiagram()); architectureSelectedId = ""; architectureHistory = []; architectureFuture = [];
+    saveArchitectureWorkspace(); renderAll(); renderDiagramManager();
+  }
+});
 $("#architecture-palette-group").addEventListener("change", event => { architecturePaletteGroup = (event.target as HTMLSelectElement).value; renderArchitecture(); });
+$("#architecture-group-btn").addEventListener("click", groupArchitectureSelection);
+$("#architecture-ungroup-btn").addEventListener("click", ungroupArchitectureSelection);
+function architectureRichContext(requestedEditor?: HTMLElement | null) {
+  const editor = requestedEditor || (architectureRichTextSession?.fieldId ? $<HTMLElement>(`#${architectureRichTextSession.fieldId}`) : null);
+  if (!editor) return null;
+  let range = architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.range?.cloneRange() || null : null;
+  if (!range || !editor.contains(range.commonAncestorContainer)) { range = document.createRange(); range.selectNodeContents(editor); }
+  architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered };
+  const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+  return { editor, range };
+}
+function commitArchitectureRichFormat(editor: HTMLElement, range: Range) {
+  if (!architectureRichTextSession?.historyRemembered) { rememberArchitecture(); if (architectureRichTextSession) architectureRichTextSession.historyRemembered = true; }
+  updateArchitectureRichTextField(editor); editor.dataset.richOriginal = editor.innerHTML;
+  architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: editor.innerHTML, historyRemembered: true };
+}
+function wrapArchitectureRange(range: Range, wrapper: HTMLElement) { wrapper.append(range.extractContents()); range.insertNode(wrapper); range.selectNodeContents(wrapper); }
+function architectureRangeElement(range: Range) { return range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer as HTMLElement : range.commonAncestorContainer.parentElement; }
+function architectureRangeWrapper(editor: HTMLElement, range: Range, selector: string) {
+  const boundaryElement = (container: Node, offset: number, end = false) => {
+    if (container.nodeType !== Node.ELEMENT_NODE) return container.parentElement;
+    const element = container as Element; const child = element.childNodes[Math.max(0, end ? offset - 1 : offset)];
+    return child?.nodeType === Node.ELEMENT_NODE ? child as HTMLElement : child?.parentElement || element as HTMLElement;
+  };
+  const start = boundaryElement(range.startContainer, range.startOffset)?.closest<HTMLElement>(selector);
+  const end = boundaryElement(range.endContainer, range.endOffset, true)?.closest<HTMLElement>(selector);
+  const wrapper = start && start === end ? start : architectureRangeElement(range)?.closest<HTMLElement>(selector);
+  return wrapper && editor.contains(wrapper) ? wrapper : null;
+}
+function unwrapArchitectureRange(range: Range, wrapper: HTMLElement) {
+  const first = wrapper.firstChild; const last = wrapper.lastChild;
+  while (wrapper.firstChild) wrapper.before(wrapper.firstChild);
+  wrapper.remove();
+  if (first && last) { range.setStartBefore(first); range.setEndAfter(last); }
+}
+function syncArchitectureRichToolbar(editor: HTMLElement, range: Range) {
+  const toolbar = document.querySelector<HTMLElement>(`[data-rich-for="${CSS.escape(editor.id)}"]`); if (!toolbar) return;
+  const element = architectureRangeElement(range); const active = (selector: string) => Boolean(element?.closest(selector) && editor.contains(element.closest(selector)));
+  const commandSelectors = { bold: "strong,b", italic: "em,i", underline: "u", strikeThrough: "s,strike", justifyLeft: '[style*="text-align: left"]', justifyCenter: '[style*="text-align: center"]', justifyRight: '[style*="text-align: right"]', insertUnorderedList: "ul", insertOrderedList: "ol" };
+  toolbar.querySelectorAll<HTMLButtonElement>("[data-rich-command]").forEach(button => { const selector = commandSelectors[button.dataset.richCommand]; const pressed = selector ? active(selector) : false; button.classList.toggle("is-active", pressed); button.setAttribute("aria-pressed", String(pressed)); });
+  const computed = element ? getComputedStyle(element) : null; const pointSize = computed ? Math.round(parseFloat(computed.fontSize) * 0.75) : 12;
+  const family = toolbar.querySelector<HTMLSelectElement>('[data-rich-style="font-family"]'); if (family && computed) { const match = [...family.options].find(option => computed.fontFamily.toLowerCase().includes(option.value.toLowerCase())); family.value = match?.value || "Inter"; }
+  const color = toolbar.querySelector<HTMLInputElement>('[data-rich-style="color"]'); if (color && computed) { const values = computed.color.match(/\d+/g)?.slice(0, 3).map(Number); if (values?.length === 3) color.value = `#${values.map(value => value.toString(16).padStart(2, "0")).join("")}`; }
+  const exact = toolbar.querySelector<HTMLInputElement>("[data-rich-size-exact]"); if (exact) exact.value = String(Math.max(6, Math.min(96, pointSize || 12)));
+  const preset = toolbar.querySelector<HTMLSelectElement>('[data-rich-style="font-size"]'); if (preset) preset.value = [10, 12, 18, 24].includes(pointSize) ? `${pointSize}pt` : "";
+}
+function applyArchitectureRichCommand(command: string, requestedEditor?: HTMLElement | null) {
+  const context = architectureRichContext(requestedEditor); if (!context) return;
+  const { editor, range } = context; const tags = { bold: "strong", italic: "em", underline: "u", strikeThrough: "s" };
+  if (tags[command]) { const existing = architectureRangeWrapper(editor, range, `${tags[command]},${command === "bold" ? "b" : command === "italic" ? "i" : command === "strikeThrough" ? "strike" : tags[command]}`); if (existing) unwrapArchitectureRange(range, existing); else wrapArchitectureRange(range, document.createElement(tags[command])); }
+  if (["justifyLeft", "justifyCenter", "justifyRight"].includes(command)) { const alignment = command === "justifyLeft" ? "left" : command === "justifyRight" ? "right" : "center"; const existing = architectureRangeWrapper(editor, range, '[style*="text-align"]'); if (existing?.style.textAlign === alignment) unwrapArchitectureRange(range, existing); else if (existing) { existing.style.textAlign = alignment; range.selectNodeContents(existing); } else { const block = document.createElement("div"); block.style.textAlign = alignment; wrapArchitectureRange(range, block); } }
+  if (["insertUnorderedList", "insertOrderedList"].includes(command)) { const tag = command === "insertOrderedList" ? "ol" : "ul"; const existing = architectureRangeWrapper(editor, range, tag); if (existing) { const fragment = document.createDocumentFragment(); [...existing.children].forEach((item, index) => { if (index) fragment.append(document.createElement("br")); fragment.append(...item.childNodes); }); existing.replaceWith(fragment); range.selectNodeContents(editor); } else { const list = document.createElement(tag); const values = range.toString().split(/\n+/).filter(Boolean); list.append(...(values.length ? values : [range.toString()]).map(value => { const li = document.createElement("li"); li.textContent = value; return li; })); range.deleteContents(); range.insertNode(list); range.selectNodeContents(list); } }
+  if (command === "createLink") { const href = prompt("Link URL (https:// or mailto:)", "https://") || ""; if (!/^(https?:|mailto:)/i.test(href)) return; const link = document.createElement("a"); link.href = href; wrapArchitectureRange(range, link); }
+  if (command === "removeFormat") { const text = document.createTextNode(range.toString()); range.deleteContents(); range.insertNode(text); range.selectNode(text); }
+  commitArchitectureRichFormat(editor, range); syncArchitectureRichToolbar(editor, range);
+}
+function applyArchitectureRichValue(control: HTMLInputElement | HTMLSelectElement, requestedEditor?: HTMLElement | null) {
+  const context = architectureRichContext(requestedEditor); if (!context) return;
+  const { editor, range } = context;
+  const property = control.dataset.richSizeExact !== undefined ? "font-size" : control.dataset.richStyle || "";
+  if (!property) return;
+  const exactSize = Math.max(6, Math.min(96, Number(control.value) || 12));
+  const value = control.dataset.richSizeExact !== undefined ? `${exactSize}pt` : control.value;
+  const existing = architectureRangeWrapper(editor, range, "span");
+  if (existing) { existing.style.setProperty(property, value); range.selectNodeContents(existing); }
+  else { const span = document.createElement("span"); span.style.setProperty(property, value); wrapArchitectureRange(range, span); }
+  commitArchitectureRichFormat(editor, range); syncArchitectureRichToolbar(editor, range);
+}
+$("#architecture-format-toolbar").addEventListener("click", event => {
+  const button = eventElement(event).closest<HTMLButtonElement>("button"); if (!button) return;
+  if (button.dataset.align) mutateArchitecture(diagram => alignDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.align));
+  if (button.dataset.distribute) mutateArchitecture(diagram => distributeDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.distribute));
+});
+document.addEventListener("selectionchange", () => { const selection = window.getSelection(); if (!selection?.rangeCount) return; const range = selection.getRangeAt(0); const node = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer as Element : range.commonAncestorContainer.parentElement; const editor = node?.closest<HTMLElement>(".diagram-rich-field"); if (editor) { architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered }; syncArchitectureRichToolbar(editor, range); } });
 $("#architecture-connector-kind").addEventListener("change", event => { architectureConnectorKind = (event.target as HTMLSelectElement).value; });
 $("#architecture-palette").addEventListener("click", event => {
   const target = eventElement(event).closest<HTMLElement>("[data-add-architecture]");
@@ -4128,6 +4742,7 @@ $("#architecture-palette").addEventListener("click", event => {
   mutateArchitecture(diagram => {
     const element = createElement(target.dataset.addArchitecture, `New ${target.dataset.addArchitecture}`, 140 + diagram.elements.length * 26, 130 + diagram.elements.length * 22);
     element.taggedValues.alias = architectureAlias(element.name);
+    element.layerId = diagram.activeLayerId;
     diagram.elements.push(element); diagram.modelElementIds.push(element.id); architectureSelectedId = element.id;
   });
 });
@@ -4135,16 +4750,34 @@ $("#architecture-stage").addEventListener("pointerdown", event => {
   if ((event as PointerEvent).button !== 0) return;
   const stage = $("#architecture-stage") as HTMLElement;
   const connectionHandle = eventElement(event).closest<SVGElement>(".connection-handle");
+  const resizeHandle = eventElement(event).closest<SVGElement>(".selection-handle[data-resize-handle],.resize-boundary-handle[data-resize-handle]");
   const endpointHandle = eventElement(event).closest<SVGElement>(".edge-endpoint-handle");
+  const waypointHandle = eventElement(event).closest<SVGElement>(".edge-waypoint-handle");
   const svg = stage.querySelector("svg");
   const viewBox = svg?.viewBox.baseVal;
   const viewport = viewBox ? { minX: viewBox.x, minY: viewBox.y, width: viewBox.width, height: viewBox.height } : { minX: 0, minY: 0, width: 960, height: 640 };
+  if (resizeHandle?.dataset.elementId && resizeHandle.dataset.resizeHandle) {
+    const element = activeArchitectureDiagram().elements.find(item => item.id === resizeHandle.dataset.elementId);
+    const layer = element && activeArchitectureDiagram().layers.find(item => item.id === element.layerId);
+    if (!element || layer?.locked) return;
+    event.preventDefault(); event.stopPropagation();
+    architectureResize = { id: element.id, pointerId: (event as PointerEvent).pointerId, handle: resizeHandle.dataset.resizeHandle, start: architectureClientPoint((event as PointerEvent).clientX, (event as PointerEvent).clientY), original: { x: element.view.x, y: element.view.y, width: element.view.width, height: element.view.height }, moved: false, remembered: false, viewport };
+    stage.classList.add("is-resizing");
+    try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
+    return;
+  }
+  if (waypointHandle?.dataset.relationshipId && waypointHandle.dataset.waypointIndex !== undefined) {
+    event.preventDefault(); event.stopPropagation(); rememberArchitecture();
+    architectureWaypointDrag = { pointerId: (event as PointerEvent).pointerId, relationshipId: waypointHandle.dataset.relationshipId, index: Number(waypointHandle.dataset.waypointIndex), moved: false };
+    try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {} return;
+  }
   if (connectionHandle?.dataset.elementId && connectionHandle.dataset.side) {
     const element = activeArchitectureDiagram().elements.find(item => item.id === connectionHandle.dataset.elementId);
     if (!element) return;
     event.preventDefault(); event.stopPropagation();
     architectureSelectedId = element.id;
-    architectureConnection = { pointerId: (event as PointerEvent).pointerId, relationshipId: "", endpoint: "target", fixedElementId: element.id, fixedSide: connectionHandle.dataset.side, point: architectureAnchorPoint(element, connectionHandle.dataset.side), targetId: "", targetSide: "", moved: false, frame: 0, viewport };
+    const fixedOffset = Number(connectionHandle.dataset.offset) || 0.5;
+    architectureConnection = { pointerId: (event as PointerEvent).pointerId, relationshipId: "", endpoint: "target", fixedElementId: element.id, fixedSide: connectionHandle.dataset.side, fixedOffset, point: architectureAnchorPoint(element, connectionHandle.dataset.side, fixedOffset), targetId: "", targetSide: "", targetOffset: 0.5, moved: false, frame: 0, viewport };
     stage.classList.add("is-connecting");
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
     renderArchitectureCanvas();
@@ -4164,19 +4797,32 @@ $("#architecture-stage").addEventListener("pointerdown", event => {
     const fixedSide = relationship.route?.[fixedRouteKey] || architectureSideToward(fixedElement, { x: draggedElement.view.x + draggedElement.view.width / 2, y: draggedElement.view.y + draggedElement.view.height / 2 });
     const draggedSide = relationship.route?.[draggedRouteKey] || architectureSideToward(draggedElement, { x: fixedElement.view.x + fixedElement.view.width / 2, y: fixedElement.view.y + fixedElement.view.height / 2 });
     event.preventDefault(); event.stopPropagation();
-    architectureConnection = { pointerId: (event as PointerEvent).pointerId, relationshipId: relationship.id, endpoint, fixedElementId, fixedSide, point: architectureAnchorPoint(draggedElement, draggedSide), targetId: "", targetSide: "", moved: false, frame: 0, viewport };
+    const fixedAnchor = relationship.route?.[endpoint === "source" ? "targetAnchor" : "sourceAnchor"];
+    architectureConnection = { pointerId: (event as PointerEvent).pointerId, relationshipId: relationship.id, endpoint, fixedElementId, fixedSide, fixedOffset: fixedAnchor?.offset || 0.5, point: architectureAnchorPoint(draggedElement, draggedSide), targetId: "", targetSide: "", targetOffset: 0.5, moved: false, frame: 0, viewport };
     stage.classList.add("is-connecting");
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
     renderArchitectureCanvas();
     return;
   }
   const node = eventElement(event).closest<HTMLElement>(".uml-node");
-  if (!node?.dataset.id) return;
+  if (!node && eventElement(event).closest(".uml-edge")) return;
+  if (!node?.dataset.id) {
+    const point = architectureClientPoint((event as PointerEvent).clientX, (event as PointerEvent).clientY);
+    architectureMarquee = { pointerId: (event as PointerEvent).pointerId, start: point, current: point, additive: (event as PointerEvent).shiftKey || (event as PointerEvent).metaKey || (event as PointerEvent).ctrlKey, moved: false };
+    try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
+    event.preventDefault(); return;
+  }
   const element = activeArchitectureDiagram().elements.find(item => item.id === node.dataset.id);
   if (!element) return;
+  const layer = activeArchitectureDiagram().layers.find(item => item.id === element.layerId); if (layer?.locked) return;
   event.preventDefault();
-  architectureSelectedId = element.id;
-  architectureDrag = { id: element.id, pointerId: (event as PointerEvent).pointerId, startX: (event as PointerEvent).clientX, startY: (event as PointerEvent).clientY, latestX: (event as PointerEvent).clientX, latestY: (event as PointerEvent).clientY, x: element.view.x, y: element.view.y, moved: false, remembered: false, frame: 0, viewport };
+  const unitBeforePointer = architectureContainerGroupIds(element);
+  architecturePointerSelectionWasGroup = unitBeforePointer.length > 1 && selectedArchitectureElementIds().length === unitBeforePointer.length && unitBeforePointer.every(id => architectureSelectedIds.has(id));
+  selectArchitectureElement(element, (event as PointerEvent).shiftKey || (event as PointerEvent).metaKey || (event as PointerEvent).ctrlKey, false);
+  architectureSelectionHandledByPointer = true;
+  const movingIds = [...new Set(selectedArchitectureElementIds().flatMap(id => groupedElementIds(activeArchitectureDiagram(), id)).flatMap(id => [id, ...architectureDescendantIds(id)]))];
+  const positions = Object.fromEntries(activeArchitectureDiagram().elements.filter(item => movingIds.includes(item.id)).map(item => [item.id, { x: item.view.x, y: item.view.y }]));
+  architectureDrag = { id: element.id, pointerId: (event as PointerEvent).pointerId, startX: (event as PointerEvent).clientX, startY: (event as PointerEvent).clientY, latestX: (event as PointerEvent).clientX, latestY: (event as PointerEvent).clientY, x: element.view.x, y: element.view.y, originalParentId: element.parentId || "", positions, moved: false, remembered: false, bypassSnap: (event as PointerEvent).altKey, frame: 0, viewport };
   stage.classList.add("is-dragging");
   try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
   renderArchitecture();
@@ -4184,6 +4830,8 @@ $("#architecture-stage").addEventListener("pointerdown", event => {
 $("#architecture-stage").addEventListener("click", event => {
   if (architectureSuppressClick) {
     architectureSuppressClick = false;
+    architectureSelectionHandledByPointer = false;
+    architecturePointerSelectionWasGroup = false;
     event.preventDefault();
     return;
   }
@@ -4197,10 +4845,74 @@ $("#architecture-stage").addEventListener("click", event => {
     event.preventDefault();
     return;
   }
-  architectureSelectedId = edge?.dataset.id ? `edge:${edge.dataset.id}` : node?.dataset.id || "";
+  if (edge?.dataset.id) toggleArchitectureRelationshipSelection(edge.dataset.id, (event as MouseEvent).shiftKey || (event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey);
+  else if (node?.dataset.id) {
+    const element = activeArchitectureDiagram().elements.find(item => item.id === node.dataset.id);
+    if (!architectureSelectionHandledByPointer && element) selectArchitectureElement(element, (event as MouseEvent).shiftKey || (event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey);
+    else if (architecturePointerSelectionWasGroup && element) selectArchitectureElement(element, false, true);
+    architectureSelectionHandledByPointer = false;
+    architecturePointerSelectionWasGroup = false;
+  } else setArchitectureElementSelection([]);
   renderArchitecture();
 });
+function openArchitectureRichTextEditor(target: HTMLElement, clientX: number, clientY: number) {
+  $("#architecture-stage .rich-text-editor")?.remove();
+  const diagram = activeArchitectureDiagram(); const node = target.closest<HTMLElement>(".uml-node"); const edge = target.closest<HTMLElement>(".uml-edge");
+  const element = node?.dataset.id ? diagram.elements.find(item => item.id === node.dataset.id) : null;
+  const relationship = edge?.dataset.id ? diagram.relationships.find(item => item.id === edge.dataset.id) : null;
+  if (!element && !relationship) return;
+  const editor = document.createElement("div"); editor.className = "rich-text-editor"; editor.contentEditable = "true"; editor.setAttribute("role", "textbox"); editor.setAttribute("aria-multiline", "true");
+  const point = element ? { x: element.view.x, y: element.view.y, width: element.view.width, height: element.view.height } : { ...architectureClientPoint(clientX, clientY), width: 220, height: 70 };
+  editor.style.left = String(point.x) + "px"; editor.style.top = String(point.y) + "px"; editor.style.width = String(Math.max(120, point.width)) + "px"; editor.style.minHeight = String(Math.max(40, point.height)) + "px";
+  editor.innerHTML = (element?.richText || relationship?.richText)?.html || esc(element ? (element.kind === "text" ? element.properties?.body || element.name : element.name) : relationship?.label || "");
+  let finished = false;
+  const finish = (commit = true) => {
+    if (finished) return; finished = true;
+    if (!commit) { editor.remove(); renderArchitecture(); return; }
+    const richText = sanitizeDiagramRichText(editor.innerHTML);
+    mutateArchitecture(current => {
+      if (element) { const item = current.elements.find(candidate => candidate.id === element.id); if (item) { item.richText = richText; item.name = richText.plainText || "Text"; if (item.kind === "text") item.properties.body = item.name; } }
+      if (relationship) { const item = current.relationships.find(candidate => candidate.id === relationship.id); if (item) { item.richText = richText; item.label = richText.plainText; } }
+    });
+  };
+  editor.addEventListener("blur", () => finish(true));
+  editor.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); finish(false); } if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); finish(true); } });
+  $("#architecture-stage").append(editor); requestAnimationFrame(() => editor.focus());
+}
+$("#architecture-stage").addEventListener("dblclick", event => {
+  const target = eventElement(event).closest<HTMLElement>(".uml-node,.uml-edge"); if (!target) return;
+  event.preventDefault(); openArchitectureRichTextEditor(target, (event as MouseEvent).clientX, (event as MouseEvent).clientY);
+});
+$("#architecture-stage").addEventListener("pointermove", event => {
+  if (architectureDrag || architectureResize || architectureConnection || architectureMarquee) return;
+  const target = eventElement(event);
+  const id = target.closest<HTMLElement>(".connection-handle")?.dataset.elementId || target.closest<HTMLElement>(".uml-node")?.dataset.id || "";
+  $$("#architecture-stage .connection-hover-points").forEach(group => group.classList.toggle("is-visible", Boolean(id) && group.getAttribute("data-connection-points-for") === id));
+});
+$("#architecture-stage").addEventListener("pointerleave", () => $$("#architecture-stage .connection-hover-points").forEach(group => group.classList.remove("is-visible")));
 window.addEventListener("pointermove", event => {
+  if (architectureMarquee && event.pointerId === architectureMarquee.pointerId) {
+    architectureMarquee.current = architectureClientPoint(event.clientX, event.clientY);
+    architectureMarquee.moved ||= Math.hypot(architectureMarquee.current.x - architectureMarquee.start.x, architectureMarquee.current.y - architectureMarquee.start.y) > 3;
+    const svg = $("#architecture-stage svg") as SVGSVGElement; if (!svg) return;
+    let rect = svg.querySelector<SVGRectElement>(".marquee-selection");
+    if (!rect) { rect = document.createElementNS("http://www.w3.org/2000/svg", "rect"); rect.setAttribute("class", "marquee-selection"); svg.append(rect); }
+    const left = Math.min(architectureMarquee.start.x, architectureMarquee.current.x); const top = Math.min(architectureMarquee.start.y, architectureMarquee.current.y);
+    rect.setAttribute("x", String(left)); rect.setAttribute("y", String(top)); rect.setAttribute("width", String(Math.abs(architectureMarquee.current.x - architectureMarquee.start.x))); rect.setAttribute("height", String(Math.abs(architectureMarquee.current.y - architectureMarquee.start.y)));
+    event.preventDefault(); return;
+  }
+  if (architectureResize && event.pointerId === architectureResize.pointerId) {
+    const point = architectureClientPoint(event.clientX, event.clientY);
+    if (!architectureResize.moved && Math.hypot(point.x - architectureResize.start.x, point.y - architectureResize.start.y) < 2) return;
+    if (!architectureResize.remembered) { rememberArchitecture(); architectureResize.remembered = true; }
+    architectureResize.moved = true;
+    applyArchitectureResize(event.clientX, event.clientY, event.altKey);
+    event.preventDefault(); return;
+  }
+  if (architectureWaypointDrag && event.pointerId === architectureWaypointDrag.pointerId) {
+    const relationship = activeArchitectureDiagram().relationships.find(item => item.id === architectureWaypointDrag?.relationshipId); const point = relationship?.route?.points?.[architectureWaypointDrag.index]; if (!point) return;
+    const next = architectureClientPoint(event.clientX, event.clientY); const style = activeArchitectureDiagram().view.style; point.x = event.altKey || style.snapToGrid === false ? next.x : snapCoordinate(next.x, style.gridSize); point.y = event.altKey || style.snapToGrid === false ? next.y : snapCoordinate(next.y, style.gridSize); architectureWaypointDrag.moved = true; renderArchitectureCanvas(); event.preventDefault(); return;
+  }
   if (architectureConnection && event.pointerId === architectureConnection.pointerId) {
     architectureConnection.moved = true;
     scheduleArchitectureConnectionFrame(event.clientX, event.clientY);
@@ -4216,12 +4928,37 @@ window.addEventListener("pointermove", event => {
     architectureDrag.remembered = true;
   }
   architectureDrag.moved = true;
+  architectureDrag.bypassSnap = event.altKey;
   architectureDrag.latestX = event.clientX;
   architectureDrag.latestY = event.clientY;
   if (!architectureDrag.frame) architectureDrag.frame = requestAnimationFrame(applyArchitectureDragFrame);
   event.preventDefault();
 });
 window.addEventListener("pointerup", event => {
+  if (architectureMarquee && event.pointerId === architectureMarquee.pointerId) {
+    const marquee = architectureMarquee; architectureMarquee = null;
+    const left = Math.min(marquee.start.x, marquee.current.x); const right = Math.max(marquee.start.x, marquee.current.x); const top = Math.min(marquee.start.y, marquee.current.y); const bottom = Math.max(marquee.start.y, marquee.current.y);
+    const contained = marquee.current.x >= marquee.start.x;
+    const hits: string[] = [];
+    $<SVGSVGElement>("#architecture-stage svg")?.querySelectorAll<SVGGraphicsElement>(".uml-node,.uml-edge").forEach(item => {
+      const box = item.getBBox(); const inside = box.x >= left && box.y >= top && box.x + box.width <= right && box.y + box.height <= bottom; const intersects = box.x <= right && box.x + box.width >= left && box.y <= bottom && box.y + box.height >= top;
+      if ((contained ? inside : intersects) && item.dataset.id) hits.push(item.classList.contains("uml-edge") ? `edge:${item.dataset.id}` : item.dataset.id);
+    });
+    const next = marquee.additive ? new Set([...architectureSelectedIds, ...hits]) : new Set(hits); setArchitectureElementSelection([...next], hits[0] || [...next][0] || "");
+    architectureSuppressClick = marquee.moved; renderArchitecture(); event.preventDefault(); return;
+  }
+  if (architectureResize && event.pointerId === architectureResize.pointerId) {
+    const stage = $("#architecture-stage") as HTMLElement;
+    const resized = architectureResize;
+    commitArchitectureResize();
+    try { stage.releasePointerCapture?.(resized.pointerId); } catch {}
+    architectureResize = null; stage.classList.remove("is-resizing");
+    if (resized.moved) { architectureSuppressClick = true; event.preventDefault(); }
+    return;
+  }
+  if (architectureWaypointDrag && event.pointerId === architectureWaypointDrag.pointerId) {
+    const moved = architectureWaypointDrag.moved; architectureWaypointDrag = null; if (moved) { const diagram = activeArchitectureDiagram(); diagram.revision = (diagram.revision || 0) + 1; syncArchitectureContext(diagram); persistState(); renderArchitecture(); } event.preventDefault(); return;
+  }
   if (architectureConnection && event.pointerId === architectureConnection.pointerId) {
     const stage = $("#architecture-stage") as HTMLElement;
     scheduleArchitectureConnectionFrame(event.clientX, event.clientY);
@@ -4239,11 +4976,14 @@ window.addEventListener("pointerup", event => {
           relationship[connection.endpoint] = connection.targetId;
           relationship.route ||= { points: [], labelOffset: { x: 0, y: -8 } };
           relationship.route[connection.endpoint === "source" ? "sourceSide" : "targetSide"] = connection.targetSide;
+          relationship.route[connection.endpoint === "source" ? "sourceAnchor" : "targetAnchor"] = { side: connection.targetSide, offset: connection.targetOffset, fixed: true };
           architectureSelectedId = `edge:${relationship.id}`;
         } else {
           const relationship = createRelationship(architectureConnectorKind, connection.fixedElementId, connection.targetId, "");
           relationship.route.sourceSide = connection.fixedSide;
           relationship.route.targetSide = connection.targetSide;
+          relationship.route.sourceAnchor = { side: connection.fixedSide, offset: connection.fixedOffset, fixed: true };
+          relationship.route.targetAnchor = { side: connection.targetSide, offset: connection.targetOffset, fixed: true };
           diagram.relationships.push(relationship);
           architectureSelectedId = `edge:${relationship.id}`;
         }
@@ -4266,10 +5006,6 @@ window.addEventListener("pointerup", event => {
     event.preventDefault();
   }
 });
-$("#architecture-outline").addEventListener("click", event => {
-  const target = eventElement(event).closest<HTMLElement>("[data-select-architecture]");
-  if (target) { architectureSelectedId = target.dataset.selectArchitecture || ""; renderArchitecture(); }
-});
 function addComponentConstraint(elementId: string) {
   mutateArchitecture(diagram => {
     const element = diagram.elements.find(item => item.id === elementId);
@@ -4283,12 +5019,18 @@ function addComponentConstraint(elementId: string) {
   requestAnimationFrame(() => ($("#architecture-constraint-assertion") as HTMLTextAreaElement)?.focus());
 }
 $("#architecture-inspector").addEventListener("input", event => {
+  const richEditor = eventElement(event).closest<HTMLElement>(".diagram-rich-field");
+  if (richEditor) { if (!architectureInspectorEditing) { rememberArchitecture(); architectureInspectorEditing = true; } updateArchitectureRichTextField(richEditor); return; }
   const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   if (!target.id) return;
   if (!architectureInspectorEditing) { rememberArchitecture(); architectureInspectorEditing = true; }
   updateArchitectureInspectorDraft(target);
 });
 $("#architecture-inspector").addEventListener("change", event => {
+  const richValueControl = eventElement(event).closest<HTMLInputElement | HTMLSelectElement>("[data-rich-style],[data-rich-size-exact]");
+  if (richValueControl) { const toolbar = richValueControl.closest<HTMLElement>("[data-rich-for]"); applyArchitectureRichValue(richValueControl, toolbar ? $<HTMLElement>(`#${toolbar.dataset.richFor}`) : null); return; }
+  const richEditor = eventElement(event).closest<HTMLElement>(".diagram-rich-field");
+  if (richEditor) { updateArchitectureRichTextField(richEditor); architectureInspectorEditing = false; renderArchitecture(); renderMetrics(); renderFaultTreeBuilder(); return; }
   const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
   if (!target.id) return;
   if (!architectureInspectorEditing) rememberArchitecture();
@@ -4300,11 +5042,37 @@ $("#architecture-inspector").addEventListener("change", event => {
   }
 });
 $("#architecture-inspector").addEventListener("focusout", event => {
+  const richEditor = eventElement(event).closest<HTMLElement>(".diagram-rich-field");
+  if (richEditor) { const richText = sanitizeDiagramRichText(richEditor.innerHTML); richEditor.innerHTML = richText.html; updateArchitectureRichTextField(richEditor); }
   if (!architectureInspectorEditing) return;
   if ($("#architecture-inspector").contains((event as FocusEvent).relatedTarget as Node)) return;
   scheduleArchitectureInspectorRefresh(0);
 });
+$("#architecture-inspector").addEventListener("keydown", event => {
+  const editor = eventElement(event).closest<HTMLElement>(".diagram-rich-field"); if (!editor) return;
+  if (event.key === "Escape") { event.preventDefault(); editor.innerHTML = editor.dataset.richOriginal || ""; architectureInspectorEditing = false; editor.blur(); renderArchitecture(); return; }
+  if (event.key === "Enter" && ((event as KeyboardEvent).metaKey || (event as KeyboardEvent).ctrlKey || editor.getAttribute("aria-multiline") === "false")) { event.preventDefault(); editor.blur(); }
+});
+$("#architecture-inspector").addEventListener("paste", event => {
+  const editor = eventElement(event).closest<HTMLElement>(".diagram-rich-field"); if (!editor) return;
+  event.preventDefault();
+  const html = (event as ClipboardEvent).clipboardData?.getData("text/html") || esc((event as ClipboardEvent).clipboardData?.getData("text/plain") || "").replace(/\n/g, "<br>");
+  const rich = sanitizeDiagramRichText(html); const content = editor.getAttribute("aria-multiline") === "false" ? esc(rich.plainText.replace(/\s*\n\s*/g, " ")) : rich.html;
+  const context = architectureRichContext(editor); if (!context) return; const fragment = context.range.createContextualFragment(content); const last = fragment.lastChild; context.range.deleteContents(); context.range.insertNode(fragment); if (last) context.range.setStartAfter(last); context.range.collapse(true); commitArchitectureRichFormat(editor, context.range);
+});
+$("#architecture-inspector").addEventListener("pointerdown", event => {
+  const toolbar = eventElement(event).closest<HTMLElement>("[data-rich-for]"); if (!toolbar) return;
+  const editor = $<HTMLElement>(`#${toolbar.dataset.richFor}`); const selection = window.getSelection();
+  if (editor && selection?.rangeCount && editor.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+    const range = selection.getRangeAt(0).cloneRange();
+    architectureRichTextSession = { fieldId: editor.id, range, originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered };
+  }
+  if (eventElement(event).closest("button")) event.preventDefault();
+});
 $("#architecture-inspector").addEventListener("click", event => {
+  const richCommand = eventElement(event).closest<HTMLButtonElement>("[data-rich-command]");
+  if (richCommand?.dataset.richCommand) { const toolbar = richCommand.closest<HTMLElement>("[data-rich-for]"); applyArchitectureRichCommand(richCommand.dataset.richCommand, toolbar ? $<HTMLElement>(`#${toolbar.dataset.richFor}`) : null); return; }
+  if (eventElement(event).closest("#architecture-ungroup-selection")) { ungroupArchitectureSelection(); return; }
   const addConstraint = eventElement(event).closest<HTMLElement>("[data-add-component-constraint]");
   if (addConstraint) addComponentConstraint(addConstraint.dataset.addComponentConstraint || "");
   const selectConstraint = eventElement(event).closest<HTMLElement>("[data-select-component-constraint]");
@@ -4324,6 +5092,39 @@ $("#architecture-inspector").addEventListener("click", event => {
   if (eventElement(event).closest("#architecture-delete-selection")) {
     deleteArchitectureSelection();
   }
+  if (eventElement(event).closest("#architecture-add-waypoint")) {
+    mutateArchitecture(diagram => {
+      const rel = diagram.relationships.find(item => `edge:${item.id}` === architectureSelectedId); if (!rel) return;
+      const source = diagram.elements.find(item => item.id === rel.source); const target = diagram.elements.find(item => item.id === rel.target); if (!source || !target) return;
+      rel.route.points.push({ x: Math.round((source.view.x + source.view.width / 2 + target.view.x + target.view.width / 2) / 2), y: Math.round((source.view.y + source.view.height / 2 + target.view.y + target.view.height / 2) / 2) });
+    });
+  }
+  if (eventElement(event).closest("#architecture-clear-waypoints")) mutateArchitecture(diagram => { const rel = diagram.relationships.find(item => `edge:${item.id}` === architectureSelectedId); if (rel) rel.route.points = []; });
+});
+$("#architecture-layers").addEventListener("click", event => {
+  const target = eventElement(event).closest<HTMLElement>("button"); if (!target) return;
+  const diagram = activeArchitectureDiagram();
+  if (target.dataset.selectLayer) { diagram.activeLayerId = target.dataset.selectLayer; persistState(); renderArchitecture(); return; }
+  const layer = diagram.layers.find(item => item.id === (target.dataset.toggleLayer || target.dataset.lockLayer)); if (!layer) return;
+  if (target.dataset.toggleLayer) layer.visible = layer.visible === false;
+  if (target.dataset.lockLayer) layer.locked = !layer.locked;
+  saveArchitectureWorkspace(); renderArchitecture();
+});
+$("#architecture-add-layer").addEventListener("click", () => {
+  const name = prompt("Layer name:", `Layer ${activeArchitectureDiagram().layers.length + 1}`)?.trim(); if (!name) return;
+  mutateArchitecture(diagram => { const layer = { id: `layer-${crypto.randomUUID().slice(0, 8)}`, name, visible: true, locked: false }; diagram.layers.push(layer); diagram.activeLayerId = layer.id; }, { updateSource: false });
+});
+$("#architecture-grid-btn").addEventListener("click", () => mutateArchitecture(diagram => { diagram.view.style.grid = diagram.view.style.grid === false; }, { updateSource: false }));
+$("#architecture-snap-btn").addEventListener("click", () => mutateArchitecture(diagram => { const enabled = !(diagram.view.style.snapToGrid !== false || diagram.view.style.snapToShapes !== false); diagram.view.style.snapToGrid = enabled; diagram.view.style.snapToShapes = enabled; }, { updateSource: false }));
+function downloadDiagramSvg() {
+  const diagram = activeArchitectureDiagram(); const link = document.createElement("a"); const blob = new Blob([renderSvg(diagram, { exportMode: "keynote" })], { type: "image/svg+xml" });
+  link.href = URL.createObjectURL(blob); link.download = `${diagram.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "diagram"}.svg`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href));
+}
+$("#architecture-export-svg-btn").addEventListener("click", downloadDiagramSvg);
+$("#architecture-export-png-btn").addEventListener("click", () => {
+  const diagram = activeArchitectureDiagram(); const svg = renderSvg(diagram, { includeMetadata: true }); const image = new Image(); const source = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  image.onload = () => { const canvas = document.createElement("canvas"); canvas.width = Math.max(1, image.naturalWidth * 2); canvas.height = Math.max(1, image.naturalHeight * 2); const context = canvas.getContext("2d"); context?.scale(2, 2); context?.drawImage(image, 0, 0); URL.revokeObjectURL(source); canvas.toBlob(blob => { if (!blob) return; const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = `${diagram.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "diagram"}.png`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href)); }, "image/png"); };
+  image.onerror = () => { URL.revokeObjectURL(source); alert("The PNG export could not be created."); }; image.src = source;
 });
 $("#architecture-layout").addEventListener("change", event => mutateArchitecture(diagram => Object.assign(diagram, applyAutoLayout(diagram, (event.target as HTMLSelectElement).value)), { updateSource: false }));
 $("#architecture-verify-btn").addEventListener("click", () => {

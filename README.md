@@ -1,6 +1,8 @@
-# AsasBits Studio
+# AsasBits Studio App
 
-AsasBits Studio is a browser-based engineering workspace for developing traceable safety cases for cobots, autonomous mobile robots, automotive systems, and other critical systems.
+[AsasBits Studio](https://github.com/ahmedwaqar/AsasBits-Studio) is an open-source, browser-based safety engineering and systems engineering app for developing traceable safety cases for cobots, autonomous mobile robots, automotive systems, and other critical systems.
+
+The AsasBits Studio App combines visual UML architecture modeling with HARA, FMEA, FMEDA, fault-tree analysis, safety requirements, verification evidence, and lifecycle assurance in one local-first workspace.
 
 It keeps architecture, operational context, hazards, risk and integrity assessments, FMEA/FMEDA records, fault trees, safety requirements, verification evidence, and lifecycle decisions together in one project. The included example cobot-cell project makes the workflow visible immediately after startup.
 
@@ -45,6 +47,7 @@ Opening `index.html` directly provides the analysis workspace and native UML ren
 - [Application reference](docs/README.md) — feature screenshots, workspace instructions, calculations, validation, testing, and project structure.
 - [Maintainer handbook](docs/MAINTAINER-HANDBOOK.md) — architecture, app-focused JavaScript, safe change workflow, troubleshooting, recovery, and ten guided maintenance labs.
 - [Maintainer lab solutions](docs/MAINTAINER-LAB-SOLUTIONS.md) — reference implementations and explanations for the handbook exercises.
+- [Branching and releases](docs/BRANCHING-AND-RELEASES.md) — the `dev` integration workflow, CI quality gate, protected `main`, baselines, and recovery.
 - [AsasBits UML DSL guide](training/UML-DSL-GUIDE.md) — architecture syntax, examples, workflow, and troubleshooting.
 - [UML standards reference](training/UML-STANDARDS-REFERENCE.md) — notation sources and reviewer-ready guidance.
 - [Architecture verification workshop](training/architecture-verification-workshop.md) — guided passing rules, deliberate violations, repairs, and report review.

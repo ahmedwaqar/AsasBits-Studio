@@ -38,6 +38,8 @@ The shorter command below performs the complete verification sequence:
 bun run verify
 ```
 
+For day-to-day branch and release policy, see [Branching, Baselines, and Releases](BRANCHING-AND-RELEASES.md). New work starts from `dev`; `main` receives reviewed release pull requests only.
+
 `bun run doctor` is read-only. It reports:
 
 - required repository files;
