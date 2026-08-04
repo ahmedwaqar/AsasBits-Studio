@@ -485,9 +485,16 @@
             <div class="toolbar-actions">
               <button class="button secondary small" id="architecture-undo-btn">Undo</button>
               <button class="button secondary small" id="architecture-redo-btn">Redo</button>
+              <button class="button secondary small" id="architecture-group-btn" title="Group selection (Ctrl/Cmd+G)" disabled>Group</button>
+              <button class="button secondary small" id="architecture-ungroup-btn" title="Ungroup selection (Ctrl/Cmd+Shift+U)" disabled>Ungroup</button>
               <button class="button secondary small" id="architecture-convert-plantuml-btn" title="Convert this legacy source to PlantUML-first syntax">Convert to PlantUML</button>
-              <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
+              <select id="architecture-layout" title="Layout mode"><option value="left-right">Layered LR</option><option value="layered">Hierarchical TB</option><option value="service-flow">Service flow</option><option value="plantuml-nested">PlantUML nested</option><option value="c4-nested">C4 nested</option><option value="radial">Radial hub</option><option value="matrix">Grid matrix</option><option value="compact">Compact</option></select>
             </div>
+          </div>
+          <div class="diagram-format-toolbar" id="architecture-format-toolbar" aria-label="Diagram formatting and arrangement">
+            <button type="button" data-align="left" title="Align selected shapes left">⇤</button><button type="button" data-align="center" title="Align selected shape centers horizontally">↔</button><button type="button" data-align="right" title="Align selected shapes right">⇥</button>
+            <button type="button" data-align="top" title="Align selected shapes top">↥</button><button type="button" data-align="middle" title="Align selected shape centers vertically">↕</button><button type="button" data-align="bottom" title="Align selected shapes bottom">↧</button>
+            <button type="button" data-distribute="horizontal" title="Distribute selected shapes horizontally">⋯</button><button type="button" data-distribute="vertical" title="Distribute selected shapes vertically">⋮</button>
           </div>
           <div class="architecture-native-grid">
             <aside class="architecture-palette">
@@ -502,21 +509,13 @@
             </section>
             <div class="architecture-splitter" id="architecture-inspector-splitter" role="separator" aria-label="Resize UML inspector" aria-orientation="vertical" tabindex="0"></div>
             <aside class="architecture-inspector">
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Architecture context</p><h3>Components in scope</h3></div><span class="count-badge" id="component-count">0</span></div>
-                <div id="component-list"></div>
+              <section class="component-panel native canvas-organization-panel">
+                <div class="card-header"><div><p class="eyebrow">Canvas organization</p><h3>Layers</h3></div><button class="mini-btn" id="architecture-add-layer" title="Add layer">+</button></div>
+                <div id="architecture-layers"></div>
               </section>
               <section class="component-panel native">
                 <div class="card-header"><div><p class="eyebrow">Inspector</p><h3>Selected element</h3></div></div>
                 <div id="architecture-inspector"></div>
-              </section>
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Outline</p><h3>Model elements</h3></div></div>
-                <div id="architecture-outline"></div>
-              </section>
-              <section class="component-panel native">
-                <div class="card-header"><div><p class="eyebrow">Canvas organization</p><h3>Layers</h3></div><button class="mini-btn" id="architecture-add-layer" title="Add layer">+</button></div>
-                <div id="architecture-layers"></div>
               </section>
             </aside>
           </div>
