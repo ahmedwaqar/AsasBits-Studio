@@ -1,5 +1,12 @@
 {
   "name": "asasbits-studio",
+  "description": "Open-source browser-based safety engineering and systems engineering app for UML, HARA, FMEA, FMEDA, fault trees, requirements, and verification.",
+  "homepage": "https://github.com/ahmedwaqar/AsasBits-Studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ahmedwaqar/AsasBits-Studio.git"
+  },
+  "keywords": ["safety-engineering", "systems-engineering", "uml", "hara", "fmea", "fmeda", "fault-tree-analysis", "functional-safety"],
   "private": true,
   "license": "MIT",
   "scripts": {
