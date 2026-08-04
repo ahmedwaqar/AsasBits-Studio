@@ -1302,6 +1302,18 @@ behavior "stop-transition" for MONITORING --> SAFE {
     })()`);
     assert(grouped, "manual group was not persisted in lossless PlantUML metadata");
     assert(await count("#architecture-stage [data-selected-group='true']") === 1, "manual group bounds are not shown");
+    const individualSelection = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const group = diagram.groups[0]; const first = diagram.elements.find(item => item.id === group.memberIds[0]);
+      selectArchitectureElement(first, false, true);
+      selectArchitectureElement(first, false, false);
+      const shapeSelected = architectureSelectedIds.size === 1 && architectureSelectedIds.has(first.id);
+      const connector = diagram.relationships.find(rel => group.memberIds.includes(rel.source) && group.memberIds.includes(rel.target));
+      if (connector) toggleArchitectureRelationshipSelection(connector.id, false);
+      const connectorSelected = !connector || (architectureSelectedIds.size === 1 && architectureSelectedIds.has("edge:" + connector.id));
+      setArchitectureElementSelection(group.memberIds, group.memberIds[0]); renderArchitecture();
+      return shapeSelected && connectorSelected;
+    })()`);
+    assert(individualSelection, "individual shapes and connectors cannot be selected while their group remains intact");
     const movedTogether = await evaluate(`(() => {
       const diagram = activeArchitectureDiagram(); const [firstId, secondId] = diagram.groups[0].memberIds; const first = diagram.elements.find(item => item.id === firstId); const second = diagram.elements.find(item => item.id === secondId); const before = { firstX: first.view.x, secondX: second.view.x };
       const node = document.querySelector('#architecture-stage .uml-node[data-id="' + firstId + '"]');
@@ -1358,10 +1370,55 @@ behavior "stop-transition" for MONITORING --> SAFE {
     })()`), "architecture inspector rebuilt or lost focus during text entry");
     await evaluate(`document.querySelector("#architecture-element-name").dispatchEvent(new Event("change", { bubbles: true }))`);
     assert(await evaluate(`activeArchitectureDiagram().elements.some(item => item.name === "Test controller commercial edit")`), "architecture inspector edit did not commit to the model");
-    assert(await evaluate(`document.querySelector("#architecture-element-name").isContentEditable && document.querySelector("#architecture-element-docs").isContentEditable`), "diagram title and documentation fields are not rich-text editors");
-    assert(await evaluate(`Array.from(document.querySelector(".keynote-size-menu").options).map(item => item.textContent).join(",")`) === "Small,Medium,Large,Extra Large", "Keynote-style text size presets are missing");
+    assert(await evaluate(`document.querySelector("#architecture-element-name").isContentEditable && document.querySelector("#architecture-element-stereotype").isContentEditable && document.querySelector("#architecture-element-docs").isContentEditable && document.querySelectorAll("#architecture-inspector .inspector-rich-toolbar [data-rich-command]").length >= 4`), "inspector Name, Stereotype, and Description are not draw.io-style rich-text editors");
+    assert(await evaluate(`Array.from(document.querySelector('[data-rich-for="architecture-element-name"] [data-rich-style="font-size"]').options).map(item => item.value).join(",")`) === "10pt,12pt,18pt,24pt", "inspector text size presets are missing");
+    assert(await evaluate(`!document.querySelector("#architecture-format-toolbar [data-rich-command], #architecture-format-toolbar [data-rich-style], #architecture-format-toolbar [data-rich-value]")`), "canvas toolbar still exposes rich-text controls that interfere with inspector fields");
     await evaluate(`(() => { const field = document.querySelector("#architecture-element-name"); field.innerHTML = '<font size="7" face="Georgia" color="#112233">Presentation title</font>'; field.dispatchEvent(new Event("input", { bubbles: true })); field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-    assert(await evaluate(`(() => { const item = activeArchitectureDiagram().elements.find(element => element.name === "Presentation title"); return item?.richText?.html.includes('size="7"') && item.richText.html.includes('face="Georgia"'); })()`), "Keynote-style rich formatting was not retained in the diagram model");
+    assert(await evaluate(`(() => { const item = activeArchitectureDiagram().elements.find(element => element.name === "Presentation title"); return item?.richText?.html.includes('font-size:24pt') && item.richText.html.includes('font-family:Georgia') && !item.richText.html.includes("<font"); })()`), "legacy rich formatting was not migrated to canonical point-based spans");
+    const richSync = JSON.parse(await evaluate(`(() => {
+      const field = document.querySelector("#architecture-element-name"); field.innerHTML = "Canvas synchronized"; field.focus();
+      const range = document.createRange(); range.selectNodeContents(field); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); architectureRichTextSession = { fieldId: field.id, range: range.cloneRange(), originalHtml: field.innerHTML, historyRemembered: false };
+      document.querySelector('[data-rich-for="architecture-element-name"] [data-rich-command=bold]').click();
+      const sizedRange = document.createRange(); sizedRange.selectNodeContents(field); selection.removeAllRanges(); selection.addRange(sizedRange); architectureRichTextSession = { fieldId: field.id, range: sizedRange.cloneRange(), originalHtml: field.innerHTML, historyRemembered: true };
+      const size = document.querySelector('[data-rich-for="architecture-element-name"] [data-rich-size-exact]'); size.value = "30"; size.dispatchEvent(new Event("change", { bubbles: true }));
+      const item = activeArchitectureDiagram().elements.find(element => element.name === "Canvas synchronized"); const shape = document.querySelector('#architecture-stage .uml-node[data-id="' + item.id + '"]');
+      const renderedFont = document.querySelector('#architecture-stage .uml-node[data-id="' + item.id + '"] + .shape-rich-overlay .shape-rich-name span[style*="font-size"], #architecture-stage .uml-node[data-id="' + item.id + '"] .shape-rich-name span[style*="font-size"]');
+      const beforeResize = renderedFont ? parseFloat(getComputedStyle(renderedFont).fontSize) : 0; item.view.width += 80; item.view.height += 40; renderArchitectureCanvas();
+      const afterResize = parseFloat(getComputedStyle(document.querySelector('#architecture-stage .uml-node[data-id="' + item.id + '"] + .shape-rich-overlay .shape-rich-name span[style*="font-size"], #architecture-stage .uml-node[data-id="' + item.id + '"] .shape-rich-name span[style*="font-size"]')).fontSize);
+      return JSON.stringify({ passed: /<(b|strong)>/i.test(item.richText.html) && /font-size:\\s*30pt/.test(item.richText.html) && beforeResize >= 39 && afterResize === beforeResize && document.querySelectorAll("#architecture-inspector [data-rich-for]").length >= 3, html: item.richText.html, beforeResize, afterResize, toolbars: document.querySelectorAll("#architecture-inspector [data-rich-for]").length });
+    })()`));
+    assert(richSync.passed, `inspector toolbar formatting did not immediately synchronize to the canvas: ${JSON.stringify(richSync)}`);
+    assert(await evaluate(`(() => {
+      const field = document.querySelector("#architecture-element-name"); const toolbar = document.querySelector('[data-rich-for="architecture-element-name"]');
+      const selectAll = () => { const range = document.createRange(); range.selectNodeContents(field); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); return range; };
+      selectAll(); const italic = toolbar.querySelector('[data-rich-command="italic"]'); italic.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); italic.click();
+      const toggledOn = italic.classList.contains("is-active") && /<em>/i.test(field.innerHTML);
+      italic.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); italic.click();
+      const toggledOff = !italic.classList.contains("is-active") && !/<em>/i.test(field.innerHTML);
+      selectAll(); const preset = toolbar.querySelector('[data-rich-style="font-size"]'); preset.value = "18pt"; preset.dispatchEvent(new Event("change", { bubbles: true }));
+      const item = activeArchitectureDiagram().elements.find(element => element.name === "Canvas synchronized"); const rendered = document.querySelector('#architecture-stage .shape-rich-name span[style*="font-size"]');
+      return toggledOn && toggledOff && /font-size:\\s*18pt/.test(item.richText.html) && Math.abs(parseFloat(getComputedStyle(rendered).fontSize) - 24) < .1;
+    })()`), "mouse toolbar toggles or point-size presets did not update the selected Name text");
+    assert(await evaluate(`(() => {
+      const stereotype = document.querySelector("#architecture-element-stereotype");
+      stereotype.innerHTML = '<ul><li><font face="Georgia" color="#b42318">Safety critical</font></li></ul>';
+      stereotype.dispatchEvent(new Event("input", { bubbles: true }));
+      const description = document.querySelector("#architecture-element-docs");
+      description.innerHTML = '<ul><li><strong>Stops hazardous motion</strong></li></ul>';
+      description.dispatchEvent(new Event("input", { bubbles: true })); renderArchitectureCanvas();
+      const item = activeArchitectureDiagram().elements.find(element => element.name === "Canvas synchronized"); const shape = document.querySelector('#architecture-stage .uml-node[data-id="' + item.id + '"]');
+      const overlay = shape.nextElementSibling?.classList.contains("shape-rich-overlay") ? shape.nextElementSibling : shape;
+      return item.stereotypeRichText.html.includes("<ul>") && item.documentationRichText.html.includes("<ul>") && overlay.innerHTML.includes("Safety critical") && overlay.innerHTML.includes("Stops hazardous motion") && document.querySelector("#architecture-inspector [data-rich-style=font-family]") && document.querySelector("#architecture-inspector [data-rich-command=insertUnorderedList]");
+    })()`), "Name, Stereotype, and Description formatting was not rendered inside the shape");
+    assert(await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const item = diagram.elements.find(element => element.name === "Canvas synchronized");
+      item.properties.attributes = ["mode: Safe"]; item.properties.operations = ["stop(): void"]; normalizeDiagram(diagram); renderArchitecture();
+      const richCompartments = document.querySelector("#architecture-attribute-0")?.isContentEditable && document.querySelector("#architecture-operation-0")?.isContentEditable;
+      setArchitectureElementSelection([]); renderArchitecture();
+      return richCompartments && document.querySelector("#architecture-diagram-rich-name")?.isContentEditable && document.querySelector("#architecture-layer-name")?.isContentEditable;
+    })()`), "diagram, layer, attribute, or operation prose did not use the shared rich-text editor");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
   });
 
   await test("native architecture canvas drags shapes with pointer interaction", async () => {

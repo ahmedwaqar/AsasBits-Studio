@@ -711,7 +711,62 @@ function relationshipGeometry(rel, byId) {
   const path = routeKind === "curved" ? `M ${start.x} ${start.y} Q ${(start.x + end.x) / 2} ${Math.min(start.y, end.y) - Math.max(40, Math.abs(end.x - start.x) * 0.12)} ${end.x} ${end.y}` : routeKind === "rounded-orthogonal" || rel.style?.rounded !== false ? roundedPath(points) : `M ${points.map((point) => `${point.x} ${point.y}`).join(" L ")}`;
   return { start, end, sourceSide, targetSide, points, path };
 }
-function renderRelationship(rel, byId) {
+function segmentIntersection(a, b, c, d) {
+  const ab = { x: b.x - a.x, y: b.y - a.y };
+  const cd = { x: d.x - c.x, y: d.y - c.y };
+  const denominator = ab.x * cd.y - ab.y * cd.x;
+  if (Math.abs(denominator) < 0.0001)
+    return null;
+  const ac = { x: c.x - a.x, y: c.y - a.y };
+  const t = (ac.x * cd.y - ac.y * cd.x) / denominator;
+  const u = (ac.x * ab.y - ac.y * ab.x) / denominator;
+  if (t <= 0.04 || t >= 0.96 || u <= 0.04 || u >= 0.96)
+    return null;
+  return { x: a.x + ab.x * t, y: a.y + ab.y * t, dx: ab.x, dy: ab.y };
+}
+function relationshipJumps(relationships, byId) {
+  const geometries = relationships.map((rel) => relationshipGeometry(rel, byId));
+  return relationships.map((rel, index) => {
+    if (rel.style?.jump === "none" || rel.route?.path === "curved" || !geometries[index])
+      return [];
+    const jumps = [];
+    const points = geometries[index].points;
+    for (let earlier = 0;earlier < index; earlier++) {
+      const other = relationships[earlier];
+      const otherGeometry = geometries[earlier];
+      if (!otherGeometry || other.route?.path === "curved" || [other.source, other.target].includes(rel.source) || [other.source, other.target].includes(rel.target))
+        continue;
+      for (let segment = 1;segment < points.length; segment++)
+        for (let otherSegment = 1;otherSegment < otherGeometry.points.length; otherSegment++) {
+          const crossing = segmentIntersection(points[segment - 1], points[segment], otherGeometry.points[otherSegment - 1], otherGeometry.points[otherSegment]);
+          if (crossing && !jumps.some((item) => Math.hypot(item.x - crossing.x, item.y - crossing.y) < 8))
+            jumps.push(crossing);
+        }
+    }
+    return jumps;
+  });
+}
+function renderConnectorJumps(jumps, rel, background) {
+  const color = rel.style?.color || "#3c4658";
+  const width = Number(rel.style?.width) || 2;
+  const kind = rel.style?.jump || "arc";
+  return jumps.map(({ x, y, dx, dy }) => {
+    const length = Math.hypot(dx, dy) || 1;
+    const ux = dx / length;
+    const uy = dy / length;
+    const px = -uy;
+    const py = ux;
+    const radius = 7;
+    const start = { x: x - ux * radius, y: y - uy * radius };
+    const end = { x: x + ux * radius, y: y + uy * radius };
+    const gap = `<path class="connector-jump connector-jump-gap" d="M ${start.x} ${start.y} L ${end.x} ${end.y}" fill="none" stroke="${esc(background)}" stroke-width="${Math.max(width + 5, 7)}" stroke-linecap="round" pointer-events="none"/>`;
+    if (kind === "gap")
+      return gap;
+    const crest = { x: x + px * radius, y: y + py * radius };
+    return `${gap}<path class="connector-jump connector-jump-arc" d="M ${start.x} ${start.y} Q ${crest.x} ${crest.y} ${end.x} ${end.y}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linecap="round" pointer-events="none"/>`;
+  }).join("");
+}
+function renderRelationship(rel, byId, jumps = [], background = "#f8fafc", portableText = false) {
   const geometry = relationshipGeometry(rel, byId);
   if (!geometry)
     return "";
@@ -735,10 +790,11 @@ function renderRelationship(rel, byId) {
   const interrupt = rel.kind === "interruptFlow" ? renderInterruptZigZag(a, b) : "";
   const interfaceAssembly = rel.kind === "interfaceConnector" ? renderInterfaceAssembly(points) : "";
   const label = rel.label || (rel.kind === "interfaceConnector" ? "interface" : "");
-  const richLabel = rel.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(rel.richText.html) ? `<foreignObject x="${labelX - 80}" y="${labelY - 29}" width="160" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="background:rgba(255,255,255,.9);border-radius:4px;box-sizing:border-box;color:${esc(rel.style?.text || "#334155")};font-family:${esc(rel.style?.fontFamily || "Inter,Arial,sans-serif")};font-size:${Number(rel.style?.fontSize) || 12}px;line-height:1.25;overflow:hidden;padding:3px 5px;text-align:center">${rel.richText.html}</div></foreignObject>` : "";
+  const richLabel = !portableText && rel.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(rel.richText.html) ? `<foreignObject x="${labelX - 80}" y="${labelY - 29}" width="160" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="background:rgba(255,255,255,.9);border-radius:4px;box-sizing:border-box;color:${esc(rel.style?.text || "#334155")};font-family:${esc(rel.style?.fontFamily || "Inter,Arial,sans-serif")};font-size:${Number(rel.style?.fontSize) || 12}px;line-height:1.25;overflow:hidden;padding:3px 5px;text-align:center">${rel.richText.html}</div></foreignObject>` : "";
   return `<g class="uml-edge ${relClass}" data-id="${esc(rel.id)}">
     <path class="edge-hit" d="${path}" fill="none" stroke="transparent" stroke-width="16"/>
     <path class="edge-path" d="${path}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linejoin="round" ${dash}/>
+    ${renderConnectorJumps(jumps, rel, background)}
     ${interfaceAssembly}
     ${startCap}
     ${endCap}
@@ -797,7 +853,7 @@ function renderInterruptZigZag(start, end) {
   const midY = (start.y + end.y) / 2;
   return `<path class="interrupt-zigzag" d="M ${midX - 18} ${midY - 10} L ${midX - 6} ${midY + 10} L ${midX + 6} ${midY - 10} L ${midX + 18} ${midY + 10}" fill="none" stroke="#b42318" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
 }
-function renderElement(el) {
+function renderElement(el, portableText = false) {
   const { x, y, width: w, height: h } = el.view;
   const name = esc(el.name);
   const stereo = el.view?.style?.hideStereotype ? "" : el.stereotype ? `«${esc(el.stereotype)}»` : "";
@@ -805,11 +861,15 @@ function renderElement(el) {
   const visual = { fill: "#ffffff", stroke: "#233044", text: "#172033", opacity: 1, strokeWidth: 2, cornerRadius: 4, ...el.view?.style || {} };
   const surface = `fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 2}" opacity="${Number(visual.opacity) || 1}"`;
   const fontSize = Number(visual.fontSize) || Math.round(14 * textScale * 10) / 10;
-  const textVars = `--title-size:${fontSize}px;--member-size:${Math.max(8, fontSize - 2)}px;--stereo-size:${Math.max(8, fontSize - 3)}px;color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-weight:${esc(visual.fontWeight || 700)};font-style:${esc(visual.fontStyle || "normal")};text-decoration:${esc(visual.textDecoration || "none")}`;
+  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
+  const externalRichLabel = (portableText || !generalKinds.has(el.kind)) && Boolean(el.richText?.html || el.stereotypeRichText?.plainText || el.documentationRichText?.plainText);
+  const textVars = `--title-size:${fontSize}px;--member-size:${Math.max(8, fontSize - 2)}px;--stereo-size:${Math.max(8, fontSize - 3)}px;--label-opacity:${externalRichLabel ? 0 : 1};color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-weight:${esc(visual.fontWeight || 700)};font-style:${esc(visual.fontStyle || "normal")};text-decoration:${esc(visual.textDecoration || "none")}`;
   const titleText = truncateText(el.name, maxCharsFor(w - 16, textScale, 8));
   const body = textLines(el.properties?.body || "");
   const centeredBody = (centerY, maxLines = 2) => textBlock(body.length ? body : [titleText], { x: w / 2, y: centerY, width: w - 18, className: "node-title", anchor: "middle", lineHeight: Math.max(15, 17 * textScale), maxLines, textScale });
-  const richBody = el.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.richText.html) ? '<foreignObject x="6" y="4" width="' + Math.max(1, w - 12) + '" height="' + Math.max(1, h - 8) + '"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:' + esc(visual.text) + ";font-family:" + esc(visual.fontFamily || "Inter,Arial,sans-serif") + ";font-size:" + fontSize + "px;text-align:" + esc(visual.textAlign || "center") + ";height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:" + (visual.verticalAlign === "top" ? "flex-start" : visual.verticalAlign === "bottom" ? "flex-end" : "center") + '">' + el.richText.html + "</div></foreignObject>" : "";
+  const hasRichName = el.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.richText.html);
+  const hasShapeDetails = el.kind !== "text" && Boolean(el.stereotypeRichText?.plainText || el.documentationRichText?.plainText);
+  const richBody = !portableText && (hasRichName || hasShapeDetails) ? '<foreignObject x="6" y="4" width="' + Math.max(1, w - 12) + '" height="' + Math.max(1, h - 8) + '"><div xmlns="http://www.w3.org/1999/xhtml" class="shape-rich-label" style="box-sizing:border-box;color:' + esc(visual.text) + ";font-family:" + esc(visual.fontFamily || "Inter,Arial,sans-serif") + ";font-size:" + fontSize + "px;text-align:" + esc(visual.textAlign || "center") + ";height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:" + (visual.verticalAlign === "top" ? "flex-start" : visual.verticalAlign === "bottom" ? "flex-end" : "center") + '">' + (el.stereotypeRichText?.plainText ? '<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«' + el.stereotypeRichText.html + "»</div>" : "") + '<div class="shape-rich-name" style="font-weight:700">' + (el.richText?.html || esc(el.name)) + "</div>" + (el.kind !== "text" && el.documentationRichText?.plainText ? '<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">' + el.documentationRichText.html + "</div>" : "") + "</div></foreignObject>" : "";
   const drawCompartment = (top = 42) => {
     const attrs = el.properties?.attributes || [];
     const ops = el.properties?.operations || [];
@@ -818,14 +878,15 @@ function renderElement(el) {
     const attrMax = Math.max(0, Math.min(attrs.length, Math.floor(available * 0.48 / lineHeight)));
     const divider = Math.min(h - 34, top + 14 + attrMax * lineHeight);
     const opMax = Math.max(0, Math.floor((h - divider - 14) / lineHeight));
+    const richAttrs = !portableText && (el.properties?.attributesRichText || []).some((value) => value?.html && value.html !== esc(value.plainText));
+    const richOps = !portableText && (el.properties?.operationsRichText || []).some((value) => value?.html && value.html !== esc(value.plainText));
     return `
       <line x1="0" y1="${top}" x2="${w}" y2="${top}" stroke="#233044" stroke-width="1.5"/>
-      ${textBlock(attrs, { x: 12, y: top + lineHeight, width: w - 24, lineHeight, maxLines: attrMax, textScale })}
+      ${richAttrs ? `<foreignObject x="10" y="${top + 5}" width="${w - 20}" height="${Math.max(1, divider - top - 8)}"><div xmlns="http://www.w3.org/1999/xhtml" style="font:12px Inter,Arial,sans-serif;overflow:hidden">${el.properties.attributesRichText.map((value) => `<div>${value.html}</div>`).join("")}</div></foreignObject>` : textBlock(attrs, { x: 12, y: top + lineHeight, width: w - 24, lineHeight, maxLines: attrMax, textScale })}
       <line x1="0" y1="${divider}" x2="${w}" y2="${divider}" stroke="#233044" stroke-width="1.2"/>
-      ${textBlock(ops, { x: 12, y: divider + lineHeight, width: w - 24, lineHeight, maxLines: opMax, textScale })}
+      ${richOps ? `<foreignObject x="10" y="${divider + 5}" width="${w - 20}" height="${Math.max(1, h - divider - 8)}"><div xmlns="http://www.w3.org/1999/xhtml" style="font:12px Inter,Arial,sans-serif;overflow:hidden">${el.properties.operationsRichText.map((value) => `<div>${value.html}</div>`).join("")}</div></foreignObject>` : textBlock(ops, { x: 12, y: divider + lineHeight, width: w - 24, lineHeight, maxLines: opMax, textScale })}
     `;
   };
-  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
   if (generalKinds.has(el.kind)) {
     let shape = `<rect x="0" y="0" width="${w}" height="${h}" rx="${el.kind === "roundedRectangle" ? Math.max(12, Number(visual.cornerRadius) || 18) : el.kind === "container" ? 8 : Number(visual.cornerRadius) || 0}" ${surface}/>`;
     if (el.kind === "ellipse" || el.kind === "circle")
@@ -1086,16 +1147,50 @@ function renderElement(el) {
     </g>`;
   }
   if (el.kind === "note") {
+    const richNote = !portableText && el.documentationRichText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.documentationRichText.html) ? `<foreignObject x="12" y="14" width="${Math.max(1, w - 28)}" height="${Math.max(1, h - 24)}"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-size:${fontSize}px;line-height:1.3;overflow:hidden">${el.documentationRichText.html}</div></foreignObject>` : "";
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
       <path d="M 0 0 H ${w - 24} L ${w} 24 V ${h} H 0 Z" fill="#fff8d6" stroke="#7a5d00" stroke-width="2"/>
       <path d="M ${w - 24} 0 V 24 H ${w}" fill="#f8e7ae" stroke="#7a5d00" stroke-width="1.5"/>
-      ${textBlock(body.length ? body : [el.name], { x: 14, y: 32, width: w - 28, lineHeight: Math.max(15, 17 * textScale), maxLines: Math.max(1, Math.floor((h - 28) / Math.max(15, 17 * textScale))), textScale })}
+      ${richNote || textBlock(body.length ? body : [el.name], { x: 14, y: 32, width: w - 28, lineHeight: Math.max(15, 17 * textScale), maxLines: Math.max(1, Math.floor((h - 28) / Math.max(15, 17 * textScale))), textScale })}
     </g>`;
   }
   return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
     <rect x="0" y="0" width="${w}" height="${h}" rx="4" fill="#ffffff" stroke="#233044" stroke-width="2"/>
     ${centeredBody(h / 2)}
   </g>`;
+}
+function richTextStyle(value, fallback = {}) {
+  const style = value?.html?.match(/\bstyle="([^"]+)"/i)?.[1] || "";
+  return {
+    color: style.match(/(?:^|;)\s*color:\s*(#[0-9a-f]{3,8})/i)?.[1] || fallback.color || "#172033",
+    family: style.match(/(?:^|;)\s*font-family:\s*([^;]+)/i)?.[1] || fallback.family || "Arial,sans-serif",
+    size: style.match(/(?:^|;)\s*font-size:\s*([\d.]+(?:pt|px))/i)?.[1] || fallback.size || "14px",
+    weight: /<(b|strong)\b/i.test(value?.html || "") ? "bold" : "normal",
+    italic: /<(i|em)\b/i.test(value?.html || "") ? "italic" : "normal",
+    decoration: /<u\b/i.test(value?.html || "") ? "underline" : /<(s|strike)\b/i.test(value?.html || "") ? "line-through" : "none"
+  };
+}
+function renderPortableRichField(value, x, y, width, className, fallbackStyle) {
+  if (!value?.plainText)
+    return "";
+  const style = richTextStyle(value, fallbackStyle);
+  const numericSize = Number.parseFloat(style.size) || 14;
+  return `<text class="${className}" x="${x + width / 2}" y="${y}" text-anchor="middle" fill="${esc(style.color)}" font-family="${esc(style.family)}" font-size="${esc(style.size)}" font-weight="${style.weight}" font-style="${style.italic}" text-decoration="${style.decoration}">${value.plainText.split(/\n+/).map((line, index) => `<tspan x="${x + width / 2}" dy="${index ? numericSize * 1.25 : 0}">${esc(line)}</tspan>`).join("")}</text>`;
+}
+function renderRichLabelOverlay(el, portableText = false) {
+  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
+  if (!portableText && generalKinds.has(el.kind))
+    return "";
+  const { x, y, width, height } = el.view;
+  const fallback = { color: el.view?.style?.text || "#172033", family: el.view?.style?.fontFamily || "Inter,Arial,sans-serif", size: `${Number(el.view?.style?.fontSize) || 14}px` };
+  if (portableText)
+    return `<g class="shape-rich-overlay portable" pointer-events="none">${renderPortableRichField(el.stereotypeRichText, x + 8, y + 18, width - 16, "shape-rich-stereotype", { ...fallback, size: "10pt" })}${renderPortableRichField(el.richText, x + 8, y + height * 0.44, width - 16, "shape-rich-name", fallback)}${renderPortableRichField(el.documentationRichText, x + 8, y + height * 0.7, width - 16, "shape-rich-description", { ...fallback, size: "10pt" })}</g>`;
+  if (!el.richText?.plainText && !el.stereotypeRichText?.plainText && !el.documentationRichText?.plainText)
+    return "";
+  return `<foreignObject class="shape-rich-overlay" x="${x + 6}" y="${y + 4}" width="${Math.max(1, width - 12)}" height="${Math.max(1, height - 8)}" pointer-events="none"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(fallback.color)};font-family:${esc(fallback.family)};font-size:${esc(fallback.size)};height:100%;overflow:hidden;text-align:${esc(el.view?.style?.textAlign || "center")};display:flex;flex-direction:column;justify-content:center">${el.stereotypeRichText?.plainText ? `<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«${el.stereotypeRichText.html}»</div>` : ""}<div class="shape-rich-name" style="font-weight:700">${el.richText?.html || esc(el.name)}</div>${el.documentationRichText?.plainText ? `<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">${el.documentationRichText.html}</div>` : ""}</div></foreignObject>`;
+}
+function renderElementWithRichText(el, portableText = false) {
+  return `${renderElement(el, portableText)}${renderRichLabelOverlay(el, portableText)}`;
 }
 function renderGroupSelection(elements) {
   const pad = 10;
@@ -1112,6 +1207,8 @@ function renderGroupSelection(elements) {
   </g>`;
 }
 function renderSvg(diagram, options = {}) {
+  const cleanExport = Boolean(options.exportMode);
+  const portableText = options.exportMode === "keynote";
   const renderProfile = diagram.view?.style?.renderProfile || {};
   const visibleLayers = new Set((diagram.layers || []).filter((layer) => layer.visible !== false).map((layer) => layer.id));
   const allElements = diagram.elements || [];
@@ -1132,16 +1229,18 @@ function renderSvg(diagram, options = {}) {
   const renderedDiagram = { ...diagram, elements, relationships };
   const box = options.viewport || bounds(renderedDiagram || { elements: [] });
   const byId = new Map(elements.map((e) => [e.id, e]));
+  const background = renderProfile.background || diagram.view?.style?.background || "#f8fafc";
+  const jumps = relationshipJumps(relationships, byId);
   const metadata = options.includeMetadata ? `<metadata>${esc(JSON.stringify({ app: "UML Vector Studio", version: "0.1.0", diagramId: diagram.id, exportedAt: now(), source: diagram }))}</metadata>` : "";
   const selected = options.selectedId ? byId.get(options.selectedId) : null;
   const selectedElements = (options.selectedIds || []).map((id2) => byId.get(id2)).filter(Boolean);
   const selectedRelationshipIds = new Set([...options.selectedRelationshipIds || [], ...options.selectedRelationshipId ? [options.selectedRelationshipId] : []]);
   const selectedRelationships = relationships.filter((rel) => selectedRelationshipIds.has(rel.id));
   const gridSize = Math.max(2, Number(diagram.view?.style?.gridSize) || 10);
-  const selection = !options.includeMetadata && selectedElements.length > 1 ? renderGroupSelection(selectedElements) : selected && !options.includeMetadata ? renderSelection(selected) : "";
-  const relationshipSelection = !options.includeMetadata ? selectedRelationships.map((rel, index) => renderRelationshipSelection(rel, byId, index === 0 && selectedRelationships.length === 1)).join("") : "";
-  const connectionPreview = options.connectionPreview && !options.includeMetadata ? renderConnectionPreview(options.connectionPreview, byId) : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" role="img" aria-label="${esc(diagram.name)}">
+  const selection = !options.includeMetadata && !cleanExport && selectedElements.length > 1 ? renderGroupSelection(selectedElements) : selected && !options.includeMetadata && !cleanExport ? renderSelection(selected) : "";
+  const relationshipSelection = !options.includeMetadata && !cleanExport ? selectedRelationships.map((rel, index) => renderRelationshipSelection(rel, byId, index === 0 && selectedRelationships.length === 1)).join("") : "";
+  const connectionPreview = options.connectionPreview && !options.includeMetadata && !cleanExport ? renderConnectionPreview(options.connectionPreview, byId) : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(diagram.name)}">
   <defs>
     <pattern id="editor-grid" width="${gridSize}" height="${gridSize}" patternUnits="userSpaceOnUse">
       <path d="M ${gridSize} 0 H 0 V ${gridSize}" fill="none" stroke="${renderProfile.theme === "superhero" ? "#405264" : "#dfe6f1"}" stroke-width=".8"/>
@@ -1149,19 +1248,20 @@ function renderSvg(diagram, options = {}) {
     <style>
       .uml-node{cursor:move;${renderProfile.shadowing ? "filter:drop-shadow(0 3px 4px rgba(15,23,42,.18))" : ""}}.uml-edge{cursor:pointer}.edge-hit{pointer-events:stroke}.node-title{font-family:Inter,Arial,sans-serif;font-size:var(--title-size,14px);font-weight:700;fill:currentColor}.member{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--member-size,12px);fill:currentColor}.stereo{font-family:Inter,Arial,sans-serif;font-size:var(--stereo-size,11px);fill:currentColor;opacity:.72}.edge-label{font-family:Inter,Arial,sans-serif;font-size:12px;fill:${esc(renderProfile.text || "#334155")}}.selection-outline{fill:none;stroke:#1f6feb;stroke-width:2;stroke-dasharray:6 4;pointer-events:none}.selection-handle{fill:#fff;stroke:#1f6feb;stroke-width:2;pointer-events:none}.selection-handle[data-resize-handle],.resize-boundary-handle{pointer-events:all}.selection-handle[data-resize-handle^="n"],.selection-handle[data-resize-handle^="s"],.resize-boundary-handle[data-resize-handle="n"],.resize-boundary-handle[data-resize-handle="s"]{cursor:ns-resize}.selection-handle[data-resize-handle="e"],.selection-handle[data-resize-handle="w"],.resize-boundary-handle[data-resize-handle="e"],.resize-boundary-handle[data-resize-handle="w"]{cursor:ew-resize}.selection-handle[data-resize-handle="ne"],.selection-handle[data-resize-handle="sw"]{cursor:nesw-resize}.selection-handle[data-resize-handle="nw"],.selection-handle[data-resize-handle="se"]{cursor:nwse-resize}.connection-handle,.edge-endpoint-handle,.edge-waypoint-handle{fill:#fff;stroke:#137c68;stroke-width:2;cursor:crosshair;pointer-events:all}.connection-handle:hover,.edge-endpoint-handle:hover,.edge-waypoint-handle:hover{fill:#137c68;stroke:#fff}.connection-preview{pointer-events:none}.connection-target{fill:none;stroke:#137c68;stroke-width:3;stroke-dasharray:7 5;pointer-events:none}
       .connection-hover-points{opacity:0;pointer-events:none;transition:opacity .12s ease}.connection-hover-points.is-visible{opacity:1;pointer-events:all}.connection-hover-points .connection-handle{fill:#fff;stroke:#1f6feb;stroke-width:1.7}.connection-hover-points .connection-handle:hover{fill:#1f6feb;stroke:#fff;transform-box:fill-box;transform-origin:center;transform:scale(1.25)}
+      .uml-node .node-title{opacity:var(--label-opacity,1)}.uml-node .stereo{opacity:calc(var(--label-opacity,1) * .72)}
     </style>
   </defs>
   ${metadata}
-  <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="${esc(renderProfile.background || diagram.view?.style?.background || "#f8fafc")}"/>
-  ${!options.includeMetadata && diagram.view?.style?.grid !== false ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
-  ${elements.filter((element) => element.kind === "package").map(renderElement).join(`
+  <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="${esc(background)}"/>
+  ${!options.includeMetadata && !cleanExport && diagram.view?.style?.grid !== false ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
+  ${elements.filter((element) => element.kind === "package").map((element) => renderElementWithRichText(element, portableText)).join(`
 `)}
-  ${relationships.map((r) => renderRelationship(r, byId)).join(`
+  ${relationships.map((r, index) => renderRelationship(r, byId, jumps[index], background, portableText)).join(`
 `)}
   ${connectionPreview}
-  ${elements.filter((element) => element.kind !== "package").map(renderElement).join(`
+  ${elements.filter((element) => element.kind !== "package").map((element) => renderElementWithRichText(element, portableText)).join(`
 `)}
-  ${!options.includeMetadata ? elements.filter((element) => !selectedElements.includes(element)).map(renderHoverConnectionPoints).join(`
+  ${!options.includeMetadata && !cleanExport ? elements.filter((element) => !selectedElements.includes(element)).map(renderHoverConnectionPoints).join(`
 `) : ""}
   ${relationshipSelection}
   ${selection}
@@ -3372,7 +3472,24 @@ var defaultViewStyle = () => ({
   layoutMode: "left-right",
   background: "#f8fafc"
 });
-var RICH_TAGS = new Set(["b", "strong", "i", "em", "u", "s", "strike", "br", "p", "div", "span", "font", "ul", "ol", "li", "a"]);
+var RICH_TAGS = new Set(["b", "strong", "i", "em", "u", "s", "strike", "br", "p", "div", "span", "ul", "ol", "li", "a"]);
+var LEGACY_FONT_SIZE_PT = { 1: 7.5, 2: 8.25, 3: 9.75, 4: 11.25, 5: 13.5, 6: 18, 7: 24 };
+function canonicalizeLegacyRichText(html = "") {
+  return String(html).replace(/<font\b([^>]*)>/gi, (_match, rawAttributes) => {
+    const attributes = String(rawAttributes);
+    const styles = [];
+    const color = attributes.match(/\bcolor\s*=\s*["']?(#[0-9a-f]{3,8})["']?/i)?.[1];
+    const face = attributes.match(/\bface\s*=\s*["']([^"']*)["']/i)?.[1];
+    const size = Number(attributes.match(/\bsize\s*=\s*["']?([1-7])["']?/i)?.[1]);
+    if (color)
+      styles.push(`color:${color}`);
+    if (face && /^[a-z0-9 ,'-]+$/i.test(face))
+      styles.push(`font-family:${face}`);
+    if (size)
+      styles.push(`font-size:${LEGACY_FONT_SIZE_PT[size]}pt`);
+    return `<span${styles.length ? ` style="${styles.join(";")}"` : ""}>`;
+  }).replace(/<\/font\s*>/gi, "</span>");
+}
 function richTextPlainText(html = "") {
   return String(html).replace(/<br\s*\/?\s*>/gi, `
 `).replace(/<\/(p|div|li)>/gi, `
@@ -3381,7 +3498,7 @@ function richTextPlainText(html = "") {
 `).trim();
 }
 function sanitizeDiagramRichText(html = "") {
-  const source = String(html).replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  const source = canonicalizeLegacyRichText(html).replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   const clean = source.replace(/<\/?([a-z0-9]+)([^>]*)>/gi, (match, rawTag, rawAttributes) => {
     const tag = String(rawTag).toLowerCase();
     if (!RICH_TAGS.has(tag))
@@ -3395,17 +3512,6 @@ function sanitizeDiagramRichText(html = "") {
       const href = String(rawAttributes).match(/\bhref\s*=\s*["']([^"']*)["']/i)?.[1] || "";
       if (/^(https?:|mailto:)/i.test(href))
         attributes.push(`href="${href.replace(/[&"<>]/g, "")}"`, 'target="_blank"', 'rel="noopener noreferrer"');
-    }
-    if (tag === "font") {
-      const color = String(rawAttributes).match(/\bcolor\s*=\s*["']?(#[0-9a-f]{3,8})["']?/i)?.[1] || "";
-      const face = String(rawAttributes).match(/\bface\s*=\s*["']([^"']*)["']/i)?.[1] || "";
-      const size = String(rawAttributes).match(/\bsize\s*=\s*["']?([1-7])["']?/i)?.[1] || "";
-      if (color)
-        attributes.push(`color="${color}"`);
-      if (/^[a-z0-9 ,'-]+$/i.test(face))
-        attributes.push(`face="${face}"`);
-      if (size)
-        attributes.push(`size="${size}"`);
     }
     const style = String(rawAttributes).match(/\bstyle\s*=\s*["']([^"']*)["']/i)?.[1] || "";
     const safeStyle = style.split(";").map((rule) => rule.trim()).filter((rule) => /^(color:\s*#[0-9a-f]{3,8}|font-family:\s*[a-z0-9 ,'-]+|font-size:\s*\d+(?:\.\d+)?(?:px|pt)|text-align:\s*(?:left|center|right)|font-weight:\s*(?:normal|bold|[1-9]00)|font-style:\s*(?:normal|italic)|text-decoration:\s*(?:none|underline|line-through))$/i.test(rule)).join("; ");
@@ -3463,10 +3569,16 @@ function normalizeDiagram(diagram) {
   diagram.id ||= crypto.randomUUID();
   diagram.type = COMPATIBLE_DIAGRAM_TYPES.includes(diagram.type) ? diagram.type : "component";
   diagram.name = String(diagram.name || "Untitled diagram").trim();
+  diagram.nameRichText = sanitizeDiagramRichText(diagram.nameRichText?.html || diagram.name);
+  diagram.name = diagram.nameRichText.plainText || "Untitled diagram";
   diagram.elements ??= [];
   diagram.relationships ??= [];
   diagram.modelElementIds ??= diagram.elements.map((element) => element.id);
   diagram.layers = Array.isArray(diagram.layers) && diagram.layers.length ? diagram.layers : [{ id: DEFAULT_LAYER_ID, name: "Main", visible: true, locked: false }];
+  diagram.layers.forEach((layer) => {
+    layer.nameRichText = sanitizeDiagramRichText(layer.nameRichText?.html || layer.name || "Layer");
+    layer.name = layer.nameRichText.plainText || "Layer";
+  });
   diagram.activeLayerId = diagram.layers.some((layer) => layer.id === diagram.activeLayerId) ? diagram.activeLayerId : diagram.layers[0].id;
   diagram.view ??= { viewport: { x: 0, y: 0, zoom: 1 }, style: {}, nodes: {}, edges: {} };
   diagram.view.viewport ??= { x: 0, y: 0, zoom: 1 };
@@ -3496,13 +3608,25 @@ function normalizeDiagram(diagram) {
     };
     const fallback = element.kind === "text" ? element.properties?.body || element.name || "" : element.name || "";
     element.richText = sanitizeDiagramRichText(element.richText?.html || fallback);
+    element.stereotypeRichText = sanitizeDiagramRichText(element.stereotypeRichText?.html || element.stereotype || "");
+    element.stereotype = element.stereotypeRichText.plainText;
     element.documentationRichText = sanitizeDiagramRichText(element.documentationRichText?.html || element.properties?.documentation || element.properties?.body || "");
+    element.properties ||= {};
+    element.name = element.richText.plainText || (element.kind === "text" ? "Text" : "Element");
+    element.properties.documentation = element.documentationRichText.plainText;
+    if (element.properties.body || element.documentationRichText.plainText)
+      element.properties.body = element.documentationRichText.plainText;
+    element.properties.attributesRichText = (element.properties.attributes || []).map((value, index) => sanitizeDiagramRichText(element.properties.attributesRichText?.[index]?.html || value));
+    element.properties.operationsRichText = (element.properties.operations || []).map((value, index) => sanitizeDiagramRichText(element.properties.operationsRichText?.[index]?.html || value));
+    element.properties.attributes = element.properties.attributesRichText.map((value) => value.plainText);
+    element.properties.operations = element.properties.operationsRichText.map((value) => value.plainText);
     (element.properties?.constraints || []).forEach((constraint) => {
       constraint.nameRichText = sanitizeDiagramRichText(constraint.nameRichText?.html || constraint.name || "");
       constraint.messageRichText = sanitizeDiagramRichText(constraint.messageRichText?.html || constraint.message || "");
+      constraint.name = constraint.nameRichText.plainText;
+      constraint.message = constraint.messageRichText.plainText;
     });
     if (element.kind === "text") {
-      element.name = element.richText.plainText || "Text";
       element.properties ||= {};
       element.properties.body = element.richText.plainText;
       if (!element.view.style.fill || element.view.style.fill === "#ffffff")
@@ -3530,11 +3654,10 @@ function normalizeDiagram(diagram) {
     element.properties ||= {};
     element.properties.containsElements = diagram.elements.some((candidate) => candidate.parentId === element.id);
   });
-  diagram.groups = (Array.isArray(diagram.groups) ? diagram.groups : []).map((group) => ({
-    id: String(group?.id || crypto.randomUUID()),
-    name: String(group?.name || "Group"),
-    memberIds: [...new Set((Array.isArray(group?.memberIds) ? group.memberIds : []).filter((id2) => elementIds.has(id2)))]
-  })).filter((group) => group.memberIds.length > 1);
+  diagram.groups = (Array.isArray(diagram.groups) ? diagram.groups : []).map((group) => {
+    const nameRichText = sanitizeDiagramRichText(group?.nameRichText?.html || group?.name || "Group");
+    return { id: String(group?.id || crypto.randomUUID()), name: nameRichText.plainText || "Group", nameRichText, memberIds: [...new Set((Array.isArray(group?.memberIds) ? group.memberIds : []).filter((id2) => elementIds.has(id2)))] };
+  }).filter((group) => group.memberIds.length > 1);
   diagram.relationships.forEach((relationship) => {
     relationship.layerId ||= DEFAULT_LAYER_ID;
     relationship.route ??= { points: [], labelOffset: { x: 0, y: -8 }, sourceSide: "", targetSide: "" };
@@ -3545,7 +3668,7 @@ function normalizeDiagram(diagram) {
     relationship.route.targetAnchor ??= relationship.route.targetSide ? { side: relationship.route.targetSide, offset: 0.5, fixed: true } : { side: "", offset: 0.5, fixed: false };
     const existingStyle = relationship.style || {};
     const legacyAutomaticMarkers = existingStyle.startMarker === "none" && existingStyle.endMarker === "auto";
-    relationship.style = { ...relationshipStylePreset(relationship.kind), width: 2, color: "#3c4658", rounded: true, ...existingStyle };
+    relationship.style = { ...relationshipStylePreset(relationship.kind), width: 2, color: "#3c4658", rounded: true, jump: "arc", ...existingStyle };
     relationship.richText = sanitizeDiagramRichText(relationship.richText?.html || relationship.label || "");
     relationship.label = relationship.richText.plainText;
     if (legacyAutomaticMarkers) {
@@ -3994,7 +4117,7 @@ var architecturePaletteGroup = "Structural";
 var architectureConnectorKind = "dependency";
 var architectureInspectorEditing = false;
 var architectureInspectorRenderTimer;
-var architectureRichTextRange = null;
+var architectureRichTextSession = null;
 var architectureSourceTimer;
 var architectureSavedTimer;
 var architectureDrag = null;
@@ -5746,6 +5869,8 @@ function updateArchitectureInspectorDraft(target) {
     rel.route.path = target.value;
   if (rel && target.id === "architecture-edge-line")
     rel.style.line = target.value;
+  if (rel && target.id === "architecture-edge-jump")
+    rel.style.jump = target.value;
   if (rel && target.id === "architecture-edge-color")
     rel.style.color = target.value;
   if (rel && target.id === "architecture-edge-width" && numericValue >= 1 && numericValue <= 8)
@@ -5762,7 +5887,7 @@ function updateArchitectureInspectorDraft(target) {
   persistState();
   return true;
 }
-function upgradeArchitectureRichTextField(id2, kind, richText, fallback = "", multiline = false) {
+function upgradeArchitectureRichTextField(id2, kind, richText, fallback = "", multiline = false, richId = "", richIndex = -1) {
   const original = $(`#${id2}`);
   if (!original)
     return;
@@ -5771,10 +5896,31 @@ function upgradeArchitectureRichTextField(id2, kind, richText, fallback = "", mu
   editor.className = `diagram-rich-field ${multiline ? "multiline" : ""}`;
   editor.contentEditable = "true";
   editor.dataset.richField = kind;
+  editor.dataset.richOriginal = richText?.html || esc2(fallback);
+  if (richId)
+    editor.dataset.richId = richId;
+  if (richIndex >= 0)
+    editor.dataset.richIndex = String(richIndex);
   editor.setAttribute("role", "textbox");
   editor.setAttribute("aria-multiline", String(multiline));
-  editor.innerHTML = richText?.html || esc2(fallback);
+  editor.innerHTML = editor.dataset.richOriginal;
   original.replaceWith(editor);
+}
+function attachArchitectureRichToolbar(id2) {
+  const editor = $(`#${id2}`);
+  const label = editor?.closest("label");
+  if (!editor || !label)
+    return;
+  label.insertAdjacentHTML("afterbegin", `<div class="inspector-rich-toolbar" data-rich-for="${id2}" aria-label="${esc2(label.querySelector("span")?.textContent || "Text")} formatting"><div class="rich-preset-row"><label><span>Font</span><select data-rich-style="font-family" title="Font family"><option value="Inter">Inter</option><option value="Arial">Arial</option><option value="Georgia">Georgia</option><option value="monospace">Monospace</option></select></label><label><span>Size</span><select data-rich-style="font-size" title="Text size preset"><option value="10pt">Small · 10pt</option><option value="12pt" selected>Medium · 12pt</option><option value="18pt">Large · 18pt</option><option value="24pt">Extra Large · 24pt</option></select></label><label class="rich-size-exact"><span>Exact</span><input data-rich-size-exact type="number" min="6" max="96" step="1" value="12" title="Exact font size in points" /><small>pt</small></label></div><div class="rich-command-row"><button type="button" data-rich-command="bold" title="Bold"><strong>B</strong></button><button type="button" data-rich-command="italic" title="Italic"><em>I</em></button><button type="button" data-rich-command="underline" title="Underline"><u>U</u></button><button type="button" data-rich-command="strikeThrough" title="Strike-through"><s>S</s></button><input data-rich-style="color" type="color" value="#172033" title="Text colour" /><button type="button" data-rich-command="justifyLeft" title="Align left">≡</button><button type="button" data-rich-command="justifyCenter" title="Align center">≣</button><button type="button" data-rich-command="justifyRight" title="Align right">≡</button><button type="button" data-rich-command="insertUnorderedList" title="Bulleted list">•</button><button type="button" data-rich-command="insertOrderedList" title="Numbered list">1.</button><button type="button" data-rich-command="createLink" title="Add link">\uD83D\uDD17</button><button type="button" data-rich-command="removeFormat" title="Clear formatting">Tx</button></div></div>`);
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  const text = walker.nextNode();
+  const range = document.createRange();
+  if (text) {
+    range.selectNodeContents(text);
+    range.collapse(true);
+  } else
+    range.selectNodeContents(editor);
+  syncArchitectureRichToolbar(editor, range);
 }
 function updateArchitectureRichTextField(editor) {
   const richText = sanitizeDiagramRichText(editor.innerHTML);
@@ -5783,9 +5929,13 @@ function updateArchitectureRichTextField(editor) {
   const rel = diagram.relationships.find((item) => `edge:${item.id}` === architectureSelectedId);
   if (editor.dataset.richField === "element-title" && selected) {
     selected.richText = richText;
-    selected.name = richText.plainText || "Text";
+    selected.name = richText.plainText.replace(/\s*\n\s*/g, " ") || "Text";
     if (selected.kind === "text")
       selected.properties.body = selected.name;
+  }
+  if (editor.dataset.richField === "element-stereotype" && selected) {
+    selected.stereotypeRichText = richText;
+    selected.stereotype = richText.plainText.replace(/\s*\n\s*/g, " ");
   }
   if (editor.dataset.richField === "element-documentation" && selected) {
     selected.documentationRichText = richText;
@@ -5805,6 +5955,27 @@ function updateArchitectureRichTextField(editor) {
   if (editor.dataset.richField === "constraint-message" && constraint) {
     constraint.messageRichText = richText;
     constraint.message = richText.plainText;
+  }
+  if (editor.dataset.richField === "diagram-name") {
+    diagram.nameRichText = richText;
+    diagram.name = richText.plainText || "Untitled diagram";
+  }
+  const group = (diagram.groups || []).find((item) => item.id === editor.dataset.richId);
+  if (editor.dataset.richField === "group-name" && group) {
+    group.nameRichText = richText;
+    group.name = richText.plainText || "Group";
+  }
+  const layer = diagram.layers.find((item) => item.id === editor.dataset.richId);
+  if (editor.dataset.richField === "layer-name" && layer) {
+    layer.nameRichText = richText;
+    layer.name = richText.plainText || "Layer";
+  }
+  const collection = editor.dataset.richField === "attribute" ? "attributes" : editor.dataset.richField === "operation" ? "operations" : "";
+  if (selected && collection) {
+    const index = Number(editor.dataset.richIndex);
+    selected.properties[`${collection}RichText`] ||= [];
+    selected.properties[`${collection}RichText`][index] = richText;
+    selected.properties[collection][index] = richText.plainText;
   }
   diagram.revision = (diagram.revision || 0) + 1;
   invalidateArchitectureVerification();
@@ -6075,7 +6246,8 @@ function selectArchitectureElement(element, additive = false, drill = true) {
     return;
   }
   const sameUnit = current.length === unit.length && unit.every((id2) => architectureSelectedIds.has(id2));
-  setArchitectureElementSelection(drill && sameUnit && unit.length > 1 ? [element.id] : unit, element.id);
+  const individualMemberAlreadySelected = current.length === 1 && current[0] === element.id && unit.length > 1;
+  setArchitectureElementSelection(drill && sameUnit && unit.length > 1 || individualMemberAlreadySelected ? [element.id] : unit, element.id);
 }
 function architectureSelectionGroup(diagram = activeArchitectureDiagram()) {
   const ids = selectedArchitectureElementIds(diagram);
@@ -7405,9 +7577,13 @@ function renderArchitecture() {
     const sourceOptions = diagram.elements.map((element) => `<option value="${esc2(element.id)}" ${element.id === selectedRelationship.source ? "selected" : ""}>${esc2(element.name)}</option>`).join("");
     const targetOptions = diagram.elements.map((element) => `<option value="${esc2(element.id)}" ${element.id === selectedRelationship.target ? "selected" : ""}>${esc2(element.name)}</option>`).join("");
     $("#architecture-inspector").innerHTML = `<label><span>Relationship preset</span><select id="architecture-edge-kind">${relationshipOptions(selectedRelationship.kind)}</select><small>Changing the preset applies its standard UML line and endpoints. You can then override either marker.</small></label><label><span>Connector label</span><input id="architecture-edge-label" value="${esc2(selectedRelationship.label || "")}" /></label><label><span>Source</span><select id="architecture-edge-source">${sourceOptions}</select></label><label><span>Destination</span><select id="architecture-edge-target">${targetOptions}</select></label><div class="architecture-style-fields"><label><span>Path</span><select id="architecture-edge-path">${["straight", "orthogonal", "rounded-orthogonal", "curved"].map((value) => `<option ${value === selectedRelationship.route.path ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Line</span><select id="architecture-edge-line">${["solid", "dashed", "dotted"].map((value) => `<option ${value === selectedRelationship.style.line ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Start marker</span><select id="architecture-edge-start-marker">${markerOptions(selectedRelationship.style.startMarker)}</select></label><label><span>End marker</span><select id="architecture-edge-end-marker">${markerOptions(selectedRelationship.style.endMarker)}</select></label><label><span>Colour</span><input id="architecture-edge-color" type="color" value="${esc2(selectedRelationship.style.color)}" /></label><label><span>Width</span><input id="architecture-edge-width" type="number" min="1" max="8" value="${selectedRelationship.style.width}" /></label></div><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-add-waypoint">Add waypoint</button><button type="button" class="button secondary small" id="architecture-clear-waypoints" ${selectedRelationship.route.points.length ? "" : "disabled"}>Clear waypoints</button></div><button class="button secondary small" id="architecture-delete-selection">Delete connector</button>`;
+    const startMarkerField = $("#architecture-edge-start-marker")?.closest("label");
+    startMarkerField?.insertAdjacentHTML("beforebegin", `<label><span>Line jumps</span><select id="architecture-edge-jump" title="How this connector crosses connectors drawn beneath it">${[["arc", "Arc"], ["gap", "Gap"], ["none", "None"]].map(([value, label]) => `<option value="${value}" ${value === (selectedRelationship.style.jump || "arc") ? "selected" : ""}>${label}</option>`).join("")}</select></label>`);
   } else if (selectedGroup && selectedIds.length > 1) {
     const packageGroup = selectedGroup.kind === "package";
     $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${packageGroup ? "PlantUML package group" : "Canvas group"}</strong><p>${selectedIds.length} elements are selected and move together. ${packageGroup ? "Package membership is synchronized with the PlantUML nesting structure." : "This group affects canvas editing only and is retained in AsasBits metadata."}</p><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-ungroup-selection">${packageGroup ? "Release package contents" : "Ungroup"}</button></div><small>${packageGroup ? "Click a child again to drill into the package, or drag a child outside after drilling down." : "Click a member again to edit it independently."}</small></div>`;
+    if (!packageGroup)
+      $("#architecture-inspector").insertAdjacentHTML("afterbegin", `<label><span>Group name</span><input id="architecture-group-name" value="${esc2((diagram.groups || []).find((item) => item.id === selectedGroup.id)?.name || "Group")}" /></label>`);
   } else if (selectedElement) {
     const targets = diagram.elements.filter((element) => element.id !== selectedElement.id);
     const selectedAlias = String(selectedElement.taggedValues?.alias || "");
@@ -7419,19 +7595,44 @@ function renderArchitecture() {
     const invalidParents = new Set([selectedElement.id, ...architectureDescendantIds(selectedElement.id, diagram)]);
     const parentField = `<label><span>Nested in package</span><select id="architecture-element-parent"><option value="">Top level</option>${diagram.elements.filter((element) => element.kind === "package" && !invalidParents.has(element.id)).map((element) => `<option value="${esc2(element.id)}" ${element.id === selectedElement.parentId ? "selected" : ""}>${esc2(element.name)}</option>`).join("")}</select></label>`;
     $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc2(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap((group) => group.kinds).map((kind) => `<option value="${esc2(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc2(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc2(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label>${parentField}<div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><small>Drag any of the eight blue selection handles to resize. Hold Alt/Option to bypass grid snapping.</small><div class="architecture-style-fields"><label><span>Fill</span><input id="architecture-element-fill" type="color" value="${esc2(selectedElement.view.style.fill)}" /></label><label><span>Border</span><input id="architecture-element-stroke" type="color" value="${esc2(selectedElement.view.style.stroke)}" /></label><label><span>Text</span><input id="architecture-element-text" type="color" value="${esc2(selectedElement.view.style.text)}" /></label><label><span>Opacity</span><input id="architecture-element-opacity" type="number" min="0.1" max="1" step="0.1" value="${selectedElement.view.style.opacity}" /></label><label><span>Border width</span><input id="architecture-element-stroke-width" type="number" min="1" max="8" value="${selectedElement.view.style.strokeWidth}" /></label><label><span>Corner radius</span><input id="architecture-element-corner-radius" type="number" min="0" max="80" value="${selectedElement.view.style.cornerRadius}" /></label></div><label><span>Description</span><textarea id="architecture-element-docs">${esc2(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${componentRuleFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map((element) => `<option value="${esc2(element.id)}">${esc2(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${relationshipOptions()}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
+    $("#architecture-element-name")?.closest("label")?.insertAdjacentHTML("afterend", `<label><span>Stereotype</span><input id="architecture-element-stereotype" value="${esc2(selectedElement.stereotype || "")}" /></label>`);
+    const documentationField = $("#architecture-element-docs")?.closest("label");
+    const compartments = [...(selectedElement.properties?.attributes || []).map((value, index) => `<label><span>Attribute ${index + 1}</span><input id="architecture-attribute-${index}" value="${esc2(value)}" /></label>`), ...(selectedElement.properties?.operations || []).map((value, index) => `<label><span>Operation ${index + 1}</span><input id="architecture-operation-${index}" value="${esc2(value)}" /></label>`)].join("");
+    if (compartments)
+      documentationField?.insertAdjacentHTML("beforebegin", `<div class="constraint-verification-fields"><strong>UML compartments</strong>${compartments}</div>`);
   } else {
-    $("#architecture-inspector").innerHTML = `<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
+    const activeLayer = diagram.layers.find((layer) => layer.id === diagram.activeLayerId) || diagram.layers[0];
+    $("#architecture-inspector").innerHTML = `<label><span>Diagram name</span><input id="architecture-diagram-rich-name" value="${esc2(diagram.name)}" /></label>${activeLayer ? `<label><span>Active layer name</span><input id="architecture-layer-name" value="${esc2(activeLayer.name)}" /></label>` : ""}<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
   }
   if (selectedRelationship)
     upgradeArchitectureRichTextField("architecture-edge-label", "connector-label", selectedRelationship.richText, selectedRelationship.label);
   if (selectedElement) {
-    upgradeArchitectureRichTextField("architecture-element-name", "element-title", selectedElement.richText, selectedElement.name);
-    upgradeArchitectureRichTextField("architecture-element-docs", "element-documentation", selectedElement.documentationRichText, selectedElement.properties?.documentation || selectedElement.properties?.body || "", true);
+    [
+      ["architecture-element-name", "element-title", selectedElement.richText, selectedElement.name],
+      ["architecture-element-stereotype", "element-stereotype", selectedElement.stereotypeRichText, selectedElement.stereotype || ""],
+      ["architecture-element-docs", "element-documentation", selectedElement.documentationRichText, selectedElement.properties?.documentation || selectedElement.properties?.body || ""]
+    ].forEach(([id2, kind, richText, fallback]) => {
+      upgradeArchitectureRichTextField(id2, kind, richText, fallback, true);
+      attachArchitectureRichToolbar(id2);
+    });
+    (selectedElement.properties?.attributes || []).forEach((value, index) => upgradeArchitectureRichTextField(`architecture-attribute-${index}`, "attribute", selectedElement.properties.attributesRichText?.[index], value, false, "", index));
+    (selectedElement.properties?.operations || []).forEach((value, index) => upgradeArchitectureRichTextField(`architecture-operation-${index}`, "operation", selectedElement.properties.operationsRichText?.[index], value, false, "", index));
     const constraint = selectedElement.properties?.constraints?.find((item) => item.id === architectureSelectedConstraintId);
     if (constraint) {
       upgradeArchitectureRichTextField("architecture-constraint-name", "constraint-name", constraint.nameRichText, constraint.name);
       upgradeArchitectureRichTextField("architecture-constraint-message", "constraint-message", constraint.messageRichText, constraint.message, true);
     }
+  }
+  if (selectedGroup?.kind === "manual") {
+    const group = (diagram.groups || []).find((item) => item.id === selectedGroup.id);
+    if (group)
+      upgradeArchitectureRichTextField("architecture-group-name", "group-name", group.nameRichText, group.name, false, group.id);
+  }
+  if (!selectedElement && !selectedRelationship && !selectedGroup) {
+    const activeLayer = diagram.layers.find((layer) => layer.id === diagram.activeLayerId) || diagram.layers[0];
+    upgradeArchitectureRichTextField("architecture-diagram-rich-name", "diagram-name", diagram.nameRichText, diagram.name);
+    if (activeLayer)
+      upgradeArchitectureRichTextField("architecture-layer-name", "layer-name", activeLayer.nameRichText, activeLayer.name, false, activeLayer.id);
   }
   renderArchitectureVerification();
   renderDetachedArchitecture();
@@ -9714,6 +9915,7 @@ $("#architecture-diagram-form").addEventListener("submit", (event) => {
       if (state.architecture.diagrams.some((item) => item.id !== diagram.id && sameIdentifier(item.name, name)))
         throw new Error(`Diagram name "${name}" already exists.`);
       diagram.name = name;
+      diagram.nameRichText = sanitizeDiagramRichText(name);
       diagram.type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES);
       diagram.source = serializeArchitectureDsl(diagram);
     } else {
@@ -9836,6 +10038,187 @@ $("#architecture-palette-group").addEventListener("change", (event) => {
 });
 $("#architecture-group-btn").addEventListener("click", groupArchitectureSelection);
 $("#architecture-ungroup-btn").addEventListener("click", ungroupArchitectureSelection);
+function architectureRichContext(requestedEditor) {
+  const editor = requestedEditor || (architectureRichTextSession?.fieldId ? $(`#${architectureRichTextSession.fieldId}`) : null);
+  if (!editor)
+    return null;
+  let range = architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.range?.cloneRange() || null : null;
+  if (!range || !editor.contains(range.commonAncestorContainer)) {
+    range = document.createRange();
+    range.selectNodeContents(editor);
+  }
+  architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered };
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  return { editor, range };
+}
+function commitArchitectureRichFormat(editor, range) {
+  if (!architectureRichTextSession?.historyRemembered) {
+    rememberArchitecture();
+    if (architectureRichTextSession)
+      architectureRichTextSession.historyRemembered = true;
+  }
+  updateArchitectureRichTextField(editor);
+  editor.dataset.richOriginal = editor.innerHTML;
+  architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: editor.innerHTML, historyRemembered: true };
+}
+function wrapArchitectureRange(range, wrapper) {
+  wrapper.append(range.extractContents());
+  range.insertNode(wrapper);
+  range.selectNodeContents(wrapper);
+}
+function architectureRangeElement(range) {
+  return range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+}
+function architectureRangeWrapper(editor, range, selector) {
+  const boundaryElement = (container, offset, end2 = false) => {
+    if (container.nodeType !== Node.ELEMENT_NODE)
+      return container.parentElement;
+    const element = container;
+    const child = element.childNodes[Math.max(0, end2 ? offset - 1 : offset)];
+    return child?.nodeType === Node.ELEMENT_NODE ? child : child?.parentElement || element;
+  };
+  const start = boundaryElement(range.startContainer, range.startOffset)?.closest(selector);
+  const end = boundaryElement(range.endContainer, range.endOffset, true)?.closest(selector);
+  const wrapper = start && start === end ? start : architectureRangeElement(range)?.closest(selector);
+  return wrapper && editor.contains(wrapper) ? wrapper : null;
+}
+function unwrapArchitectureRange(range, wrapper) {
+  const first = wrapper.firstChild;
+  const last = wrapper.lastChild;
+  while (wrapper.firstChild)
+    wrapper.before(wrapper.firstChild);
+  wrapper.remove();
+  if (first && last) {
+    range.setStartBefore(first);
+    range.setEndAfter(last);
+  }
+}
+function syncArchitectureRichToolbar(editor, range) {
+  const toolbar = document.querySelector(`[data-rich-for="${CSS.escape(editor.id)}"]`);
+  if (!toolbar)
+    return;
+  const element = architectureRangeElement(range);
+  const active = (selector) => Boolean(element?.closest(selector) && editor.contains(element.closest(selector)));
+  const commandSelectors = { bold: "strong,b", italic: "em,i", underline: "u", strikeThrough: "s,strike", justifyLeft: '[style*="text-align: left"]', justifyCenter: '[style*="text-align: center"]', justifyRight: '[style*="text-align: right"]', insertUnorderedList: "ul", insertOrderedList: "ol" };
+  toolbar.querySelectorAll("[data-rich-command]").forEach((button) => {
+    const selector = commandSelectors[button.dataset.richCommand];
+    const pressed = selector ? active(selector) : false;
+    button.classList.toggle("is-active", pressed);
+    button.setAttribute("aria-pressed", String(pressed));
+  });
+  const computed = element ? getComputedStyle(element) : null;
+  const pointSize = computed ? Math.round(parseFloat(computed.fontSize) * 0.75) : 12;
+  const family = toolbar.querySelector('[data-rich-style="font-family"]');
+  if (family && computed) {
+    const match = [...family.options].find((option) => computed.fontFamily.toLowerCase().includes(option.value.toLowerCase()));
+    family.value = match?.value || "Inter";
+  }
+  const color = toolbar.querySelector('[data-rich-style="color"]');
+  if (color && computed) {
+    const values = computed.color.match(/\d+/g)?.slice(0, 3).map(Number);
+    if (values?.length === 3)
+      color.value = `#${values.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+  }
+  const exact = toolbar.querySelector("[data-rich-size-exact]");
+  if (exact)
+    exact.value = String(Math.max(6, Math.min(96, pointSize || 12)));
+  const preset = toolbar.querySelector('[data-rich-style="font-size"]');
+  if (preset)
+    preset.value = [10, 12, 18, 24].includes(pointSize) ? `${pointSize}pt` : "";
+}
+function applyArchitectureRichCommand(command, requestedEditor) {
+  const context = architectureRichContext(requestedEditor);
+  if (!context)
+    return;
+  const { editor, range } = context;
+  const tags = { bold: "strong", italic: "em", underline: "u", strikeThrough: "s" };
+  if (tags[command]) {
+    const existing = architectureRangeWrapper(editor, range, `${tags[command]},${command === "bold" ? "b" : command === "italic" ? "i" : command === "strikeThrough" ? "strike" : tags[command]}`);
+    if (existing)
+      unwrapArchitectureRange(range, existing);
+    else
+      wrapArchitectureRange(range, document.createElement(tags[command]));
+  }
+  if (["justifyLeft", "justifyCenter", "justifyRight"].includes(command)) {
+    const alignment = command === "justifyLeft" ? "left" : command === "justifyRight" ? "right" : "center";
+    const existing = architectureRangeWrapper(editor, range, '[style*="text-align"]');
+    if (existing?.style.textAlign === alignment)
+      unwrapArchitectureRange(range, existing);
+    else if (existing) {
+      existing.style.textAlign = alignment;
+      range.selectNodeContents(existing);
+    } else {
+      const block = document.createElement("div");
+      block.style.textAlign = alignment;
+      wrapArchitectureRange(range, block);
+    }
+  }
+  if (["insertUnorderedList", "insertOrderedList"].includes(command)) {
+    const tag = command === "insertOrderedList" ? "ol" : "ul";
+    const existing = architectureRangeWrapper(editor, range, tag);
+    if (existing) {
+      const fragment = document.createDocumentFragment();
+      [...existing.children].forEach((item, index) => {
+        if (index)
+          fragment.append(document.createElement("br"));
+        fragment.append(...item.childNodes);
+      });
+      existing.replaceWith(fragment);
+      range.selectNodeContents(editor);
+    } else {
+      const list = document.createElement(tag);
+      const values = range.toString().split(/\n+/).filter(Boolean);
+      list.append(...(values.length ? values : [range.toString()]).map((value) => {
+        const li = document.createElement("li");
+        li.textContent = value;
+        return li;
+      }));
+      range.deleteContents();
+      range.insertNode(list);
+      range.selectNodeContents(list);
+    }
+  }
+  if (command === "createLink") {
+    const href = prompt("Link URL (https:// or mailto:)", "https://") || "";
+    if (!/^(https?:|mailto:)/i.test(href))
+      return;
+    const link = document.createElement("a");
+    link.href = href;
+    wrapArchitectureRange(range, link);
+  }
+  if (command === "removeFormat") {
+    const text = document.createTextNode(range.toString());
+    range.deleteContents();
+    range.insertNode(text);
+    range.selectNode(text);
+  }
+  commitArchitectureRichFormat(editor, range);
+  syncArchitectureRichToolbar(editor, range);
+}
+function applyArchitectureRichValue(control, requestedEditor) {
+  const context = architectureRichContext(requestedEditor);
+  if (!context)
+    return;
+  const { editor, range } = context;
+  const property = control.dataset.richSizeExact !== undefined ? "font-size" : control.dataset.richStyle || "";
+  if (!property)
+    return;
+  const exactSize = Math.max(6, Math.min(96, Number(control.value) || 12));
+  const value = control.dataset.richSizeExact !== undefined ? `${exactSize}pt` : control.value;
+  const existing = architectureRangeWrapper(editor, range, "span");
+  if (existing) {
+    existing.style.setProperty(property, value);
+    range.selectNodeContents(existing);
+  } else {
+    const span2 = document.createElement("span");
+    span2.style.setProperty(property, value);
+    wrapArchitectureRange(range, span2);
+  }
+  commitArchitectureRichFormat(editor, range);
+  syncArchitectureRichToolbar(editor, range);
+}
 $("#architecture-format-toolbar").addEventListener("click", (event) => {
   const button = eventElement(event).closest("button");
   if (!button)
@@ -9844,31 +10227,6 @@ $("#architecture-format-toolbar").addEventListener("click", (event) => {
     mutateArchitecture((diagram) => alignDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.align));
   if (button.dataset.distribute)
     mutateArchitecture((diagram) => distributeDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.distribute));
-  if (button.dataset.richCommand) {
-    if (architectureRichTextRange) {
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(architectureRichTextRange);
-    }
-    const value = button.dataset.richCommand === "createLink" ? prompt("Link URL (https:// or mailto:)", "https://") || "" : "";
-    if (button.dataset.richCommand !== "createLink" || /^(https?:|mailto:)/i.test(value))
-      document.execCommand(button.dataset.richCommand, false, value);
-  }
-});
-$("#architecture-format-toolbar").addEventListener("pointerdown", (event) => {
-  if (eventElement(event).closest("[data-rich-command]"))
-    event.preventDefault();
-});
-$("#architecture-format-toolbar").addEventListener("change", (event) => {
-  const control = event.target;
-  if (control.dataset.richValue) {
-    if (architectureRichTextRange) {
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(architectureRichTextRange);
-    }
-    document.execCommand(control.dataset.richValue, false, control.value);
-  }
 });
 document.addEventListener("selectionchange", () => {
   const selection = window.getSelection();
@@ -9876,8 +10234,11 @@ document.addEventListener("selectionchange", () => {
     return;
   const range = selection.getRangeAt(0);
   const node = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
-  if (node?.closest(".diagram-rich-field,.rich-text-editor"))
-    architectureRichTextRange = range.cloneRange();
+  const editor = node?.closest(".diagram-rich-field");
+  if (editor) {
+    architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered };
+    syncArchitectureRichToolbar(editor, range);
+  }
 });
 $("#architecture-connector-kind").addEventListener("change", (event) => {
   architectureConnectorKind = event.target.value;
@@ -10328,6 +10689,12 @@ $("#architecture-inspector").addEventListener("input", (event) => {
   updateArchitectureInspectorDraft(target);
 });
 $("#architecture-inspector").addEventListener("change", (event) => {
+  const richValueControl = eventElement(event).closest("[data-rich-style],[data-rich-size-exact]");
+  if (richValueControl) {
+    const toolbar = richValueControl.closest("[data-rich-for]");
+    applyArchitectureRichValue(richValueControl, toolbar ? $(`#${toolbar.dataset.richFor}`) : null);
+    return;
+  }
   const richEditor = eventElement(event).closest(".diagram-rich-field");
   if (richEditor) {
     updateArchitectureRichTextField(richEditor);
@@ -10362,7 +10729,63 @@ $("#architecture-inspector").addEventListener("focusout", (event) => {
     return;
   scheduleArchitectureInspectorRefresh(0);
 });
+$("#architecture-inspector").addEventListener("keydown", (event) => {
+  const editor = eventElement(event).closest(".diagram-rich-field");
+  if (!editor)
+    return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    editor.innerHTML = editor.dataset.richOriginal || "";
+    architectureInspectorEditing = false;
+    editor.blur();
+    renderArchitecture();
+    return;
+  }
+  if (event.key === "Enter" && (event.metaKey || event.ctrlKey || editor.getAttribute("aria-multiline") === "false")) {
+    event.preventDefault();
+    editor.blur();
+  }
+});
+$("#architecture-inspector").addEventListener("paste", (event) => {
+  const editor = eventElement(event).closest(".diagram-rich-field");
+  if (!editor)
+    return;
+  event.preventDefault();
+  const html = event.clipboardData?.getData("text/html") || esc2(event.clipboardData?.getData("text/plain") || "").replace(/\n/g, "<br>");
+  const rich = sanitizeDiagramRichText(html);
+  const content = editor.getAttribute("aria-multiline") === "false" ? esc2(rich.plainText.replace(/\s*\n\s*/g, " ")) : rich.html;
+  const context = architectureRichContext(editor);
+  if (!context)
+    return;
+  const fragment = context.range.createContextualFragment(content);
+  const last = fragment.lastChild;
+  context.range.deleteContents();
+  context.range.insertNode(fragment);
+  if (last)
+    context.range.setStartAfter(last);
+  context.range.collapse(true);
+  commitArchitectureRichFormat(editor, context.range);
+});
+$("#architecture-inspector").addEventListener("pointerdown", (event) => {
+  const toolbar = eventElement(event).closest("[data-rich-for]");
+  if (!toolbar)
+    return;
+  const editor = $(`#${toolbar.dataset.richFor}`);
+  const selection = window.getSelection();
+  if (editor && selection?.rangeCount && editor.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+    const range = selection.getRangeAt(0).cloneRange();
+    architectureRichTextSession = { fieldId: editor.id, range, originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered };
+  }
+  if (eventElement(event).closest("button"))
+    event.preventDefault();
+});
 $("#architecture-inspector").addEventListener("click", (event) => {
+  const richCommand = eventElement(event).closest("[data-rich-command]");
+  if (richCommand?.dataset.richCommand) {
+    const toolbar = richCommand.closest("[data-rich-for]");
+    applyArchitectureRichCommand(richCommand.dataset.richCommand, toolbar ? $(`#${toolbar.dataset.richFor}`) : null);
+    return;
+  }
   if (eventElement(event).closest("#architecture-ungroup-selection")) {
     ungroupArchitectureSelection();
     return;
@@ -10453,7 +10876,7 @@ $("#architecture-snap-btn").addEventListener("click", () => mutateArchitecture((
 function downloadDiagramSvg() {
   const diagram = activeArchitectureDiagram();
   const link = document.createElement("a");
-  const blob = new Blob([renderSvg(diagram, { includeMetadata: true })], { type: "image/svg+xml" });
+  const blob = new Blob([renderSvg(diagram, { exportMode: "keynote" })], { type: "image/svg+xml" });
   link.href = URL.createObjectURL(blob);
   link.download = `${diagram.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "diagram"}.svg`;
   link.click();

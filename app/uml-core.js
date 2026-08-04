@@ -569,7 +569,46 @@ function relationshipGeometry(rel, byId) {
   return { start, end, sourceSide, targetSide, points, path };
 }
 
-function renderRelationship(rel, byId) {
+function segmentIntersection(a, b, c, d) {
+  const ab = { x: b.x - a.x, y: b.y - a.y }; const cd = { x: d.x - c.x, y: d.y - c.y };
+  const denominator = ab.x * cd.y - ab.y * cd.x;
+  if (Math.abs(denominator) < .0001) return null;
+  const ac = { x: c.x - a.x, y: c.y - a.y };
+  const t = (ac.x * cd.y - ac.y * cd.x) / denominator; const u = (ac.x * ab.y - ac.y * ab.x) / denominator;
+  if (t <= .04 || t >= .96 || u <= .04 || u >= .96) return null;
+  return { x: a.x + ab.x * t, y: a.y + ab.y * t, dx: ab.x, dy: ab.y };
+}
+
+function relationshipJumps(relationships, byId) {
+  const geometries = relationships.map(rel => relationshipGeometry(rel, byId));
+  return relationships.map((rel, index) => {
+    if (rel.style?.jump === "none" || rel.route?.path === "curved" || !geometries[index]) return [];
+    const jumps = []; const points = geometries[index].points;
+    for (let earlier = 0; earlier < index; earlier++) {
+      const other = relationships[earlier]; const otherGeometry = geometries[earlier];
+      if (!otherGeometry || other.route?.path === "curved" || [other.source, other.target].includes(rel.source) || [other.source, other.target].includes(rel.target)) continue;
+      for (let segment = 1; segment < points.length; segment++) for (let otherSegment = 1; otherSegment < otherGeometry.points.length; otherSegment++) {
+        const crossing = segmentIntersection(points[segment - 1], points[segment], otherGeometry.points[otherSegment - 1], otherGeometry.points[otherSegment]);
+        if (crossing && !jumps.some(item => Math.hypot(item.x - crossing.x, item.y - crossing.y) < 8)) jumps.push(crossing);
+      }
+    }
+    return jumps;
+  });
+}
+
+function renderConnectorJumps(jumps, rel, background) {
+  const color = rel.style?.color || "#3c4658"; const width = Number(rel.style?.width) || 2; const kind = rel.style?.jump || "arc";
+  return jumps.map(({ x, y, dx, dy }) => {
+    const length = Math.hypot(dx, dy) || 1; const ux = dx / length; const uy = dy / length; const px = -uy; const py = ux; const radius = 7;
+    const start = { x: x - ux * radius, y: y - uy * radius }; const end = { x: x + ux * radius, y: y + uy * radius };
+    const gap = `<path class="connector-jump connector-jump-gap" d="M ${start.x} ${start.y} L ${end.x} ${end.y}" fill="none" stroke="${esc(background)}" stroke-width="${Math.max(width + 5, 7)}" stroke-linecap="round" pointer-events="none"/>`;
+    if (kind === "gap") return gap;
+    const crest = { x: x + px * radius, y: y + py * radius };
+    return `${gap}<path class="connector-jump connector-jump-arc" d="M ${start.x} ${start.y} Q ${crest.x} ${crest.y} ${end.x} ${end.y}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linecap="round" pointer-events="none"/>`;
+  }).join("");
+}
+
+function renderRelationship(rel, byId, jumps = [], background = "#f8fafc", portableText = false) {
   const geometry = relationshipGeometry(rel, byId);
   if (!geometry) return "";
   const { start: a, end: b, points, path } = geometry;
@@ -592,11 +631,12 @@ function renderRelationship(rel, byId) {
   const interrupt = rel.kind === "interruptFlow" ? renderInterruptZigZag(a, b) : "";
   const interfaceAssembly = rel.kind === "interfaceConnector" ? renderInterfaceAssembly(points) : "";
   const label = rel.label || (rel.kind === "interfaceConnector" ? "interface" : "");
-  const richLabel = rel.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(rel.richText.html)
+  const richLabel = !portableText && rel.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(rel.richText.html)
     ? `<foreignObject x="${labelX - 80}" y="${labelY - 29}" width="160" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="background:rgba(255,255,255,.9);border-radius:4px;box-sizing:border-box;color:${esc(rel.style?.text || "#334155")};font-family:${esc(rel.style?.fontFamily || "Inter,Arial,sans-serif")};font-size:${Number(rel.style?.fontSize) || 12}px;line-height:1.25;overflow:hidden;padding:3px 5px;text-align:center">${rel.richText.html}</div></foreignObject>` : "";
   return `<g class="uml-edge ${relClass}" data-id="${esc(rel.id)}">
     <path class="edge-hit" d="${path}" fill="none" stroke="transparent" stroke-width="16"/>
     <path class="edge-path" d="${path}" fill="none" stroke="${esc(color)}" stroke-width="${width}" stroke-linejoin="round" ${dash}/>
+    ${renderConnectorJumps(jumps, rel, background)}
     ${interfaceAssembly}
     ${startCap}
     ${endCap}
@@ -653,7 +693,7 @@ function renderInterruptZigZag(start, end) {
   return `<path class="interrupt-zigzag" d="M ${midX - 18} ${midY - 10} L ${midX - 6} ${midY + 10} L ${midX + 6} ${midY - 10} L ${midX + 18} ${midY + 10}" fill="none" stroke="#b42318" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
 }
 
-function renderElement(el) {
+function renderElement(el, portableText = false) {
   const { x, y, width: w, height: h } = el.view;
   const name = esc(el.name);
   const stereo = el.view?.style?.hideStereotype ? "" : el.stereotype ? `«${esc(el.stereotype)}»` : "";
@@ -661,12 +701,16 @@ function renderElement(el) {
   const visual = { fill: "#ffffff", stroke: "#233044", text: "#172033", opacity: 1, strokeWidth: 2, cornerRadius: 4, ...(el.view?.style || {}) };
   const surface = `fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 2}" opacity="${Number(visual.opacity) || 1}"`;
   const fontSize = Number(visual.fontSize) || Math.round(14 * textScale * 10) / 10;
-  const textVars = `--title-size:${fontSize}px;--member-size:${Math.max(8, fontSize - 2)}px;--stereo-size:${Math.max(8, fontSize - 3)}px;color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-weight:${esc(visual.fontWeight || 700)};font-style:${esc(visual.fontStyle || "normal")};text-decoration:${esc(visual.textDecoration || "none")}`;
+  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
+  const externalRichLabel = (portableText || !generalKinds.has(el.kind)) && Boolean(el.richText?.html || el.stereotypeRichText?.plainText || el.documentationRichText?.plainText);
+  const textVars = `--title-size:${fontSize}px;--member-size:${Math.max(8, fontSize - 2)}px;--stereo-size:${Math.max(8, fontSize - 3)}px;--label-opacity:${externalRichLabel ? 0 : 1};color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-weight:${esc(visual.fontWeight || 700)};font-style:${esc(visual.fontStyle || "normal")};text-decoration:${esc(visual.textDecoration || "none")}`;
   const titleText = truncateText(el.name, maxCharsFor(w - 16, textScale, 8));
   const body = textLines(el.properties?.body || "");
   const centeredBody = (centerY, maxLines = 2) => textBlock(body.length ? body : [titleText], { x: w / 2, y: centerY, width: w - 18, className: "node-title", anchor: "middle", lineHeight: Math.max(15, 17 * textScale), maxLines, textScale });
-  const richBody = el.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.richText.html)
-    ? '<foreignObject x="6" y="4" width="' + Math.max(1, w - 12) + '" height="' + Math.max(1, h - 8) + '"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:' + esc(visual.text) + ';font-family:' + esc(visual.fontFamily || "Inter,Arial,sans-serif") + ';font-size:' + fontSize + 'px;text-align:' + esc(visual.textAlign || "center") + ';height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:' + (visual.verticalAlign === "top" ? "flex-start" : visual.verticalAlign === "bottom" ? "flex-end" : "center") + '">' + el.richText.html + '</div></foreignObject>'
+  const hasRichName = el.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.richText.html);
+  const hasShapeDetails = el.kind !== "text" && Boolean(el.stereotypeRichText?.plainText || el.documentationRichText?.plainText);
+  const richBody = !portableText && (hasRichName || hasShapeDetails)
+    ? '<foreignObject x="6" y="4" width="' + Math.max(1, w - 12) + '" height="' + Math.max(1, h - 8) + '"><div xmlns="http://www.w3.org/1999/xhtml" class="shape-rich-label" style="box-sizing:border-box;color:' + esc(visual.text) + ';font-family:' + esc(visual.fontFamily || "Inter,Arial,sans-serif") + ';font-size:' + fontSize + 'px;text-align:' + esc(visual.textAlign || "center") + ';height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:' + (visual.verticalAlign === "top" ? "flex-start" : visual.verticalAlign === "bottom" ? "flex-end" : "center") + '">' + (el.stereotypeRichText?.plainText ? '<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«' + el.stereotypeRichText.html + '»</div>' : '') + '<div class="shape-rich-name" style="font-weight:700">' + (el.richText?.html || esc(el.name)) + '</div>' + (el.kind !== "text" && el.documentationRichText?.plainText ? '<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">' + el.documentationRichText.html + '</div>' : '') + '</div></foreignObject>'
     : "";
   const drawCompartment = (top = 42) => {
     const attrs = el.properties?.attributes || [];
@@ -676,14 +720,15 @@ function renderElement(el) {
     const attrMax = Math.max(0, Math.min(attrs.length, Math.floor(available * 0.48 / lineHeight)));
     const divider = Math.min(h - 34, top + 14 + attrMax * lineHeight);
     const opMax = Math.max(0, Math.floor((h - divider - 14) / lineHeight));
+    const richAttrs = !portableText && (el.properties?.attributesRichText || []).some(value => value?.html && value.html !== esc(value.plainText));
+    const richOps = !portableText && (el.properties?.operationsRichText || []).some(value => value?.html && value.html !== esc(value.plainText));
     return `
       <line x1="0" y1="${top}" x2="${w}" y2="${top}" stroke="#233044" stroke-width="1.5"/>
-      ${textBlock(attrs, { x: 12, y: top + lineHeight, width: w - 24, lineHeight, maxLines: attrMax, textScale })}
+      ${richAttrs ? `<foreignObject x="10" y="${top + 5}" width="${w - 20}" height="${Math.max(1, divider - top - 8)}"><div xmlns="http://www.w3.org/1999/xhtml" style="font:12px Inter,Arial,sans-serif;overflow:hidden">${el.properties.attributesRichText.map(value => `<div>${value.html}</div>`).join("")}</div></foreignObject>` : textBlock(attrs, { x: 12, y: top + lineHeight, width: w - 24, lineHeight, maxLines: attrMax, textScale })}
       <line x1="0" y1="${divider}" x2="${w}" y2="${divider}" stroke="#233044" stroke-width="1.2"/>
-      ${textBlock(ops, { x: 12, y: divider + lineHeight, width: w - 24, lineHeight, maxLines: opMax, textScale })}
+      ${richOps ? `<foreignObject x="10" y="${divider + 5}" width="${w - 20}" height="${Math.max(1, h - divider - 8)}"><div xmlns="http://www.w3.org/1999/xhtml" style="font:12px Inter,Arial,sans-serif;overflow:hidden">${el.properties.operationsRichText.map(value => `<div>${value.html}</div>`).join("")}</div></foreignObject>` : textBlock(ops, { x: 12, y: divider + lineHeight, width: w - 24, lineHeight, maxLines: opMax, textScale })}
     `;
   };
-  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
   if (generalKinds.has(el.kind)) {
     let shape = `<rect x="0" y="0" width="${w}" height="${h}" rx="${el.kind === "roundedRectangle" ? Math.max(12, Number(visual.cornerRadius) || 18) : el.kind === "container" ? 8 : Number(visual.cornerRadius) || 0}" ${surface}/>`;
     if (el.kind === "ellipse" || el.kind === "circle") shape = `<ellipse cx="${w / 2}" cy="${h / 2}" rx="${w / 2 - 3}" ry="${h / 2 - 3}" ${surface}/>`;
@@ -938,10 +983,12 @@ function renderElement(el) {
     </g>`;
   }
   if (el.kind === "note") {
+    const richNote = !portableText && el.documentationRichText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.documentationRichText.html)
+      ? `<foreignObject x="12" y="14" width="${Math.max(1, w - 28)}" height="${Math.max(1, h - 24)}"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-size:${fontSize}px;line-height:1.3;overflow:hidden">${el.documentationRichText.html}</div></foreignObject>` : "";
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
       <path d="M 0 0 H ${w - 24} L ${w} 24 V ${h} H 0 Z" fill="#fff8d6" stroke="#7a5d00" stroke-width="2"/>
       <path d="M ${w - 24} 0 V 24 H ${w}" fill="#f8e7ae" stroke="#7a5d00" stroke-width="1.5"/>
-      ${textBlock(body.length ? body : [el.name], { x: 14, y: 32, width: w - 28, lineHeight: Math.max(15, 17 * textScale), maxLines: Math.max(1, Math.floor((h - 28) / Math.max(15, 17 * textScale))), textScale })}
+      ${richNote || textBlock(body.length ? body : [el.name], { x: 14, y: 32, width: w - 28, lineHeight: Math.max(15, 17 * textScale), maxLines: Math.max(1, Math.floor((h - 28) / Math.max(15, 17 * textScale))), textScale })}
     </g>`;
   }
   return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
@@ -949,6 +996,34 @@ function renderElement(el) {
     ${centeredBody(h / 2)}
   </g>`;
 }
+
+function richTextStyle(value, fallback = {}) {
+  const style = value?.html?.match(/\bstyle="([^"]+)"/i)?.[1] || "";
+  return {
+    color: style.match(/(?:^|;)\s*color:\s*(#[0-9a-f]{3,8})/i)?.[1] || fallback.color || "#172033",
+    family: style.match(/(?:^|;)\s*font-family:\s*([^;]+)/i)?.[1] || fallback.family || "Arial,sans-serif",
+    size: style.match(/(?:^|;)\s*font-size:\s*([\d.]+(?:pt|px))/i)?.[1] || fallback.size || "14px",
+    weight: /<(b|strong)\b/i.test(value?.html || "") ? "bold" : "normal",
+    italic: /<(i|em)\b/i.test(value?.html || "") ? "italic" : "normal",
+    decoration: /<u\b/i.test(value?.html || "") ? "underline" : /<(s|strike)\b/i.test(value?.html || "") ? "line-through" : "none"
+  };
+}
+
+function renderPortableRichField(value, x, y, width, className, fallbackStyle) {
+  if (!value?.plainText) return ""; const style = richTextStyle(value, fallbackStyle); const numericSize = Number.parseFloat(style.size) || 14;
+  return `<text class="${className}" x="${x + width / 2}" y="${y}" text-anchor="middle" fill="${esc(style.color)}" font-family="${esc(style.family)}" font-size="${esc(style.size)}" font-weight="${style.weight}" font-style="${style.italic}" text-decoration="${style.decoration}">${value.plainText.split(/\n+/).map((line, index) => `<tspan x="${x + width / 2}" dy="${index ? numericSize * 1.25 : 0}">${esc(line)}</tspan>`).join("")}</text>`;
+}
+
+function renderRichLabelOverlay(el, portableText = false) {
+  const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
+  if (!portableText && generalKinds.has(el.kind)) return "";
+  const { x, y, width, height } = el.view; const fallback = { color: el.view?.style?.text || "#172033", family: el.view?.style?.fontFamily || "Inter,Arial,sans-serif", size: `${Number(el.view?.style?.fontSize) || 14}px` };
+  if (portableText) return `<g class="shape-rich-overlay portable" pointer-events="none">${renderPortableRichField(el.stereotypeRichText, x + 8, y + 18, width - 16, "shape-rich-stereotype", { ...fallback, size: "10pt" })}${renderPortableRichField(el.richText, x + 8, y + height * .44, width - 16, "shape-rich-name", fallback)}${renderPortableRichField(el.documentationRichText, x + 8, y + height * .7, width - 16, "shape-rich-description", { ...fallback, size: "10pt" })}</g>`;
+  if (!el.richText?.plainText && !el.stereotypeRichText?.plainText && !el.documentationRichText?.plainText) return "";
+  return `<foreignObject class="shape-rich-overlay" x="${x + 6}" y="${y + 4}" width="${Math.max(1, width - 12)}" height="${Math.max(1, height - 8)}" pointer-events="none"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(fallback.color)};font-family:${esc(fallback.family)};font-size:${esc(fallback.size)};height:100%;overflow:hidden;text-align:${esc(el.view?.style?.textAlign || "center")};display:flex;flex-direction:column;justify-content:center">${el.stereotypeRichText?.plainText ? `<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«${el.stereotypeRichText.html}»</div>` : ""}<div class="shape-rich-name" style="font-weight:700">${el.richText?.html || esc(el.name)}</div>${el.documentationRichText?.plainText ? `<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">${el.documentationRichText.html}</div>` : ""}</div></foreignObject>`;
+}
+
+function renderElementWithRichText(el, portableText = false) { return `${renderElement(el, portableText)}${renderRichLabelOverlay(el, portableText)}`; }
 
 function renderGroupSelection(elements) {
   const pad = 10;
@@ -966,6 +1041,8 @@ function renderGroupSelection(elements) {
 }
 
 export function renderSvg(diagram, options = {}) {
+  const cleanExport = Boolean(options.exportMode);
+  const portableText = options.exportMode === "keynote";
   const renderProfile = diagram.view?.style?.renderProfile || {};
   const visibleLayers = new Set((diagram.layers || []).filter(layer => layer.visible !== false).map(layer => layer.id));
   const allElements = diagram.elements || [];
@@ -976,16 +1053,18 @@ export function renderSvg(diagram, options = {}) {
   const renderedDiagram = { ...diagram, elements, relationships };
   const box = options.viewport || bounds(renderedDiagram || { elements: [] });
   const byId = new Map(elements.map((e) => [e.id, e]));
+  const background = renderProfile.background || diagram.view?.style?.background || "#f8fafc";
+  const jumps = relationshipJumps(relationships, byId);
   const metadata = options.includeMetadata ? `<metadata>${esc(JSON.stringify({ app: "UML Vector Studio", version: "0.1.0", diagramId: diagram.id, exportedAt: now(), source: diagram }))}</metadata>` : "";
   const selected = options.selectedId ? byId.get(options.selectedId) : null;
   const selectedElements = (options.selectedIds || []).map(id => byId.get(id)).filter(Boolean);
   const selectedRelationshipIds = new Set([...(options.selectedRelationshipIds || []), ...(options.selectedRelationshipId ? [options.selectedRelationshipId] : [])]);
   const selectedRelationships = relationships.filter(rel => selectedRelationshipIds.has(rel.id));
   const gridSize = Math.max(2, Number(diagram.view?.style?.gridSize) || 10);
-  const selection = !options.includeMetadata && selectedElements.length > 1 ? renderGroupSelection(selectedElements) : selected && !options.includeMetadata ? renderSelection(selected) : "";
-  const relationshipSelection = !options.includeMetadata ? selectedRelationships.map((rel, index) => renderRelationshipSelection(rel, byId, index === 0 && selectedRelationships.length === 1)).join("") : "";
-  const connectionPreview = options.connectionPreview && !options.includeMetadata ? renderConnectionPreview(options.connectionPreview, byId) : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" role="img" aria-label="${esc(diagram.name)}">
+  const selection = !options.includeMetadata && !cleanExport && selectedElements.length > 1 ? renderGroupSelection(selectedElements) : selected && !options.includeMetadata && !cleanExport ? renderSelection(selected) : "";
+  const relationshipSelection = !options.includeMetadata && !cleanExport ? selectedRelationships.map((rel, index) => renderRelationshipSelection(rel, byId, index === 0 && selectedRelationships.length === 1)).join("") : "";
+  const connectionPreview = options.connectionPreview && !options.includeMetadata && !cleanExport ? renderConnectionPreview(options.connectionPreview, byId) : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(diagram.name)}">
   <defs>
     <pattern id="editor-grid" width="${gridSize}" height="${gridSize}" patternUnits="userSpaceOnUse">
       <path d="M ${gridSize} 0 H 0 V ${gridSize}" fill="none" stroke="${renderProfile.theme === "superhero" ? "#405264" : "#dfe6f1"}" stroke-width=".8"/>
@@ -993,16 +1072,17 @@ export function renderSvg(diagram, options = {}) {
     <style>
       .uml-node{cursor:move;${renderProfile.shadowing ? "filter:drop-shadow(0 3px 4px rgba(15,23,42,.18))" : ""}}.uml-edge{cursor:pointer}.edge-hit{pointer-events:stroke}.node-title{font-family:Inter,Arial,sans-serif;font-size:var(--title-size,14px);font-weight:700;fill:currentColor}.member{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--member-size,12px);fill:currentColor}.stereo{font-family:Inter,Arial,sans-serif;font-size:var(--stereo-size,11px);fill:currentColor;opacity:.72}.edge-label{font-family:Inter,Arial,sans-serif;font-size:12px;fill:${esc(renderProfile.text || "#334155")}}.selection-outline{fill:none;stroke:#1f6feb;stroke-width:2;stroke-dasharray:6 4;pointer-events:none}.selection-handle{fill:#fff;stroke:#1f6feb;stroke-width:2;pointer-events:none}.selection-handle[data-resize-handle],.resize-boundary-handle{pointer-events:all}.selection-handle[data-resize-handle^="n"],.selection-handle[data-resize-handle^="s"],.resize-boundary-handle[data-resize-handle="n"],.resize-boundary-handle[data-resize-handle="s"]{cursor:ns-resize}.selection-handle[data-resize-handle="e"],.selection-handle[data-resize-handle="w"],.resize-boundary-handle[data-resize-handle="e"],.resize-boundary-handle[data-resize-handle="w"]{cursor:ew-resize}.selection-handle[data-resize-handle="ne"],.selection-handle[data-resize-handle="sw"]{cursor:nesw-resize}.selection-handle[data-resize-handle="nw"],.selection-handle[data-resize-handle="se"]{cursor:nwse-resize}.connection-handle,.edge-endpoint-handle,.edge-waypoint-handle{fill:#fff;stroke:#137c68;stroke-width:2;cursor:crosshair;pointer-events:all}.connection-handle:hover,.edge-endpoint-handle:hover,.edge-waypoint-handle:hover{fill:#137c68;stroke:#fff}.connection-preview{pointer-events:none}.connection-target{fill:none;stroke:#137c68;stroke-width:3;stroke-dasharray:7 5;pointer-events:none}
       .connection-hover-points{opacity:0;pointer-events:none;transition:opacity .12s ease}.connection-hover-points.is-visible{opacity:1;pointer-events:all}.connection-hover-points .connection-handle{fill:#fff;stroke:#1f6feb;stroke-width:1.7}.connection-hover-points .connection-handle:hover{fill:#1f6feb;stroke:#fff;transform-box:fill-box;transform-origin:center;transform:scale(1.25)}
+      .uml-node .node-title{opacity:var(--label-opacity,1)}.uml-node .stereo{opacity:calc(var(--label-opacity,1) * .72)}
     </style>
   </defs>
   ${metadata}
-  <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="${esc(renderProfile.background || diagram.view?.style?.background || "#f8fafc")}"/>
-  ${!options.includeMetadata && diagram.view?.style?.grid !== false ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
-  ${elements.filter(element => element.kind === "package").map(renderElement).join("\n")}
-  ${relationships.map((r) => renderRelationship(r, byId)).join("\n")}
+  <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="${esc(background)}"/>
+  ${!options.includeMetadata && !cleanExport && diagram.view?.style?.grid !== false ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
+  ${elements.filter(element => element.kind === "package").map(element => renderElementWithRichText(element, portableText)).join("\n")}
+  ${relationships.map((r, index) => renderRelationship(r, byId, jumps[index], background, portableText)).join("\n")}
   ${connectionPreview}
-  ${elements.filter(element => element.kind !== "package").map(renderElement).join("\n")}
-  ${!options.includeMetadata ? elements.filter(element => !selectedElements.includes(element)).map(renderHoverConnectionPoints).join("\n") : ""}
+  ${elements.filter(element => element.kind !== "package").map(element => renderElementWithRichText(element, portableText)).join("\n")}
+  ${!options.includeMetadata && !cleanExport ? elements.filter(element => !selectedElements.includes(element)).map(renderHoverConnectionPoints).join("\n") : ""}
   ${relationshipSelection}
   ${selection}
 </svg>`;

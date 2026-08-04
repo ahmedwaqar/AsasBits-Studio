@@ -93,7 +93,7 @@ describe("professional diagram workspace", () => {
     expect(rich.html).not.toContain("javascript:");
     expect(rich.html).not.toContain("onclick");
     expect(rich.html).not.toContain("script");
-    expect(rich.html).toContain('<font color="#112233" face="Georgia" size="7">large</font>');
+    expect(rich.html).toContain('<span style="color:#112233; font-family:Georgia; font-size:24pt">large</span>');
     expect(rich.plainText).toBe("Safe large link");
   });
 
@@ -118,6 +118,40 @@ describe("professional diagram workspace", () => {
     expect(text.richText.plainText).toBe("Editable text");
     expect(text.view.style.fill).toBe("transparent");
     expect(edge.richText.plainText).toBe("plain label");
+  });
+
+  test("normalizes every human-readable diagram field to rich text", () => {
+    const element: any = createElement("class", "Controller", 20, 20);
+    element.properties.attributes = ["mode: Safe"];
+    element.properties.operations = ["stop(): void"];
+    element.properties.documentation = "Safety controller";
+    element.stereotype = "safety critical";
+    element.properties.constraints = [{ id: "c1", name: "Safe state", assertion: "connected(SELF, DRIVE)", message: "Drive must remain connected" }];
+    const diagram: any = normalizeDiagram({ id: "all-rich", name: "Architecture", type: "class", layers: [{ id: "main", name: "Primary", visible: true }], activeLayerId: "main", groups: [{ id: "g1", name: "Control group", memberIds: [element.id, "peer"] }], elements: [element, { ...createElement("class", "Peer", 260, 20), id: "peer" }], relationships: [], modelElementIds: [element.id, "peer"] });
+    expect(diagram.nameRichText.plainText).toBe("Architecture");
+    expect(diagram.layers[0].nameRichText.plainText).toBe("Primary");
+    expect(diagram.groups[0].nameRichText.plainText).toBe("Control group");
+    expect(element.documentationRichText.plainText).toBe("Safety controller");
+    expect(element.stereotypeRichText.plainText).toBe("safety critical");
+    expect(element.properties.attributesRichText[0].plainText).toBe("mode: Safe");
+    expect(element.properties.operationsRichText[0].plainText).toBe("stop(): void");
+    expect(element.properties.constraints[0].nameRichText.plainText).toBe("Safe state");
+    expect(element.properties.constraints[0].messageRichText.plainText).toBe("Drive must remain connected");
+    expect(element.properties.constraints[0].assertion).toBe("connected(SELF, DRIVE)");
+  });
+
+  test("renders formatted name, stereotype, and description inside a shape", () => {
+    const element: any = createElement("rectangle", "Controller", 20, 20, 240, 150);
+    element.richText = sanitizeDiagramRichText('<font face="Georgia" color="#112233" size="7"><strong>Controller</strong></font>');
+    element.stereotypeRichText = sanitizeDiagramRichText('<ul><li><font color="#b42318">Safety critical</font></li></ul>');
+    element.documentationRichText = sanitizeDiagramRichText('<ul><li>Stops hazardous motion</li></ul>');
+    const diagram: any = normalizeDiagram({ id: "shape-rich-fields", name: "Rich fields", type: "general", elements: [element], relationships: [], modelElementIds: [element.id] });
+    const svg = renderSvg(diagram);
+    expect(svg).toContain("shape-rich-name");
+    expect(svg).toContain("shape-rich-stereotype");
+    expect(svg).toContain("shape-rich-description");
+    expect(svg).toContain("Stops hazardous motion");
+    expect(svg).toContain("font-size:24pt");
   });
 
   test("keeps package captions in the UML tab after releasing their children", () => {
@@ -156,5 +190,39 @@ describe("professional diagram workspace", () => {
     const diamondRight = elementSidePoint(diamond, "right", .25);
     expect(diamondRight.x).toBeLessThan(770);
     expect(diamondRight.x).toBeGreaterThan(710);
+  });
+
+  test("renders configurable connector jumps at line crossings", () => {
+    const left: any = createElement("rectangle", "Left", 20, 180, 80, 60);
+    const right: any = createElement("rectangle", "Right", 420, 180, 80, 60);
+    const top: any = createElement("rectangle", "Top", 220, 20, 80, 60);
+    const bottom: any = createElement("rectangle", "Bottom", 220, 340, 80, 60);
+    const horizontal: any = createRelationship("arrow", left.id, right.id);
+    const vertical: any = createRelationship("arrow", top.id, bottom.id);
+    horizontal.route.path = vertical.route.path = "straight";
+    const diagram: any = normalizeDiagram({ id: "jumps", name: "Jumps", type: "general", elements: [left, right, top, bottom], relationships: [horizontal, vertical], modelElementIds: [left.id, right.id, top.id, bottom.id] });
+    expect(vertical.style.jump).toBe("arc");
+    expect(renderSvg(diagram)).toContain('class="connector-jump connector-jump-arc"');
+    vertical.style.jump = "gap";
+    const gapSvg = renderSvg(diagram);
+    expect(gapSvg).toContain('class="connector-jump connector-jump-gap"');
+    expect(gapSvg).not.toContain('connector-jump-arc');
+    vertical.style.jump = "none";
+    expect(renderSvg(diagram)).not.toContain('connector-jump');
+  });
+
+  test("exports a clean portable SVG for Keynote", () => {
+    const rich: any = createElement("rectangle", "Portable text", 20, 20, 180, 80);
+    rich.richText = { html: "<p><strong>Portable text</strong></p>", plainText: "Portable text" };
+    const diagram: any = normalizeDiagram({ id: "keynote", name: "Keynote", type: "general", elements: [rich], relationships: [], modelElementIds: [rich.id] });
+    const svg = renderSvg(diagram, { exportMode: "keynote", selectedId: rich.id, selectedIds: [rich.id] });
+    expect(svg).toContain('version="1.1"');
+    expect(svg).toContain('preserveAspectRatio="xMidYMid meet"');
+    expect(svg).toContain("Portable text");
+    expect(svg).toContain('font-weight="bold"');
+    expect(svg).not.toContain("foreignObject");
+    expect(svg).not.toContain('fill="url(#editor-grid)"');
+    expect(svg).not.toContain('class="selection-outline"');
+    expect(svg).not.toContain("<metadata>");
   });
 });

@@ -297,7 +297,7 @@ let architecturePaletteGroup = "Structural";
 let architectureConnectorKind = "dependency";
 let architectureInspectorEditing = false;
 let architectureInspectorRenderTimer: ReturnType<typeof setTimeout>;
-let architectureRichTextRange: Range | null = null;
+let architectureRichTextSession: { fieldId: string; range: Range | null; originalHtml: string; historyRemembered: boolean } | null = null;
 let architectureSourceTimer: ReturnType<typeof setTimeout>;
 let architectureSavedTimer: ReturnType<typeof setTimeout>;
 let architectureDrag: { id: string; pointerId: number; startX: number; startY: number; x: number; y: number; originalParentId: string; positions: Record<string, { x: number; y: number }>; latestX: number; latestY: number; moved: boolean; remembered: boolean; bypassSnap: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
@@ -1631,6 +1631,7 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
   if (rel && target.id === "architecture-edge-target") { rel.target = target.value; rel.route.targetSide = ""; rel.route.targetAnchor = { side: "", offset: .5, fixed: false }; }
   if (rel && target.id === "architecture-edge-path") rel.route.path = target.value;
   if (rel && target.id === "architecture-edge-line") rel.style.line = target.value;
+  if (rel && target.id === "architecture-edge-jump") rel.style.jump = target.value;
   if (rel && target.id === "architecture-edge-color") rel.style.color = target.value;
   if (rel && target.id === "architecture-edge-width" && numericValue >= 1 && numericValue <= 8) rel.style.width = numericValue;
   if (rel && target.id === "architecture-edge-start-marker") rel.style.startMarker = target.value;
@@ -1642,19 +1643,34 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
   persistState();
   return true;
 }
-function upgradeArchitectureRichTextField(id: string, kind: string, richText, fallback = "", multiline = false) {
+function upgradeArchitectureRichTextField(id: string, kind: string, richText, fallback = "", multiline = false, richId = "", richIndex = -1) {
   const original = $<HTMLElement>(`#${id}`); if (!original) return;
-  const editor = document.createElement("div"); editor.id = id; editor.className = `diagram-rich-field ${multiline ? "multiline" : ""}`; editor.contentEditable = "true"; editor.dataset.richField = kind; editor.setAttribute("role", "textbox"); editor.setAttribute("aria-multiline", String(multiline)); editor.innerHTML = richText?.html || esc(fallback); original.replaceWith(editor);
+  const editor = document.createElement("div"); editor.id = id; editor.className = `diagram-rich-field ${multiline ? "multiline" : ""}`; editor.contentEditable = "true"; editor.dataset.richField = kind; editor.dataset.richOriginal = richText?.html || esc(fallback); if (richId) editor.dataset.richId = richId; if (richIndex >= 0) editor.dataset.richIndex = String(richIndex); editor.setAttribute("role", "textbox"); editor.setAttribute("aria-multiline", String(multiline)); editor.innerHTML = editor.dataset.richOriginal; original.replaceWith(editor);
+}
+function attachArchitectureRichToolbar(id: string) {
+  const editor = $<HTMLElement>(`#${id}`); const label = editor?.closest("label"); if (!editor || !label) return;
+  label.insertAdjacentHTML("afterbegin", `<div class="inspector-rich-toolbar" data-rich-for="${id}" aria-label="${esc(label.querySelector("span")?.textContent || "Text")} formatting"><div class="rich-preset-row"><label><span>Font</span><select data-rich-style="font-family" title="Font family"><option value="Inter">Inter</option><option value="Arial">Arial</option><option value="Georgia">Georgia</option><option value="monospace">Monospace</option></select></label><label><span>Size</span><select data-rich-style="font-size" title="Text size preset"><option value="10pt">Small · 10pt</option><option value="12pt" selected>Medium · 12pt</option><option value="18pt">Large · 18pt</option><option value="24pt">Extra Large · 24pt</option></select></label><label class="rich-size-exact"><span>Exact</span><input data-rich-size-exact type="number" min="6" max="96" step="1" value="12" title="Exact font size in points" /><small>pt</small></label></div><div class="rich-command-row"><button type="button" data-rich-command="bold" title="Bold"><strong>B</strong></button><button type="button" data-rich-command="italic" title="Italic"><em>I</em></button><button type="button" data-rich-command="underline" title="Underline"><u>U</u></button><button type="button" data-rich-command="strikeThrough" title="Strike-through"><s>S</s></button><input data-rich-style="color" type="color" value="#172033" title="Text colour" /><button type="button" data-rich-command="justifyLeft" title="Align left">≡</button><button type="button" data-rich-command="justifyCenter" title="Align center">≣</button><button type="button" data-rich-command="justifyRight" title="Align right">≡</button><button type="button" data-rich-command="insertUnorderedList" title="Bulleted list">•</button><button type="button" data-rich-command="insertOrderedList" title="Numbered list">1.</button><button type="button" data-rich-command="createLink" title="Add link">🔗</button><button type="button" data-rich-command="removeFormat" title="Clear formatting">Tx</button></div></div>`);
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT); const text = walker.nextNode(); const range = document.createRange();
+  if (text) { range.selectNodeContents(text); range.collapse(true); } else range.selectNodeContents(editor);
+  syncArchitectureRichToolbar(editor, range);
 }
 function updateArchitectureRichTextField(editor: HTMLElement) {
   const richText = sanitizeDiagramRichText(editor.innerHTML); const diagram = activeArchitectureDiagram();
   const selected = diagram.elements.find(element => element.id === architectureSelectedId); const rel = diagram.relationships.find(item => `edge:${item.id}` === architectureSelectedId);
-  if (editor.dataset.richField === "element-title" && selected) { selected.richText = richText; selected.name = richText.plainText || "Text"; if (selected.kind === "text") selected.properties.body = selected.name; }
+  if (editor.dataset.richField === "element-title" && selected) { selected.richText = richText; selected.name = richText.plainText.replace(/\s*\n\s*/g, " ") || "Text"; if (selected.kind === "text") selected.properties.body = selected.name; }
+  if (editor.dataset.richField === "element-stereotype" && selected) { selected.stereotypeRichText = richText; selected.stereotype = richText.plainText.replace(/\s*\n\s*/g, " "); }
   if (editor.dataset.richField === "element-documentation" && selected) { selected.documentationRichText = richText; selected.properties ||= {}; selected.properties.documentation = richText.plainText; selected.properties.body = richText.plainText; }
   if (editor.dataset.richField === "connector-label" && rel) { rel.richText = richText; rel.label = richText.plainText; }
   const constraint = selected?.properties?.constraints?.find(item => item.id === architectureSelectedConstraintId);
   if (editor.dataset.richField === "constraint-name" && constraint) { constraint.nameRichText = richText; constraint.name = richText.plainText; }
   if (editor.dataset.richField === "constraint-message" && constraint) { constraint.messageRichText = richText; constraint.message = richText.plainText; }
+  if (editor.dataset.richField === "diagram-name") { diagram.nameRichText = richText; diagram.name = richText.plainText || "Untitled diagram"; }
+  const group = (diagram.groups || []).find(item => item.id === editor.dataset.richId);
+  if (editor.dataset.richField === "group-name" && group) { group.nameRichText = richText; group.name = richText.plainText || "Group"; }
+  const layer = diagram.layers.find(item => item.id === editor.dataset.richId);
+  if (editor.dataset.richField === "layer-name" && layer) { layer.nameRichText = richText; layer.name = richText.plainText || "Layer"; }
+  const collection = editor.dataset.richField === "attribute" ? "attributes" : editor.dataset.richField === "operation" ? "operations" : "";
+  if (selected && collection) { const index = Number(editor.dataset.richIndex); selected.properties[`${collection}RichText`] ||= []; selected.properties[`${collection}RichText`][index] = richText; selected.properties[collection][index] = richText.plainText; }
   diagram.revision = (diagram.revision || 0) + 1; invalidateArchitectureVerification(); syncArchitectureContext(diagram); persistState(); renderArchitectureCanvas();
 }
 function scheduleArchitectureInspectorRefresh(delay = 260) {
@@ -1879,7 +1895,8 @@ function selectArchitectureElement(element, additive = false, drill = true) {
     return;
   }
   const sameUnit = current.length === unit.length && unit.every(id => architectureSelectedIds.has(id));
-  setArchitectureElementSelection(drill && sameUnit && unit.length > 1 ? [element.id] : unit, element.id);
+  const individualMemberAlreadySelected = current.length === 1 && current[0] === element.id && unit.length > 1;
+  setArchitectureElementSelection((drill && sameUnit && unit.length > 1) || individualMemberAlreadySelected ? [element.id] : unit, element.id);
 }
 function architectureSelectionGroup(diagram = activeArchitectureDiagram()) {
   const ids = selectedArchitectureElementIds(diagram);
@@ -2968,9 +2985,12 @@ function renderArchitecture() {
     const sourceOptions = diagram.elements.map(element => `<option value="${esc(element.id)}" ${element.id === selectedRelationship.source ? "selected" : ""}>${esc(element.name)}</option>`).join("");
     const targetOptions = diagram.elements.map(element => `<option value="${esc(element.id)}" ${element.id === selectedRelationship.target ? "selected" : ""}>${esc(element.name)}</option>`).join("");
     $("#architecture-inspector").innerHTML = `<label><span>Relationship preset</span><select id="architecture-edge-kind">${relationshipOptions(selectedRelationship.kind)}</select><small>Changing the preset applies its standard UML line and endpoints. You can then override either marker.</small></label><label><span>Connector label</span><input id="architecture-edge-label" value="${esc(selectedRelationship.label || "")}" /></label><label><span>Source</span><select id="architecture-edge-source">${sourceOptions}</select></label><label><span>Destination</span><select id="architecture-edge-target">${targetOptions}</select></label><div class="architecture-style-fields"><label><span>Path</span><select id="architecture-edge-path">${["straight", "orthogonal", "rounded-orthogonal", "curved"].map(value => `<option ${value === selectedRelationship.route.path ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Line</span><select id="architecture-edge-line">${["solid", "dashed", "dotted"].map(value => `<option ${value === selectedRelationship.style.line ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Start marker</span><select id="architecture-edge-start-marker">${markerOptions(selectedRelationship.style.startMarker)}</select></label><label><span>End marker</span><select id="architecture-edge-end-marker">${markerOptions(selectedRelationship.style.endMarker)}</select></label><label><span>Colour</span><input id="architecture-edge-color" type="color" value="${esc(selectedRelationship.style.color)}" /></label><label><span>Width</span><input id="architecture-edge-width" type="number" min="1" max="8" value="${selectedRelationship.style.width}" /></label></div><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-add-waypoint">Add waypoint</button><button type="button" class="button secondary small" id="architecture-clear-waypoints" ${selectedRelationship.route.points.length ? "" : "disabled"}>Clear waypoints</button></div><button class="button secondary small" id="architecture-delete-selection">Delete connector</button>`;
+    const startMarkerField = $("#architecture-edge-start-marker")?.closest("label");
+    startMarkerField?.insertAdjacentHTML("beforebegin", `<label><span>Line jumps</span><select id="architecture-edge-jump" title="How this connector crosses connectors drawn beneath it">${[["arc", "Arc"], ["gap", "Gap"], ["none", "None"]].map(([value, label]) => `<option value="${value}" ${value === (selectedRelationship.style.jump || "arc") ? "selected" : ""}>${label}</option>`).join("")}</select></label>`);
   } else if (selectedGroup && selectedIds.length > 1) {
     const packageGroup = selectedGroup.kind === "package";
     $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${packageGroup ? "PlantUML package group" : "Canvas group"}</strong><p>${selectedIds.length} elements are selected and move together. ${packageGroup ? "Package membership is synchronized with the PlantUML nesting structure." : "This group affects canvas editing only and is retained in AsasBits metadata."}</p><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-ungroup-selection">${packageGroup ? "Release package contents" : "Ungroup"}</button></div><small>${packageGroup ? "Click a child again to drill into the package, or drag a child outside after drilling down." : "Click a member again to edit it independently."}</small></div>`;
+    if (!packageGroup) $("#architecture-inspector").insertAdjacentHTML("afterbegin", `<label><span>Group name</span><input id="architecture-group-name" value="${esc((diagram.groups || []).find(item => item.id === selectedGroup.id)?.name || "Group")}" /></label>`);
   } else if (selectedElement) {
     const targets = diagram.elements.filter(element => element.id !== selectedElement.id);
     const selectedAlias = String(selectedElement.taggedValues?.alias || "");
@@ -2982,19 +3002,31 @@ function renderArchitecture() {
     const invalidParents = new Set([selectedElement.id, ...architectureDescendantIds(selectedElement.id, diagram)]);
     const parentField = `<label><span>Nested in package</span><select id="architecture-element-parent"><option value="">Top level</option>${diagram.elements.filter(element => element.kind === "package" && !invalidParents.has(element.id)).map(element => `<option value="${esc(element.id)}" ${element.id === selectedElement.parentId ? "selected" : ""}>${esc(element.name)}</option>`).join("")}</select></label>`;
     $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label>${parentField}<div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><small>Drag any of the eight blue selection handles to resize. Hold Alt/Option to bypass grid snapping.</small><div class="architecture-style-fields"><label><span>Fill</span><input id="architecture-element-fill" type="color" value="${esc(selectedElement.view.style.fill)}" /></label><label><span>Border</span><input id="architecture-element-stroke" type="color" value="${esc(selectedElement.view.style.stroke)}" /></label><label><span>Text</span><input id="architecture-element-text" type="color" value="${esc(selectedElement.view.style.text)}" /></label><label><span>Opacity</span><input id="architecture-element-opacity" type="number" min="0.1" max="1" step="0.1" value="${selectedElement.view.style.opacity}" /></label><label><span>Border width</span><input id="architecture-element-stroke-width" type="number" min="1" max="8" value="${selectedElement.view.style.strokeWidth}" /></label><label><span>Corner radius</span><input id="architecture-element-corner-radius" type="number" min="0" max="80" value="${selectedElement.view.style.cornerRadius}" /></label></div><label><span>Description</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${componentRuleFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${relationshipOptions()}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
+    $("#architecture-element-name")?.closest("label")?.insertAdjacentHTML("afterend", `<label><span>Stereotype</span><input id="architecture-element-stereotype" value="${esc(selectedElement.stereotype || "")}" /></label>`);
+    const documentationField = $("#architecture-element-docs")?.closest("label");
+    const compartments = [...(selectedElement.properties?.attributes || []).map((value, index) => `<label><span>Attribute ${index + 1}</span><input id="architecture-attribute-${index}" value="${esc(value)}" /></label>`), ...(selectedElement.properties?.operations || []).map((value, index) => `<label><span>Operation ${index + 1}</span><input id="architecture-operation-${index}" value="${esc(value)}" /></label>`)].join("");
+    if (compartments) documentationField?.insertAdjacentHTML("beforebegin", `<div class="constraint-verification-fields"><strong>UML compartments</strong>${compartments}</div>`);
   } else {
-    $("#architecture-inspector").innerHTML = `<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
+    const activeLayer = diagram.layers.find(layer => layer.id === diagram.activeLayerId) || diagram.layers[0];
+    $("#architecture-inspector").innerHTML = `<label><span>Diagram name</span><input id="architecture-diagram-rich-name" value="${esc(diagram.name)}" /></label>${activeLayer ? `<label><span>Active layer name</span><input id="architecture-layer-name" value="${esc(activeLayer.name)}" /></label>` : ""}<p class="dialog-copy">Select an element or connector to edit its notation, alias, and relationships.</p>`;
   }
   if (selectedRelationship) upgradeArchitectureRichTextField("architecture-edge-label", "connector-label", selectedRelationship.richText, selectedRelationship.label);
   if (selectedElement) {
-    upgradeArchitectureRichTextField("architecture-element-name", "element-title", selectedElement.richText, selectedElement.name);
-    upgradeArchitectureRichTextField("architecture-element-docs", "element-documentation", selectedElement.documentationRichText, selectedElement.properties?.documentation || selectedElement.properties?.body || "", true);
+    [
+      ["architecture-element-name", "element-title", selectedElement.richText, selectedElement.name],
+      ["architecture-element-stereotype", "element-stereotype", selectedElement.stereotypeRichText, selectedElement.stereotype || ""],
+      ["architecture-element-docs", "element-documentation", selectedElement.documentationRichText, selectedElement.properties?.documentation || selectedElement.properties?.body || ""]
+    ].forEach(([id, kind, richText, fallback]) => { upgradeArchitectureRichTextField(id, kind, richText, fallback, true); attachArchitectureRichToolbar(id); });
+    (selectedElement.properties?.attributes || []).forEach((value, index) => upgradeArchitectureRichTextField(`architecture-attribute-${index}`, "attribute", selectedElement.properties.attributesRichText?.[index], value, false, "", index));
+    (selectedElement.properties?.operations || []).forEach((value, index) => upgradeArchitectureRichTextField(`architecture-operation-${index}`, "operation", selectedElement.properties.operationsRichText?.[index], value, false, "", index));
     const constraint = selectedElement.properties?.constraints?.find(item => item.id === architectureSelectedConstraintId);
     if (constraint) {
       upgradeArchitectureRichTextField("architecture-constraint-name", "constraint-name", constraint.nameRichText, constraint.name);
       upgradeArchitectureRichTextField("architecture-constraint-message", "constraint-message", constraint.messageRichText, constraint.message, true);
     }
   }
+  if (selectedGroup?.kind === "manual") { const group = (diagram.groups || []).find(item => item.id === selectedGroup.id); if (group) upgradeArchitectureRichTextField("architecture-group-name", "group-name", group.nameRichText, group.name, false, group.id); }
+  if (!selectedElement && !selectedRelationship && !selectedGroup) { const activeLayer = diagram.layers.find(layer => layer.id === diagram.activeLayerId) || diagram.layers[0]; upgradeArchitectureRichTextField("architecture-diagram-rich-name", "diagram-name", diagram.nameRichText, diagram.name); if (activeLayer) upgradeArchitectureRichTextField("architecture-layer-name", "layer-name", activeLayer.nameRichText, activeLayer.name, false, activeLayer.id); }
   renderArchitectureVerification();
   renderDetachedArchitecture();
 }
@@ -4575,7 +4607,7 @@ $("#architecture-diagram-form").addEventListener("submit", event => {
       const diagram = state.architecture.diagrams.find(item => item.id === data.id);
       if (!diagram) throw new Error("The diagram no longer exists.");
       if (state.architecture.diagrams.some(item => item.id !== diagram.id && sameIdentifier(item.name, name))) throw new Error(`Diagram name "${name}" already exists.`);
-      diagram.name = name; diagram.type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES); diagram.source = serializeArchitectureDsl(diagram);
+      diagram.name = name; diagram.nameRichText = sanitizeDiagramRichText(name); diagram.type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES); diagram.source = serializeArchitectureDsl(diagram);
     } else {
       const type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES);
       const diagram = createDiagramTemplate(type, uniqueDiagramName(state.architecture.diagrams, name));
@@ -4631,19 +4663,78 @@ $("#architecture-diagram-list").addEventListener("click", event => {
 $("#architecture-palette-group").addEventListener("change", event => { architecturePaletteGroup = (event.target as HTMLSelectElement).value; renderArchitecture(); });
 $("#architecture-group-btn").addEventListener("click", groupArchitectureSelection);
 $("#architecture-ungroup-btn").addEventListener("click", ungroupArchitectureSelection);
+function architectureRichContext(requestedEditor?: HTMLElement | null) {
+  const editor = requestedEditor || (architectureRichTextSession?.fieldId ? $<HTMLElement>(`#${architectureRichTextSession.fieldId}`) : null);
+  if (!editor) return null;
+  let range = architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.range?.cloneRange() || null : null;
+  if (!range || !editor.contains(range.commonAncestorContainer)) { range = document.createRange(); range.selectNodeContents(editor); }
+  architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered };
+  const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+  return { editor, range };
+}
+function commitArchitectureRichFormat(editor: HTMLElement, range: Range) {
+  if (!architectureRichTextSession?.historyRemembered) { rememberArchitecture(); if (architectureRichTextSession) architectureRichTextSession.historyRemembered = true; }
+  updateArchitectureRichTextField(editor); editor.dataset.richOriginal = editor.innerHTML;
+  architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: editor.innerHTML, historyRemembered: true };
+}
+function wrapArchitectureRange(range: Range, wrapper: HTMLElement) { wrapper.append(range.extractContents()); range.insertNode(wrapper); range.selectNodeContents(wrapper); }
+function architectureRangeElement(range: Range) { return range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer as HTMLElement : range.commonAncestorContainer.parentElement; }
+function architectureRangeWrapper(editor: HTMLElement, range: Range, selector: string) {
+  const boundaryElement = (container: Node, offset: number, end = false) => {
+    if (container.nodeType !== Node.ELEMENT_NODE) return container.parentElement;
+    const element = container as Element; const child = element.childNodes[Math.max(0, end ? offset - 1 : offset)];
+    return child?.nodeType === Node.ELEMENT_NODE ? child as HTMLElement : child?.parentElement || element as HTMLElement;
+  };
+  const start = boundaryElement(range.startContainer, range.startOffset)?.closest<HTMLElement>(selector);
+  const end = boundaryElement(range.endContainer, range.endOffset, true)?.closest<HTMLElement>(selector);
+  const wrapper = start && start === end ? start : architectureRangeElement(range)?.closest<HTMLElement>(selector);
+  return wrapper && editor.contains(wrapper) ? wrapper : null;
+}
+function unwrapArchitectureRange(range: Range, wrapper: HTMLElement) {
+  const first = wrapper.firstChild; const last = wrapper.lastChild;
+  while (wrapper.firstChild) wrapper.before(wrapper.firstChild);
+  wrapper.remove();
+  if (first && last) { range.setStartBefore(first); range.setEndAfter(last); }
+}
+function syncArchitectureRichToolbar(editor: HTMLElement, range: Range) {
+  const toolbar = document.querySelector<HTMLElement>(`[data-rich-for="${CSS.escape(editor.id)}"]`); if (!toolbar) return;
+  const element = architectureRangeElement(range); const active = (selector: string) => Boolean(element?.closest(selector) && editor.contains(element.closest(selector)));
+  const commandSelectors = { bold: "strong,b", italic: "em,i", underline: "u", strikeThrough: "s,strike", justifyLeft: '[style*="text-align: left"]', justifyCenter: '[style*="text-align: center"]', justifyRight: '[style*="text-align: right"]', insertUnorderedList: "ul", insertOrderedList: "ol" };
+  toolbar.querySelectorAll<HTMLButtonElement>("[data-rich-command]").forEach(button => { const selector = commandSelectors[button.dataset.richCommand]; const pressed = selector ? active(selector) : false; button.classList.toggle("is-active", pressed); button.setAttribute("aria-pressed", String(pressed)); });
+  const computed = element ? getComputedStyle(element) : null; const pointSize = computed ? Math.round(parseFloat(computed.fontSize) * 0.75) : 12;
+  const family = toolbar.querySelector<HTMLSelectElement>('[data-rich-style="font-family"]'); if (family && computed) { const match = [...family.options].find(option => computed.fontFamily.toLowerCase().includes(option.value.toLowerCase())); family.value = match?.value || "Inter"; }
+  const color = toolbar.querySelector<HTMLInputElement>('[data-rich-style="color"]'); if (color && computed) { const values = computed.color.match(/\d+/g)?.slice(0, 3).map(Number); if (values?.length === 3) color.value = `#${values.map(value => value.toString(16).padStart(2, "0")).join("")}`; }
+  const exact = toolbar.querySelector<HTMLInputElement>("[data-rich-size-exact]"); if (exact) exact.value = String(Math.max(6, Math.min(96, pointSize || 12)));
+  const preset = toolbar.querySelector<HTMLSelectElement>('[data-rich-style="font-size"]'); if (preset) preset.value = [10, 12, 18, 24].includes(pointSize) ? `${pointSize}pt` : "";
+}
+function applyArchitectureRichCommand(command: string, requestedEditor?: HTMLElement | null) {
+  const context = architectureRichContext(requestedEditor); if (!context) return;
+  const { editor, range } = context; const tags = { bold: "strong", italic: "em", underline: "u", strikeThrough: "s" };
+  if (tags[command]) { const existing = architectureRangeWrapper(editor, range, `${tags[command]},${command === "bold" ? "b" : command === "italic" ? "i" : command === "strikeThrough" ? "strike" : tags[command]}`); if (existing) unwrapArchitectureRange(range, existing); else wrapArchitectureRange(range, document.createElement(tags[command])); }
+  if (["justifyLeft", "justifyCenter", "justifyRight"].includes(command)) { const alignment = command === "justifyLeft" ? "left" : command === "justifyRight" ? "right" : "center"; const existing = architectureRangeWrapper(editor, range, '[style*="text-align"]'); if (existing?.style.textAlign === alignment) unwrapArchitectureRange(range, existing); else if (existing) { existing.style.textAlign = alignment; range.selectNodeContents(existing); } else { const block = document.createElement("div"); block.style.textAlign = alignment; wrapArchitectureRange(range, block); } }
+  if (["insertUnorderedList", "insertOrderedList"].includes(command)) { const tag = command === "insertOrderedList" ? "ol" : "ul"; const existing = architectureRangeWrapper(editor, range, tag); if (existing) { const fragment = document.createDocumentFragment(); [...existing.children].forEach((item, index) => { if (index) fragment.append(document.createElement("br")); fragment.append(...item.childNodes); }); existing.replaceWith(fragment); range.selectNodeContents(editor); } else { const list = document.createElement(tag); const values = range.toString().split(/\n+/).filter(Boolean); list.append(...(values.length ? values : [range.toString()]).map(value => { const li = document.createElement("li"); li.textContent = value; return li; })); range.deleteContents(); range.insertNode(list); range.selectNodeContents(list); } }
+  if (command === "createLink") { const href = prompt("Link URL (https:// or mailto:)", "https://") || ""; if (!/^(https?:|mailto:)/i.test(href)) return; const link = document.createElement("a"); link.href = href; wrapArchitectureRange(range, link); }
+  if (command === "removeFormat") { const text = document.createTextNode(range.toString()); range.deleteContents(); range.insertNode(text); range.selectNode(text); }
+  commitArchitectureRichFormat(editor, range); syncArchitectureRichToolbar(editor, range);
+}
+function applyArchitectureRichValue(control: HTMLInputElement | HTMLSelectElement, requestedEditor?: HTMLElement | null) {
+  const context = architectureRichContext(requestedEditor); if (!context) return;
+  const { editor, range } = context;
+  const property = control.dataset.richSizeExact !== undefined ? "font-size" : control.dataset.richStyle || "";
+  if (!property) return;
+  const exactSize = Math.max(6, Math.min(96, Number(control.value) || 12));
+  const value = control.dataset.richSizeExact !== undefined ? `${exactSize}pt` : control.value;
+  const existing = architectureRangeWrapper(editor, range, "span");
+  if (existing) { existing.style.setProperty(property, value); range.selectNodeContents(existing); }
+  else { const span = document.createElement("span"); span.style.setProperty(property, value); wrapArchitectureRange(range, span); }
+  commitArchitectureRichFormat(editor, range); syncArchitectureRichToolbar(editor, range);
+}
 $("#architecture-format-toolbar").addEventListener("click", event => {
   const button = eventElement(event).closest<HTMLButtonElement>("button"); if (!button) return;
   if (button.dataset.align) mutateArchitecture(diagram => alignDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.align));
   if (button.dataset.distribute) mutateArchitecture(diagram => distributeDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.distribute));
-  if (button.dataset.richCommand) {
-    if (architectureRichTextRange) { const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(architectureRichTextRange); }
-    const value = button.dataset.richCommand === "createLink" ? prompt("Link URL (https:// or mailto:)", "https://") || "" : "";
-    if (button.dataset.richCommand !== "createLink" || /^(https?:|mailto:)/i.test(value)) document.execCommand(button.dataset.richCommand, false, value);
-  }
 });
-$("#architecture-format-toolbar").addEventListener("pointerdown", event => { if (eventElement(event).closest("[data-rich-command]")) event.preventDefault(); });
-$("#architecture-format-toolbar").addEventListener("change", event => { const control = event.target as HTMLInputElement | HTMLSelectElement; if (control.dataset.richValue) { if (architectureRichTextRange) { const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(architectureRichTextRange); } document.execCommand(control.dataset.richValue, false, control.value); } });
-document.addEventListener("selectionchange", () => { const selection = window.getSelection(); if (!selection?.rangeCount) return; const range = selection.getRangeAt(0); const node = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer as Element : range.commonAncestorContainer.parentElement; if (node?.closest(".diagram-rich-field,.rich-text-editor")) architectureRichTextRange = range.cloneRange(); });
+document.addEventListener("selectionchange", () => { const selection = window.getSelection(); if (!selection?.rangeCount) return; const range = selection.getRangeAt(0); const node = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer as Element : range.commonAncestorContainer.parentElement; const editor = node?.closest<HTMLElement>(".diagram-rich-field"); if (editor) { architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered }; syncArchitectureRichToolbar(editor, range); } });
 $("#architecture-connector-kind").addEventListener("change", event => { architectureConnectorKind = (event.target as HTMLSelectElement).value; });
 $("#architecture-palette").addEventListener("click", event => {
   const target = eventElement(event).closest<HTMLElement>("[data-add-architecture]");
@@ -4936,6 +5027,8 @@ $("#architecture-inspector").addEventListener("input", event => {
   updateArchitectureInspectorDraft(target);
 });
 $("#architecture-inspector").addEventListener("change", event => {
+  const richValueControl = eventElement(event).closest<HTMLInputElement | HTMLSelectElement>("[data-rich-style],[data-rich-size-exact]");
+  if (richValueControl) { const toolbar = richValueControl.closest<HTMLElement>("[data-rich-for]"); applyArchitectureRichValue(richValueControl, toolbar ? $<HTMLElement>(`#${toolbar.dataset.richFor}`) : null); return; }
   const richEditor = eventElement(event).closest<HTMLElement>(".diagram-rich-field");
   if (richEditor) { updateArchitectureRichTextField(richEditor); architectureInspectorEditing = false; renderArchitecture(); renderMetrics(); renderFaultTreeBuilder(); return; }
   const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -4955,7 +5048,30 @@ $("#architecture-inspector").addEventListener("focusout", event => {
   if ($("#architecture-inspector").contains((event as FocusEvent).relatedTarget as Node)) return;
   scheduleArchitectureInspectorRefresh(0);
 });
+$("#architecture-inspector").addEventListener("keydown", event => {
+  const editor = eventElement(event).closest<HTMLElement>(".diagram-rich-field"); if (!editor) return;
+  if (event.key === "Escape") { event.preventDefault(); editor.innerHTML = editor.dataset.richOriginal || ""; architectureInspectorEditing = false; editor.blur(); renderArchitecture(); return; }
+  if (event.key === "Enter" && ((event as KeyboardEvent).metaKey || (event as KeyboardEvent).ctrlKey || editor.getAttribute("aria-multiline") === "false")) { event.preventDefault(); editor.blur(); }
+});
+$("#architecture-inspector").addEventListener("paste", event => {
+  const editor = eventElement(event).closest<HTMLElement>(".diagram-rich-field"); if (!editor) return;
+  event.preventDefault();
+  const html = (event as ClipboardEvent).clipboardData?.getData("text/html") || esc((event as ClipboardEvent).clipboardData?.getData("text/plain") || "").replace(/\n/g, "<br>");
+  const rich = sanitizeDiagramRichText(html); const content = editor.getAttribute("aria-multiline") === "false" ? esc(rich.plainText.replace(/\s*\n\s*/g, " ")) : rich.html;
+  const context = architectureRichContext(editor); if (!context) return; const fragment = context.range.createContextualFragment(content); const last = fragment.lastChild; context.range.deleteContents(); context.range.insertNode(fragment); if (last) context.range.setStartAfter(last); context.range.collapse(true); commitArchitectureRichFormat(editor, context.range);
+});
+$("#architecture-inspector").addEventListener("pointerdown", event => {
+  const toolbar = eventElement(event).closest<HTMLElement>("[data-rich-for]"); if (!toolbar) return;
+  const editor = $<HTMLElement>(`#${toolbar.dataset.richFor}`); const selection = window.getSelection();
+  if (editor && selection?.rangeCount && editor.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+    const range = selection.getRangeAt(0).cloneRange();
+    architectureRichTextSession = { fieldId: editor.id, range, originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered };
+  }
+  if (eventElement(event).closest("button")) event.preventDefault();
+});
 $("#architecture-inspector").addEventListener("click", event => {
+  const richCommand = eventElement(event).closest<HTMLButtonElement>("[data-rich-command]");
+  if (richCommand?.dataset.richCommand) { const toolbar = richCommand.closest<HTMLElement>("[data-rich-for]"); applyArchitectureRichCommand(richCommand.dataset.richCommand, toolbar ? $<HTMLElement>(`#${toolbar.dataset.richFor}`) : null); return; }
   if (eventElement(event).closest("#architecture-ungroup-selection")) { ungroupArchitectureSelection(); return; }
   const addConstraint = eventElement(event).closest<HTMLElement>("[data-add-component-constraint]");
   if (addConstraint) addComponentConstraint(addConstraint.dataset.addComponentConstraint || "");
@@ -5001,7 +5117,7 @@ $("#architecture-add-layer").addEventListener("click", () => {
 $("#architecture-grid-btn").addEventListener("click", () => mutateArchitecture(diagram => { diagram.view.style.grid = diagram.view.style.grid === false; }, { updateSource: false }));
 $("#architecture-snap-btn").addEventListener("click", () => mutateArchitecture(diagram => { const enabled = !(diagram.view.style.snapToGrid !== false || diagram.view.style.snapToShapes !== false); diagram.view.style.snapToGrid = enabled; diagram.view.style.snapToShapes = enabled; }, { updateSource: false }));
 function downloadDiagramSvg() {
-  const diagram = activeArchitectureDiagram(); const link = document.createElement("a"); const blob = new Blob([renderSvg(diagram, { includeMetadata: true })], { type: "image/svg+xml" });
+  const diagram = activeArchitectureDiagram(); const link = document.createElement("a"); const blob = new Blob([renderSvg(diagram, { exportMode: "keynote" })], { type: "image/svg+xml" });
   link.href = URL.createObjectURL(blob); link.download = `${diagram.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "diagram"}.svg`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href));
 }
 $("#architecture-export-svg-btn").addEventListener("click", downloadDiagramSvg);

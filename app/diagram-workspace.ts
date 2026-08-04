@@ -16,7 +16,19 @@ const defaultViewStyle = () => ({
   background: "#f8fafc"
 });
 
-const RICH_TAGS = new Set(["b", "strong", "i", "em", "u", "s", "strike", "br", "p", "div", "span", "font", "ul", "ol", "li", "a"]);
+const RICH_TAGS = new Set(["b", "strong", "i", "em", "u", "s", "strike", "br", "p", "div", "span", "ul", "ol", "li", "a"]);
+const LEGACY_FONT_SIZE_PT = { 1: 7.5, 2: 8.25, 3: 9.75, 4: 11.25, 5: 13.5, 6: 18, 7: 24 };
+
+function canonicalizeLegacyRichText(html = "") {
+  return String(html).replace(/<font\b([^>]*)>/gi, (_match, rawAttributes) => {
+    const attributes = String(rawAttributes); const styles: string[] = [];
+    const color = attributes.match(/\bcolor\s*=\s*["']?(#[0-9a-f]{3,8})["']?/i)?.[1];
+    const face = attributes.match(/\bface\s*=\s*["']([^"']*)["']/i)?.[1];
+    const size = Number(attributes.match(/\bsize\s*=\s*["']?([1-7])["']?/i)?.[1]);
+    if (color) styles.push(`color:${color}`); if (face && /^[a-z0-9 ,'-]+$/i.test(face)) styles.push(`font-family:${face}`); if (size) styles.push(`font-size:${LEGACY_FONT_SIZE_PT[size]}pt`);
+    return `<span${styles.length ? ` style="${styles.join(";")}"` : ""}>`;
+  }).replace(/<\/font\s*>/gi, "</span>");
+}
 
 export function richTextPlainText(html = "") {
   return String(html).replace(/<br\s*\/?\s*>/gi, "\n").replace(/<\/(p|div|li)>/gi, "\n").replace(/<[^>]*>/g, "")
@@ -25,7 +37,7 @@ export function richTextPlainText(html = "") {
 }
 
 export function sanitizeDiagramRichText(html = "") {
-  const source = String(html).replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  const source = canonicalizeLegacyRichText(html).replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   const clean = source.replace(/<\/?([a-z0-9]+)([^>]*)>/gi, (match, rawTag, rawAttributes) => {
     const tag = String(rawTag).toLowerCase();
     if (!RICH_TAGS.has(tag)) return "";
@@ -35,14 +47,6 @@ export function sanitizeDiagramRichText(html = "") {
     if (tag === "a") {
       const href = String(rawAttributes).match(/\bhref\s*=\s*["']([^"']*)["']/i)?.[1] || "";
       if (/^(https?:|mailto:)/i.test(href)) attributes.push(`href="${href.replace(/[&"<>]/g, "")}"`, 'target="_blank"', 'rel="noopener noreferrer"');
-    }
-    if (tag === "font") {
-      const color = String(rawAttributes).match(/\bcolor\s*=\s*["']?(#[0-9a-f]{3,8})["']?/i)?.[1] || "";
-      const face = String(rawAttributes).match(/\bface\s*=\s*["']([^"']*)["']/i)?.[1] || "";
-      const size = String(rawAttributes).match(/\bsize\s*=\s*["']?([1-7])["']?/i)?.[1] || "";
-      if (color) attributes.push(`color="${color}"`);
-      if (/^[a-z0-9 ,'-]+$/i.test(face)) attributes.push(`face="${face}"`);
-      if (size) attributes.push(`size="${size}"`);
     }
     const style = String(rawAttributes).match(/\bstyle\s*=\s*["']([^"']*)["']/i)?.[1] || "";
     const safeStyle = style.split(";").map(rule => rule.trim()).filter(rule => /^(color:\s*#[0-9a-f]{3,8}|font-family:\s*[a-z0-9 ,'-]+|font-size:\s*\d+(?:\.\d+)?(?:px|pt)|text-align:\s*(?:left|center|right)|font-weight:\s*(?:normal|bold|[1-9]00)|font-style:\s*(?:normal|italic)|text-decoration:\s*(?:none|underline|line-through))$/i.test(rule)).join("; ");
@@ -87,12 +91,15 @@ export function normalizeDiagram(diagram) {
   diagram.id ||= crypto.randomUUID();
   diagram.type = COMPATIBLE_DIAGRAM_TYPES.includes(diagram.type) ? diagram.type : "component";
   diagram.name = String(diagram.name || "Untitled diagram").trim();
+  diagram.nameRichText = sanitizeDiagramRichText(diagram.nameRichText?.html || diagram.name);
+  diagram.name = diagram.nameRichText.plainText || "Untitled diagram";
   diagram.elements ??= [];
   diagram.relationships ??= [];
   diagram.modelElementIds ??= diagram.elements.map(element => element.id);
   diagram.layers = Array.isArray(diagram.layers) && diagram.layers.length
     ? diagram.layers
     : [{ id: DEFAULT_LAYER_ID, name: "Main", visible: true, locked: false }];
+  diagram.layers.forEach(layer => { layer.nameRichText = sanitizeDiagramRichText(layer.nameRichText?.html || layer.name || "Layer"); layer.name = layer.nameRichText.plainText || "Layer"; });
   diagram.activeLayerId = diagram.layers.some(layer => layer.id === diagram.activeLayerId) ? diagram.activeLayerId : diagram.layers[0].id;
   diagram.view ??= { viewport: { x: 0, y: 0, zoom: 1 }, style: {}, nodes: {}, edges: {} };
   diagram.view.viewport ??= { x: 0, y: 0, zoom: 1 };
@@ -122,13 +129,24 @@ export function normalizeDiagram(diagram) {
     };
     const fallback = element.kind === "text" ? (element.properties?.body || element.name || "") : (element.name || "");
     element.richText = sanitizeDiagramRichText(element.richText?.html || fallback);
+    element.stereotypeRichText = sanitizeDiagramRichText(element.stereotypeRichText?.html || element.stereotype || "");
+    element.stereotype = element.stereotypeRichText.plainText;
     element.documentationRichText = sanitizeDiagramRichText(element.documentationRichText?.html || element.properties?.documentation || element.properties?.body || "");
+    element.properties ||= {};
+    element.name = element.richText.plainText || (element.kind === "text" ? "Text" : "Element");
+    element.properties.documentation = element.documentationRichText.plainText;
+    if (element.properties.body || element.documentationRichText.plainText) element.properties.body = element.documentationRichText.plainText;
+    element.properties.attributesRichText = (element.properties.attributes || []).map((value, index) => sanitizeDiagramRichText(element.properties.attributesRichText?.[index]?.html || value));
+    element.properties.operationsRichText = (element.properties.operations || []).map((value, index) => sanitizeDiagramRichText(element.properties.operationsRichText?.[index]?.html || value));
+    element.properties.attributes = element.properties.attributesRichText.map(value => value.plainText);
+    element.properties.operations = element.properties.operationsRichText.map(value => value.plainText);
     (element.properties?.constraints || []).forEach(constraint => {
       constraint.nameRichText = sanitizeDiagramRichText(constraint.nameRichText?.html || constraint.name || "");
       constraint.messageRichText = sanitizeDiagramRichText(constraint.messageRichText?.html || constraint.message || "");
+      constraint.name = constraint.nameRichText.plainText;
+      constraint.message = constraint.messageRichText.plainText;
     });
     if (element.kind === "text") {
-      element.name = element.richText.plainText || "Text";
       element.properties ||= {}; element.properties.body = element.richText.plainText;
       if (!element.view.style.fill || element.view.style.fill === "#ffffff") element.view.style.fill = "transparent";
       if (!element.view.style.stroke || element.view.style.stroke === "#233044") element.view.style.stroke = "transparent";
@@ -146,11 +164,10 @@ export function normalizeDiagram(diagram) {
   diagram.elements.filter(element => element.kind === "package").forEach(element => {
     element.properties ||= {}; element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id);
   });
-  diagram.groups = (Array.isArray(diagram.groups) ? diagram.groups : []).map(group => ({
-    id: String(group?.id || crypto.randomUUID()),
-    name: String(group?.name || "Group"),
-    memberIds: [...new Set((Array.isArray(group?.memberIds) ? group.memberIds : []).filter(id => elementIds.has(id)))]
-  })).filter(group => group.memberIds.length > 1);
+  diagram.groups = (Array.isArray(diagram.groups) ? diagram.groups : []).map(group => {
+    const nameRichText = sanitizeDiagramRichText(group?.nameRichText?.html || group?.name || "Group");
+    return { id: String(group?.id || crypto.randomUUID()), name: nameRichText.plainText || "Group", nameRichText, memberIds: [...new Set((Array.isArray(group?.memberIds) ? group.memberIds : []).filter(id => elementIds.has(id)))] };
+  }).filter(group => group.memberIds.length > 1);
   diagram.relationships.forEach(relationship => {
     relationship.layerId ||= DEFAULT_LAYER_ID;
     relationship.route ??= { points: [], labelOffset: { x: 0, y: -8 }, sourceSide: "", targetSide: "" };
@@ -161,7 +178,7 @@ export function normalizeDiagram(diagram) {
     relationship.route.targetAnchor ??= relationship.route.targetSide ? { side: relationship.route.targetSide, offset: 0.5, fixed: true } : { side: "", offset: 0.5, fixed: false };
     const existingStyle = relationship.style || {};
     const legacyAutomaticMarkers = existingStyle.startMarker === "none" && existingStyle.endMarker === "auto";
-    relationship.style = { ...relationshipStylePreset(relationship.kind), width: 2, color: "#3c4658", rounded: true, ...existingStyle };
+    relationship.style = { ...relationshipStylePreset(relationship.kind), width: 2, color: "#3c4658", rounded: true, jump: "arc", ...existingStyle };
     relationship.richText = sanitizeDiagramRichText(relationship.richText?.html || relationship.label || "");
     relationship.label = relationship.richText.plainText;
     // Earlier workspaces stored a universal none/auto pair. Treat that pair as
