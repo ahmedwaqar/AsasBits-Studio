@@ -1,6 +1,8 @@
-# AsasBits Studio
+# AsasBits Studio App
 
-AsasBits Studio is a browser-based engineering workspace for developing traceable safety cases for cobots, autonomous mobile robots, automotive systems, and other critical systems.
+[AsasBits Studio](https://github.com/ahmedwaqar/AsasBits-Studio) is an open-source, browser-based safety engineering and systems engineering app for developing traceable safety cases for cobots, autonomous mobile robots, automotive systems, and other critical systems.
+
+The AsasBits Studio App combines visual UML architecture modeling with HARA, FMEA, FMEDA, fault-tree analysis, safety requirements, verification evidence, and lifecycle assurance in one local-first workspace.
 
 It keeps architecture, operational context, hazards, risk and integrity assessments, FMEA/FMEDA records, fault trees, safety requirements, verification evidence, and lifecycle decisions together in one project. The included example cobot-cell project makes the workflow visible immediately after startup.
 
