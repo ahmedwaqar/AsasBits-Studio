@@ -138,45 +138,6 @@
         </section>
       </section>
 
-      <section class="view" id="training-view">
-        <div class="catalog-intro">
-          <div><p class="eyebrow">Safety training</p><h2>Interactive workflow</h2><p>Practice a generic safety-expert workflow for architecture, hazard analysis, requirements, and assurance. Use the action buttons to jump directly to review exercises.</p></div>
-          <div class="training-summary-grid">
-            <div class="training-summary-card"><strong id="training-component-count">0</strong><span>architecture components</span></div>
-            <div class="training-summary-card"><strong id="training-hazard-count">0</strong><span>hazards catalogued</span></div>
-            <div class="training-summary-card"><strong id="training-requirement-count">0</strong><span>safety requirements</span></div>
-            <div class="training-summary-card"><strong id="training-fmea-count">0</strong><span>FMEA rows</span></div>
-          </div>
-        </div>
-        <div class="training-step-grid">
-          <article class="card training-step">
-            <div class="card-header"><div><p class="eyebrow">Step 1</p><h3>Confirm system scope</h3></div></div>
-            <p>Review the component architecture and ensure the system boundary, interfaces, and safety-critical functions are captured correctly.</p>
-            <button class="button secondary" data-go="architecture">Open architecture →</button>
-          </article>
-          <article class="card training-step">
-            <div class="card-header"><div><p class="eyebrow">Step 2</p><h3>Identify hazards</h3></div></div>
-            <p>Catalog operational situations and system-level hazards that could cause harm, then link them to affected components.</p>
-            <button class="button secondary" data-go="hazards">Open hazard catalogue →</button>
-          </article>
-          <article class="card training-step">
-            <div class="card-header"><div><p class="eyebrow">Step 3</p><h3>Capture requirements</h3></div></div>
-            <p>Translate hazards and failure modes into safety requirements with clear acceptance criteria and traceability.</p>
-            <button class="button secondary" data-go="requirements">Open requirements →</button>
-          </article>
-          <article class="card training-step">
-            <div class="card-header"><div><p class="eyebrow">Step 4</p><h3>Analyze failure modes</h3></div></div>
-            <p>Use FMEA, FMEDA, and fault-tree analysis to evaluate root causes, cutsets, and mitigation effectiveness.</p>
-            <button class="button secondary" data-go="fault-tree">Open fault tree →</button>
-          </article>
-          <article class="card training-step">
-            <div class="card-header"><div><p class="eyebrow">Step 5</p><h3>Validate lifecycle evidence</h3></div></div>
-            <p>Review evidence, test records, and safety-case claims to complete the assurance story for a release-ready assessment.</p>
-            <button class="button secondary" data-go="assurance">Open lifecycle assurance →</button>
-          </article>
-        </div>
-      </section>
-
       <section class="view" id="notepad-view">
         <div class="catalog-intro">
           <div><p class="eyebrow">Engineering notes</p><h2>Live capture</h2><p>Record design reasoning, calculations, figures, links, and stakeholder input before promoting mature findings into controlled analyses.</p></div>
@@ -759,11 +720,12 @@
 
     <dialog id="workflow-phase-dialog" class="workflow-dialog">
       <form method="dialog" id="workflow-phase-form" class="workflow-form">
-        <div class="dialog-header"><div><p class="eyebrow">Workflow structure</p><h2>Add engineering phase</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <div class="dialog-header"><div><p class="eyebrow">Workflow structure</p><h2 id="workflow-phase-title">Add engineering phase</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <input type="hidden" name="id" />
         <p class="workflow-form-intro">Create a phase that groups related engineering activities around a clear lifecycle purpose.</p>
         <div class="form-grid">
           <label><span>Phase name</span><input name="name" required placeholder="e.g. Concept design" /></label>
-          <label><span>Purpose</span><textarea name="purpose" required placeholder="What should this phase establish?"></textarea></label>
+          <label class="workflow-rich-field"><span>Purpose</span><input type="hidden" name="purpose" /><div class="workflow-rich-editor" data-rich-name="purpose" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="What should this phase establish?"></div></label>
         </div>
         <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Add phase</button></div>
       </form>
@@ -783,14 +745,14 @@
               <label><span>Status</span><select name="status"><option>Not started</option><option>In progress</option><option>Complete</option></select></label>
               <label><span>Predecessor gate</span><select name="predecessor"><option value="">No predecessor</option></select></label>
               <label class="wide"><span>Activity</span><input name="title" required placeholder="e.g. Define system boundary" /></label>
-              <label class="wide"><span>Objective</span><textarea name="objective" required placeholder="What engineering decision or result should this activity produce?"></textarea></label>
+              <label class="wide workflow-rich-field"><span>Objective</span><input type="hidden" name="objective" /><div class="workflow-rich-editor" data-rich-name="objective" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="What engineering decision or result should this activity produce?"></div></label>
             </div>
           </section>
           <section class="workflow-form-section workflow-form-flow">
             <div class="workflow-form-section-heading"><span>2</span><div><h3>Inputs and deliverables</h3><p>Show what the task needs and what downstream work can expect from it.</p></div></div>
             <div class="form-grid">
-              <label><span>Inputs</span><textarea name="inputs" placeholder="Models, stakeholder needs, assumptions, prior decisions"></textarea></label>
-              <label><span>Outputs</span><textarea name="outputs" placeholder="Architecture, decision record, requirements, calculations"></textarea></label>
+              <label class="workflow-rich-field"><span>Inputs</span><input type="hidden" name="inputs" /><div class="workflow-rich-editor" data-rich-name="inputs" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Models, stakeholder needs, assumptions, prior decisions"></div></label>
+              <label class="workflow-rich-field"><span>Outputs</span><input type="hidden" name="outputs" /><div class="workflow-rich-editor" data-rich-name="outputs" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Architecture, decision record, requirements, calculations"></div></label>
             </div>
           </section>
           <section class="workflow-form-section workflow-form-assurance">
@@ -798,9 +760,9 @@
             <div class="form-grid">
               <label><span>Linked analysis</span><select name="analysis"><option value="">No linked analysis</option><option value="architecture">Architecture</option><option value="situations">Operational situations</option><option value="hazards">Hazard catalogue</option><option value="hara">HARA</option><option value="sil">SIL assessment</option><option value="fmea">FMEA</option><option value="fmeda">FMEDA</option><option value="fault-tree">Fault tree analysis</option><option value="quantitative">Quantitative safety</option><option value="requirements">Safety requirements</option><option value="assurance">Lifecycle assurance</option></select></label>
               <label><span>Standard or assurance objective</span><input name="standardReference" placeholder="e.g. IEC 61508-1 clause 7.1" /></label>
-              <label class="wide"><span>Safety checkpoint</span><textarea name="safetyCheckpoint" placeholder="What safety question must be considered at this point?"></textarea></label>
-              <label class="wide"><span>Completion criteria</span><textarea name="completionCriteria" placeholder="Conditions required before this activity is complete"></textarea></label>
-              <label class="wide"><span>Evidence</span><textarea name="evidence" placeholder="Review record, test report, model, calculation, or decision rationale"></textarea></label>
+              <label class="wide workflow-rich-field"><span>Safety checkpoint</span><input type="hidden" name="safetyCheckpoint" /><div class="workflow-rich-editor" data-rich-name="safetyCheckpoint" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="What safety question must be considered at this point?"></div></label>
+              <label class="wide workflow-rich-field"><span>Completion criteria</span><input type="hidden" name="completionCriteria" /><div class="workflow-rich-editor" data-rich-name="completionCriteria" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Conditions required before this activity is complete"></div></label>
+              <label class="wide workflow-rich-field"><span>Evidence</span><input type="hidden" name="evidence" /><div class="workflow-rich-editor" data-rich-name="evidence" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Review record, test report, model, calculation, or decision rationale"></div></label>
             </div>
           </section>
         </div>
@@ -810,13 +772,31 @@
 
     <dialog id="stage-tools-dialog" class="professional-dialog">
       <form method="dialog" id="stage-tools-form">
-        <div class="dialog-header"><div><p class="eyebrow">Project Stage navigation</p><h2 id="stage-tools-title">Stage tools</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <div class="dialog-header"><div><p class="eyebrow">Project phase navigation</p><h2 id="stage-tools-title">Phase features</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
         <input type="hidden" name="phaseId" />
-        <p class="dialog-copy">Choose tools from All tools and arrange their shortcuts in this Project Stage. Every tool remains available in All tools.</p>
+        <p class="dialog-copy">Choose feature instances and arrange their shortcuts in this phase. Every retained instance remains available in All features.</p>
         <div id="stage-tools-list" class="stage-tools-list"></div>
-        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save stage tools</button></div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary" value="default">Save phase features</button></div>
       </form>
     </dialog>
+
+    <dialog id="feature-instance-dialog" class="professional-dialog">
+      <form id="feature-instance-form">
+        <div class="dialog-header"><div><p class="eyebrow">Feature instance</p><h2 id="feature-instance-title">Add feature</h2><p class="dialog-copy" id="feature-instance-copy"></p></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <input type="hidden" name="featureId" /><input type="hidden" name="instanceId" />
+        <div class="form-grid"><label class="wide"><span>Instance name</span><input name="name" required maxlength="100" /></label><label class="wide" id="feature-source-field"><span>Data source</span><select name="sourceId"></select></label></div>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Save feature</button></div>
+      </form>
+    </dialog>
+    <dialog id="structure-delete-dialog" class="professional-dialog">
+      <form id="structure-delete-form">
+        <div class="dialog-header"><div><p class="eyebrow">Project structure</p><h2 id="structure-delete-title">Remove project structure</h2><p class="dialog-copy" id="structure-delete-copy"></p></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
+        <div id="structure-delete-impact" class="management-list"></div>
+        <label id="structure-delete-data-option"><input type="checkbox" name="deleteData" /> Permanently delete feature data that becomes unplaced</label>
+        <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button danger">Confirm removal</button></div>
+      </form>
+    </dialog>
+    <dialog id="workflow-link-dialog" class="professional-dialog"><form id="workflow-link-form"><div class="dialog-header"><div><p class="eyebrow">Rich text</p><h2>Add link</h2><p class="dialog-copy">Use an HTTPS address or an email link.</p></div><button class="dialog-close" type="button" data-close-dialog>×</button></div><label><span>Link URL</span><input name="href" type="url" required placeholder="https://example.com" /></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Add link</button></div></form></dialog>
 
     <dialog id="hara-template-dialog" class="professional-dialog">
       <form method="dialog" id="hara-template-form">
@@ -939,7 +919,7 @@
     <dialog id="new-project-dialog" class="professional-dialog">
       <form id="new-project-form">
         <div class="dialog-header"><div><p class="eyebrow">New project</p><h2>Create an engineering workspace</h2><p class="dialog-copy">Provide the project identity, choose starter content, then select how it is stored.</p></div><button class="dialog-close" type="button" data-close-dialog>×</button></div>
-        <div class="wizard-steps"><span class="active">1 · Identity</span><span>2 · Template</span><span>3 · Storage</span></div>
+        <div class="wizard-steps"><span class="active">1 · Identity</span><span>2 · Template</span><span>3 · Structure</span><span>4 · Storage</span></div>
         <div class="form-grid">
           <label class="wide"><span>Project name</span><input name="name" required maxlength="100" placeholder="Required" /></label>
           <label class="wide"><span>Description</span><textarea name="description" required maxlength="500" placeholder="Describe the project scope and intended outcome"></textarea></label>
@@ -953,6 +933,7 @@
             <label><input type="radio" name="templateId" value="railway" /><strong>Railway</strong><small>RAMS-focused starter</small></label>
             <label><input type="radio" name="templateId" value="import" /><strong>Import</strong><small>Open a portable project file</small></label>
           </fieldset>
+          <fieldset class="wide project-structure-builder"><legend>Project structure</legend><p class="dialog-copy">Customize the ordered phases and choose the features that belong in each phase.</p><div id="new-project-phases"></div><button class="button secondary small" id="new-project-add-phase" type="button">Add phase</button></fieldset>
           <fieldset class="wide storage-picker"><legend>Storage</legend>
             <label><input type="radio" name="storage" value="browser" checked /><strong>This browser</strong><small>Available offline on this device</small></label>
             <label><input type="radio" name="storage" value="folder" /><strong>Project folder</strong><small>Chrome or Edge folder access</small></label>
