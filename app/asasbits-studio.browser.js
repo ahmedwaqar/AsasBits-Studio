@@ -3781,11 +3781,27 @@ var TAB_WORKSPACES_KEY = "asasbits-open-workspaces-v1";
 var LEGACY_TAB_WORKSPACES_KEY = "praxis-open-workspaces-v1";
 var PROJECT_FORMAT = "asasbits-studio-workspace";
 var LEGACY_PROJECT_FORMATS = ["praxis-studio-workspace", "safeguard-safety-workspace"];
-var PROJECT_VERSION = 1;
+var PROJECT_VERSION = 2;
 var DIRECTORY_HANDLE_DB = "asasbits-directory-handles";
 var DIRECTORY_HANDLE_STORE = "project-directories";
 var NAV_COLLAPSED_KEY = "asasbits-navigation-collapsed-v1";
 var GUIDE_PROGRESS_KEY = "asasbits-guide-progress-v1";
+var ASSIGNABLE_FEATURE_IDS = ["notepad", "architecture", "situations", "hazards", "sil", "quantitative", "fmeda", "fault-tree", "hara", "fmea", "requirements", "assurance"];
+var OWNED_FEATURE_IDS = new Set(["notepad", "sil", "quantitative", "fmeda", "fault-tree", "hara", "fmea"]);
+var FEATURE_DEFAULT_NAMES = {
+  notepad: "Engineering notes",
+  architecture: "System architecture",
+  situations: "Operational situations",
+  hazards: "Hazard catalogue",
+  sil: "SIL assessment",
+  quantitative: "Quantitative safety",
+  fmeda: "FMEDA",
+  "fault-tree": "Fault tree analysis",
+  hara: "HARA",
+  fmea: "FMEA",
+  requirements: "Safety requirements",
+  assurance: "Lifecycle assurance"
+};
 var directoryHandles = new Map;
 var PROJECT_STATUSES = ["Planning", "Active", "On hold", "Complete"];
 var RELATIONSHIP_LABELS = {
@@ -3862,7 +3878,6 @@ function engineeringWorkflowTemplate() {
   return {
     phases,
     activities: [
-      activity(0, "Define system purpose and boundary", "Agree what the system must achieve, what is inside its boundary, and which lifecycle stages are in scope.", "Could an omitted interface, operating mode, person, or lifecycle activity introduce unacceptable risk?", "architecture", "System purpose, boundary, interfaces, stakeholders, and lifecycle scope are reviewed."),
       activity(1, "Identify operating situations and hazards", "Explore normal operation, degraded modes, foreseeable misuse, maintenance, and environmental conditions.", "Which combinations of system behavior and operating context could cause harm?", "hazards", "Relevant operating situations and hazards are recorded with supporting assumptions."),
       activity(2, "Select risk-reduction architecture", "Compare design alternatives and allocate safety functions before detailed implementation.", "Can the hazard be eliminated by design? Are safety mechanisms independent and capable of reaching a safe state?", "fmea", "Architecture decisions address identified hazards and record rejected alternatives."),
       activity(3, "Derive verifiable requirements", "Translate design decisions and risk controls into allocated, testable requirements.", "Does every risk control have measurable behavior, timing, integrity, and verification criteria?", "requirements", "Requirements trace to hazards, architecture, and planned verification evidence."),
@@ -4078,6 +4093,7 @@ function blankWorkspace() {
     faultTree: { dsl: defaultFaultTreeDsl(), activeLayer: "All", layerCount: 3 },
     notepad: { html: "", brainstormType: "fmea", brainstormRows: [] },
     workflow: engineeringWorkflowTemplate(),
+    featureInstances: [],
     customColumns: [],
     fmea: [],
     assurance: { tests: [], testCaseFields: [], testResultFields: [], evidence: [], deviations: [], changes: [], baselines: [], reviews: [], interfaces: [], ram: [], claims: [], audit: [] }
@@ -4095,6 +4111,9 @@ var editedTestSteps = [];
 var activeTestFieldScope = "case";
 var activeTestRunStartedAt = "";
 var editedStageToolIds = [];
+var newProjectStructure = [];
+var pendingStructureDeletion = null;
+var pendingWorkflowLink = null;
 var faultTreeZoom = 1;
 var faultTreeSearch = "";
 var faultTreeCutSetLimit = 25;
@@ -4145,6 +4164,109 @@ var itemBy = (group, id2) => state[group].find((item) => item.id === id2);
 var rpn = (row) => Number(row.severity) * Number(row.occurrence) * Number(row.detection);
 var riskClass = (score) => score >= 100 ? "high" : score >= 40 ? "medium" : "low";
 var asilClass = (asil) => `asil-${asil.replace("ASIL ", "").toLowerCase()}`;
+function richTextValue(value) {
+  const source = typeof value === "object" && value ? value.html || value.plainText || "" : String(value || "");
+  const escapeText = (text) => String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
+  const html = sanitizeWorkflowRichHtml(/<\/?[a-z][\s\S]*>/i.test(source) ? source : source.split(/\n{2,}/).map((part) => `<p>${escapeText(part).replace(/\n/g, "<br>")}</p>`).join(""));
+  const body = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body;
+  return { html, plainText: String(body.textContent || "").replace(/\s+/g, " ").trim() };
+}
+function richPlain(value) {
+  return richTextValue(value).plainText;
+}
+function richHtml(value) {
+  return richTextValue(value).html;
+}
+function ownedFeatureData(workspace, featureId) {
+  const values = {
+    notepad: () => structuredClone(workspace.notepad),
+    sil: () => structuredClone(workspace.silAssessments),
+    quantitative: () => structuredClone(workspace.quantitative),
+    fmeda: () => structuredClone(workspace.fmeda),
+    "fault-tree": () => structuredClone(workspace.faultTree),
+    hara: () => ({ rows: structuredClone(workspace.hara), safetyGoals: structuredClone(workspace.safetyGoals), template: structuredClone(workspace.haraTemplate || { fields: [] }) }),
+    fmea: () => ({ rows: structuredClone(workspace.fmea), customColumns: structuredClone(workspace.customColumns) })
+  };
+  return values[featureId]?.();
+}
+function applyOwnedFeatureData(workspace, featureId, data) {
+  if (featureId === "notepad")
+    workspace.notepad = structuredClone(data);
+  if (featureId === "sil")
+    workspace.silAssessments = structuredClone(data);
+  if (featureId === "quantitative")
+    workspace.quantitative = structuredClone(data);
+  if (featureId === "fmeda")
+    workspace.fmeda = structuredClone(data);
+  if (featureId === "fault-tree")
+    workspace.faultTree = structuredClone(data);
+  if (featureId === "hara") {
+    workspace.hara = structuredClone(data.rows || []);
+    workspace.safetyGoals = structuredClone(data.safetyGoals || []);
+    workspace.haraTemplate = structuredClone(data.template || { fields: [] });
+  }
+  if (featureId === "fmea") {
+    workspace.fmea = structuredClone(data.rows || []);
+    workspace.customColumns = structuredClone(data.customColumns || []);
+  }
+}
+function featureInstanceById(id2, workspace = state) {
+  return workspace.featureInstances?.find((instance) => instance.id === id2);
+}
+function activeFeatureInstance(featureId, workspace = state) {
+  const activeId = workspace.workflow?.activeFeatureInstanceIds?.[featureId];
+  return featureInstanceById(activeId, workspace) || workspace.featureInstances?.find((instance) => instance.featureId === featureId);
+}
+function syncActiveFeatureInstances(workspace = state) {
+  if (!workspace?.featureInstances)
+    return;
+  for (const featureId of OWNED_FEATURE_IDS) {
+    const instance = activeFeatureInstance(featureId, workspace);
+    if (instance)
+      instance.data = ownedFeatureData(workspace, featureId);
+  }
+}
+function activateFeatureInstance(instanceId) {
+  const instance = featureInstanceById(instanceId);
+  if (!instance)
+    return null;
+  syncActiveFeatureInstances();
+  state.workflow.activeFeatureInstanceIds[instance.featureId] = instance.id;
+  if (instance.storageMode === "owned")
+    applyOwnedFeatureData(state, instance.featureId, instance.data);
+  return instance;
+}
+function phaseForFeatureInstance(instanceId, preferredPhaseId = "") {
+  return state.workflow.phases.find((phase) => phase.id === preferredPhaseId && phase.featureInstanceIds?.includes(instanceId)) || state.workflow.phases.find((phase) => phase.featureInstanceIds?.includes(instanceId));
+}
+var RECENT_FEATURE_LIMIT = 8;
+function recordFeatureVisit(instance, phaseId = "") {
+  if (!instance)
+    return;
+  const recent = Array.isArray(state.workflow.recentFeatures) ? state.workflow.recentFeatures : [];
+  const prior = recent.find((item) => item.featureInstanceId === instance.id);
+  const phase = phaseForFeatureInstance(instance.id, phaseId || prior?.phaseId || "");
+  state.workflow.recentFeatures = [{ featureInstanceId: instance.id, phaseId: phase?.id || "", lastVisitedAt: new Date().toISOString(), visitCount: Math.max(0, Number(prior?.visitCount) || 0) + 1 }, ...recent.filter((item) => item.featureInstanceId !== instance.id)].slice(0, RECENT_FEATURE_LIMIT);
+  persistState();
+}
+function recentFeatureTargets(limit = 5) {
+  return (state.workflow?.recentFeatures || []).map((entry) => {
+    const instance = featureInstanceById(entry.featureInstanceId);
+    if (!instance)
+      return null;
+    return { entry, instance, phase: phaseForFeatureInstance(instance.id, entry.phaseId) || null };
+  }).filter(Boolean).slice(0, limit);
+}
+function reconcileDeletedFeatureInstances(deletedIds) {
+  for (const featureId of OWNED_FEATURE_IDS) {
+    if (!deletedIds.includes(state.workflow.activeFeatureInstanceIds[featureId]))
+      continue;
+    const replacement = state.featureInstances.find((instance) => instance.featureId === featureId && !deletedIds.includes(instance.id));
+    state.workflow.activeFeatureInstanceIds[featureId] = replacement?.id || "";
+    if (replacement)
+      applyOwnedFeatureData(state, featureId, replacement.data);
+  }
+}
 function migrateWorkspace(workspace, defaults = blankWorkspace()) {
   const needsLegacyArchitectureMigration = !workspace.architecture?.diagrams?.length;
   for (const [key, value] of Object.entries(defaults))
@@ -4196,14 +4318,48 @@ function migrateWorkspace(workspace, defaults = blankWorkspace()) {
     hazard.residualRisk ??= "";
     hazard.closureEvidence ??= "";
   });
+  const legacyFeatureModel = !Array.isArray(workspace.featureInstances);
+  workspace.featureInstances = legacyFeatureModel ? [] : workspace.featureInstances;
+  for (const featureId of legacyFeatureModel ? ASSIGNABLE_FEATURE_IDS : []) {
+    if (!workspace.featureInstances.some((instance) => instance.featureId === featureId)) {
+      workspace.featureInstances.push({ id: crypto.randomUUID(), featureId, name: FEATURE_DEFAULT_NAMES[featureId], storageMode: OWNED_FEATURE_IDS.has(featureId) ? "owned" : "shared", ...OWNED_FEATURE_IDS.has(featureId) ? { data: ownedFeatureData(workspace, featureId) } : {} });
+    }
+  }
+  workspace.workflow.activeFeatureInstanceIds ||= {};
+  for (const featureId of ASSIGNABLE_FEATURE_IDS)
+    workspace.workflow.activeFeatureInstanceIds[featureId] ||= workspace.featureInstances.find((instance) => instance.featureId === featureId)?.id;
   const assignedTools = new Set;
   workspace.workflow.phases.forEach((phase) => {
     if (!Array.isArray(phase.toolIds)) {
       phase.toolIds = workspace.workflow.activities.filter((activity) => activity.phaseId === phase.id).map((activity) => activity.analysis).filter(Boolean).filter((toolId) => !assignedTools.has(toolId) && assignedTools.add(toolId));
     }
     phase.toolIds = [...new Set(phase.toolIds.filter((toolId) => typeof toolId === "string"))];
+    if (!Array.isArray(phase.featureInstanceIds))
+      phase.featureInstanceIds = phase.toolIds.map((toolId) => workspace.featureInstances.find((instance) => instance.featureId === toolId)?.id).filter(Boolean);
+    phase.featureInstanceIds = [...new Set(phase.featureInstanceIds.filter((id2) => workspace.featureInstances.some((instance) => instance.id === id2)))];
+    delete phase.toolIds;
   });
-  workspace.workflow.activities.forEach((activity) => activity.predecessor ??= "");
+  workspace.workflow.activities.forEach((activity) => {
+    activity.predecessor ??= "";
+    for (const key of ["objective", "inputs", "outputs", "safetyCheckpoint", "completionCriteria", "evidence"])
+      activity[key] = richTextValue(activity[key]);
+  });
+  workspace.workflow.activities = workspace.workflow.activities.filter((activity) => !(activity.title === "Define system purpose and boundary" && activity.analysis === "architecture" && richPlain(activity.objective) === "Agree what the system must achieve, what is inside its boundary, and which lifecycle stages are in scope."));
+  const legacyRecent = workspace.workflow.lastWorked ? [{ featureInstanceId: workspace.workflow.lastWorked.featureInstanceId, phaseId: workspace.workflow.lastWorked.phaseId, lastVisitedAt: workspace.workflow.lastWorked.updatedAt, visitCount: 1 }] : [];
+  const recentIds = new Set;
+  workspace.workflow.recentFeatures = (Array.isArray(workspace.workflow.recentFeatures) ? workspace.workflow.recentFeatures : legacyRecent).filter((entry) => {
+    if (!workspace.featureInstances.some((instance) => instance.id === entry?.featureInstanceId) || recentIds.has(entry.featureInstanceId))
+      return false;
+    recentIds.add(entry.featureInstanceId);
+    return true;
+  }).map((entry) => {
+    const phase = workspace.workflow.phases.find((item) => item.id === entry.phaseId && item.featureInstanceIds?.includes(entry.featureInstanceId)) || workspace.workflow.phases.find((item) => item.featureInstanceIds?.includes(entry.featureInstanceId));
+    return { featureInstanceId: entry.featureInstanceId, phaseId: phase?.id || "", lastVisitedAt: entry.lastVisitedAt || new Date().toISOString(), visitCount: Math.max(1, Number(entry.visitCount) || 1) };
+  }).slice(0, RECENT_FEATURE_LIMIT);
+  delete workspace.workflow.lastWorked;
+  workspace.workflow.phases.forEach((phase) => {
+    phase.purpose = richTextValue(phase.purpose);
+  });
   workspace.haraTemplate ??= { fields: [] };
   workspace.haraTemplate.fields = Array.isArray(workspace.haraTemplate.fields) ? workspace.haraTemplate.fields : [];
   workspace.hara.forEach((row) => row.custom ??= {});
@@ -4311,6 +4467,8 @@ function validateWorkspaceData(data) {
     throw new Error("Workspace notepad brainstorming rows must be an array.");
   if (data.workflow !== undefined && (!data.workflow || typeof data.workflow !== "object" || !Array.isArray(data.workflow.phases) || !Array.isArray(data.workflow.activities)))
     throw new Error("Workspace workflow phases and activities must be arrays.");
+  if (data.featureInstances !== undefined && !Array.isArray(data.featureInstances))
+    throw new Error("Workspace feature instances must be an array.");
   if (data.assurance !== undefined && (!data.assurance || typeof data.assurance !== "object" || ["tests", "evidence", "deviations", "changes", "baselines", "reviews", "interfaces", "ram", "claims", "audit"].some((key) => !Array.isArray(data.assurance[key]))))
     throw new Error("Workspace lifecycle assurance fields must be arrays.");
   validateIdentifierCollection(data.components, "id", "Component identifier");
@@ -4320,6 +4478,34 @@ function validateWorkspaceData(data) {
   validateIdentifierCollection(data.safetyGoals, "id", "Safety-goal identifier");
   validateIdentifierCollection(data.hara, "eventId", "Hazardous-event identifier");
   validateIdentifierCollection(data.silAssessments, "assessmentId", "SIL-assessment identifier");
+  const featureInstanceIds = new Set;
+  (data.featureInstances || []).forEach((instance) => {
+    const id2 = requireValue(instance.id, "Feature-instance identifier");
+    if (featureInstanceIds.has(id2))
+      throw new Error(`Feature-instance identifier "${id2}" is duplicated.`);
+    featureInstanceIds.add(id2);
+  });
+  const phaseNames = new Set;
+  (data.workflow?.phases || []).forEach((phase) => {
+    const name = requireValue(phase.name, "Phase name");
+    const key = name.toLowerCase();
+    if (phaseNames.has(key))
+      throw new Error(`Phase name "${name}" is duplicated.`);
+    phaseNames.add(key);
+  });
+  (data.featureInstances || []).forEach((instance) => {
+    requireEnum(instance.featureId, "Feature type", ASSIGNABLE_FEATURE_IDS);
+    requireEnum(instance.storageMode, "Feature storage mode", ["owned", "shared"]);
+    requireValue(instance.name, "Feature instance name");
+    if (instance.storageMode === "owned" && instance.data === undefined)
+      throw new Error(`Feature instance "${instance.name}" is missing its data.`);
+    if ((data.featureInstances || []).some((other) => other !== instance && other.featureId === instance.featureId && sameIdentifier(other.name, instance.name)))
+      throw new Error(`Feature instance name "${instance.name}" is duplicated for ${instance.featureId}.`);
+  });
+  data.workflow?.phases?.forEach((phase) => {
+    if (phase.featureInstanceIds !== undefined && !Array.isArray(phase.featureInstanceIds))
+      throw new Error(`Phase "${phase.name}" feature links must be an array.`);
+  });
   if (data.assurance) {
     for (const [key, label] of [["tests", "Test"], ["evidence", "Evidence"], ["deviations", "Deviation"], ["changes", "Change"], ["baselines", "Baseline"], ["reviews", "Review"], ["interfaces", "Interface"], ["ram", "RAM objective"], ["claims", "Claim"]])
       validateIdentifierCollection(data.assurance[key], "id", `${label} identifier`);
@@ -4388,6 +4574,17 @@ function validateWorkspaceData(data) {
 function handleFormError(error) {
   alert(error.message);
 }
+function handleStructuredFormError(form, error) {
+  let message = form.querySelector(".structured-form-error");
+  if (!message) {
+    message = document.createElement("div");
+    message.className = "structured-form-error";
+    message.setAttribute("role", "alert");
+    form.querySelector(".dialog-actions")?.before(message);
+  }
+  message.textContent = error.message || "Review the highlighted information and try again.";
+  form.querySelector("input:invalid, textarea:invalid, select:invalid, [contenteditable]")?.focus();
+}
 function workspaceId() {
   return `workspace-${crypto.randomUUID()}`;
 }
@@ -4416,7 +4613,8 @@ function requestedView() {
   return featureById(view)?.id || "overview";
 }
 function activeView() {
-  return document.querySelector("#main-nav .nav-item.active")?.dataset.view || "overview";
+  const item = document.querySelector("#main-nav .nav-item.active");
+  return item?.dataset.view || item?.dataset.primaryView || item?.dataset.workflowView || "overview";
 }
 function updateBrowserLocation(workspace, view, mode = "replace") {
   if (location.protocol === "file:")
@@ -4465,6 +4663,7 @@ function refreshWorkspaceRegistry() {
   if (stored)
     workspaceRegistry = JSON.parse(stored);
   workspaceRegistry.closedWorkspaces ??= [];
+  workspaceRegistry.version = PROJECT_VERSION;
   workspaceRegistry.archivedWorkspaces ??= [];
   workspaceRegistry.workspaces = workspaceRegistry.workspaces.map(normalizeWorkspaceRecord);
   workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.map(normalizeWorkspaceRecord);
@@ -4473,6 +4672,7 @@ function load() {
   const storedRegistry = localStorage.getItem(WORKSPACES_KEY);
   workspaceRegistry = storedRegistry ? JSON.parse(storedRegistry) : { version: PROJECT_VERSION, workspaces: [], closedWorkspaces: [], archivedWorkspaces: [] };
   workspaceRegistry.closedWorkspaces ??= [];
+  workspaceRegistry.version = PROJECT_VERSION;
   workspaceRegistry.archivedWorkspaces ??= [];
   workspaceRegistry.workspaces = workspaceRegistry.workspaces.map(normalizeWorkspaceRecord);
   workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.map(normalizeWorkspaceRecord);
@@ -4540,6 +4740,7 @@ function persistRegistry() {
   syncRegistryToServer();
 }
 function persistState() {
+  syncActiveFeatureInstances();
   const activeId = activeWorkspaceId();
   refreshWorkspaceRegistry();
   const workspace = workspaceRegistry.workspaces.find((item) => item.id === activeId);
@@ -4552,6 +4753,7 @@ function persistState() {
 }
 function save() {
   invalidateArchitectureVerification();
+  state = migrateWorkspace(state);
   persistState();
   renderAll();
 }
@@ -4681,7 +4883,46 @@ function openNewProjectWizard() {
   form.querySelector("[name=status]").value = "Planning";
   form.querySelector("[name=templateId][value=blank]").checked = true;
   form.querySelector("[name=storage][value=browser]").checked = true;
+  loadNewProjectStructure("blank");
   $("#new-project-dialog").showModal();
+}
+function loadNewProjectStructure(templateId) {
+  if (templateId === "blank" || templateId === "import")
+    newProjectStructure = [{ id: crypto.randomUUID(), originalId: "", name: "Project work", purpose: "Organize the engineering work selected for this project.", featureIds: [] }];
+  else {
+    const template = templateWorkspace(templateId);
+    newProjectStructure = template.workflow.phases.map((phase) => ({ id: crypto.randomUUID(), originalId: phase.id, name: phase.name, purpose: richPlain(phase.purpose), featureIds: (phase.featureInstanceIds || []).map((id2) => featureInstanceById(id2, template)?.featureId).filter(Boolean) }));
+  }
+  renderNewProjectStructure();
+}
+function renderNewProjectStructure() {
+  $("#new-project-phases").innerHTML = newProjectStructure.map((phase, index) => `<article class="project-phase-editor" data-new-project-phase="${phase.id}"><div class="project-phase-editor-heading"><strong>Phase ${index + 1}</strong><div><button class="mini-btn" type="button" data-new-phase-move="-1" title="Move up" ${index === 0 ? "disabled" : ""}>↑</button><button class="mini-btn" type="button" data-new-phase-move="1" title="Move down" ${index === newProjectStructure.length - 1 ? "disabled" : ""}>↓</button><button class="mini-btn" type="button" data-new-phase-delete title="Remove phase">×</button></div></div><div class="form-grid"><label><span>Phase name</span><input data-new-phase-field="name" value="${esc2(phase.name)}" required /></label><label><span>Purpose</span><textarea data-new-phase-field="purpose" required>${esc2(phase.purpose)}</textarea></label></div><div class="project-feature-picker">${ASSIGNABLE_FEATURE_IDS.map((id2) => `<label><input type="checkbox" data-new-phase-feature="${id2}" ${phase.featureIds.includes(id2) ? "checked" : ""}/><span>${featureById(id2)?.icon}</span>${esc2(FEATURE_DEFAULT_NAMES[id2])}</label>`).join("")}</div></article>`).join("") || '<div class="workflow-empty"><strong>No phases yet</strong><p>Add a phase to organize project features.</p></div>';
+}
+function applyNewProjectStructure(workspace) {
+  const names = new Set;
+  newProjectStructure.forEach((phase) => {
+    const name = requireValue(phase.name, "Phase name");
+    const key = name.toLowerCase();
+    if (names.has(key))
+      throw new Error(`Phase name "${name}" is duplicated.`);
+    names.add(key);
+    requireValue(phase.purpose, `Purpose for ${name}`);
+  });
+  const selectedFeatureIds = new Set(newProjectStructure.flatMap((phase) => phase.featureIds));
+  for (const featureId of selectedFeatureIds)
+    if (!workspace.featureInstances.some((instance) => instance.featureId === featureId))
+      workspace.featureInstances.push({ id: crypto.randomUUID(), featureId, name: FEATURE_DEFAULT_NAMES[featureId], storageMode: OWNED_FEATURE_IDS.has(featureId) ? "owned" : "shared", ...OWNED_FEATURE_IDS.has(featureId) ? { data: ownedFeatureData(workspace, featureId) } : {} });
+  workspace.featureInstances = workspace.featureInstances.filter((instance) => selectedFeatureIds.has(instance.featureId));
+  workspace.workflow.activeFeatureInstanceIds = Object.fromEntries(workspace.featureInstances.map((instance) => [instance.featureId, instance.id]));
+  const oldToNew = new Map;
+  workspace.workflow.phases = newProjectStructure.map((phase) => {
+    const id2 = crypto.randomUUID();
+    if (phase.originalId)
+      oldToNew.set(phase.originalId, id2);
+    return { id: id2, name: phase.name.trim(), purpose: richTextValue(phase.purpose), featureInstanceIds: phase.featureIds.map((featureId) => workspace.featureInstances.find((instance) => instance.featureId === featureId)?.id).filter(Boolean) };
+  });
+  workspace.workflow.activities = workspace.workflow.activities.filter((activity) => oldToNew.has(activity.phaseId)).map((activity) => ({ ...activity, phaseId: oldToNew.get(activity.phaseId) }));
+  return workspace;
 }
 async function saveWorkspaceAs() {
   if (typeof window.showDirectoryPicker !== "function")
@@ -4867,6 +5108,8 @@ function closeActiveWorkspace() {
   switchWorkspace(next.id);
 }
 function projectEnvelope(workspace = activeWorkspace()) {
+  if (workspace.id === activeWorkspaceId())
+    syncActiveFeatureInstances();
   const data = workspace.id === activeWorkspaceId() ? state : workspace.data;
   return { format: PROJECT_FORMAT, version: PROJECT_VERSION, exportedAt: new Date().toISOString(), workspace: { id: workspace.id, name: workspace.name, description: workspace.description || "", owner: workspace.owner || "", status: workspace.status || "Planning", templateId: workspace.templateId || "legacy", createdAt: workspace.createdAt, checkpoints: structuredClone(workspace.checkpoints || []), data: structuredClone(data) } };
 }
@@ -5000,7 +5243,7 @@ var GUIDE_ARTICLES = [
   { id: "assurance", category: "Feature guides", title: "Verify and assure", views: ["assurance"], html: `<p>Use Lifecycle assurance for V&amp;V execution, approved evidence, deviations, change impact, baselines, reviews, hazard closure, RAM objectives, interfaces, and safety-case claims.</p>` },
   { id: "inputs", category: "Inputs", title: "Engineering input reference", views: ["fmea", "fmeda", "quantitative", "sil"], html: `<h3>Ratings and calculations</h3><p>Severity, occurrence, and detection use integer values from <code>1</code> to <code>10</code>. Document the rating scale and apply it consistently.</p><p>Fractions, diagnostic coverage, and beta factors must be between <code>0</code> and <code>1</code>. Failure rates are finite, non-negative failures per hour; proof-test intervals are positive hours.</p><p>FMEDA symbols may use names such as <code>lambda_scanner</code>.</p>` },
   { id: "shortcuts", category: "Shortcuts", title: "Keyboard shortcuts", views: [], html: `<p><kbd>Ctrl/⌘ K</kbd> searches commands, features, and guides. <kbd>Ctrl/⌘ S</kbd> saves, <kbd>Ctrl/⌘ N</kbd> creates a project, <kbd>Ctrl/⌘ O</kbd> opens one, <kbd>F1</kbd> opens contextual help, and <kbd>Escape</kbd> closes menus.</p>` },
-  { id: "samples", category: "Samples", title: "Starter templates", views: ["training"], html: `<p>Blank, Cobot, AMR, Automotive, and Railway templates provide engineering starter content. Your project identity always remains user supplied.</p>` },
+  { id: "samples", category: "Samples", title: "Starter templates", views: ["workflow"], html: `<p>Blank, Cobot, AMR, Automotive, and Railway templates provide engineering starter content. Your project identity always remains user supplied.</p>` },
   { id: "release-notes", category: "Release notes", title: "What’s new", views: [], html: `<p>Professional project profiles, accessible menus, project templates, local checkpoints, archives, and a contextual guide center are now available.</p>` },
   { id: "maintainer", category: "About", title: "Maintain the application without AI", views: [], html: `<p>Learn the source structure, browser debugging, safe change workflow, troubleshooting, recovery, and feature development through ten guided labs.</p><p><a class="button secondary" href="docs/MAINTAINER-HANDBOOK.md" target="_blank" rel="noopener">Open maintainer handbook ↗</a></p>` },
   { id: "about", category: "About", title: "About AsasBits Studio", views: [], html: `<p><strong>Asas</strong> comes from the Arabic word <strong>أساس</strong>, meaning foundation or basis. <strong>Bits</strong> are digital building blocks. Together they express sound foundations for dependable systems. Pronounce it <strong>uh-SAAS bits</strong>.</p>` }
@@ -6599,7 +6842,7 @@ function normalizeNotepadFontSizes(root) {
 function sanitizeRichHtml(html) {
   const documentFragment = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body;
   normalizeNotepadFontSizes(documentFragment);
-  const allowedTags = new Set(["A", "B", "BLOCKQUOTE", "BR", "CODE", "EM", "FIGCAPTION", "FIGURE", "H2", "H3", "HR", "I", "IMG", "LI", "OL", "P", "PRE", "SPAN", "STRONG", "TABLE", "TBODY", "TD", "TH", "THEAD", "TR", "U", "UL"]);
+  const allowedTags = new Set(["A", "B", "BLOCKQUOTE", "BR", "CODE", "EM", "FIGCAPTION", "FIGURE", "H2", "H3", "HR", "I", "IMG", "LI", "OL", "P", "PRE", "S", "SPAN", "STRONG", "TABLE", "TBODY", "TD", "TH", "THEAD", "TR", "U", "UL"]);
   for (const element of [...documentFragment.querySelectorAll("*")]) {
     if (!allowedTags.has(element.tagName)) {
       element.replaceWith(...element.childNodes);
@@ -6615,6 +6858,19 @@ function sanitizeRichHtml(html) {
     }
   }
   return documentFragment.innerHTML;
+}
+function sanitizeWorkflowRichHtml(html) {
+  const body = new DOMParser().parseFromString(`<body>${sanitizeRichHtml(html)}</body>`, "text/html").body;
+  const allowed = new Set(["A", "B", "BR", "CODE", "EM", "H2", "H3", "I", "LI", "OL", "P", "PRE", "S", "STRONG", "TABLE", "TBODY", "TD", "TH", "THEAD", "TR", "U", "UL"]);
+  for (const element of [...body.querySelectorAll("*")]) {
+    if (!allowed.has(element.tagName))
+      element.replaceWith(...element.childNodes);
+    else
+      for (const attribute of [...element.attributes])
+        if (attribute.name !== "href" || !/^(https?:|mailto:)/i.test(attribute.value))
+          element.removeAttribute(attribute.name);
+  }
+  return body.innerHTML;
 }
 function saveNotepad() {
   clearTimeout(notepadSaveTimer);
@@ -7140,14 +7396,17 @@ function fillAssuranceForm(kind = "tests", record = {}) {
     $("#assurance-fields").querySelector("[name=id]")?.setAttribute("readonly", "");
   $("#assurance-dialog").showModal();
 }
-function showView(name, historyMode = "push") {
+function showView(name, historyMode = "push", instanceId = "", phaseId = "") {
   const feature = featureById(name) || featureById("overview");
   name = feature.id;
+  const instance = instanceId ? activateFeatureInstance(instanceId) : activeFeatureInstance(name);
+  if (instance)
+    recordFeatureVisit(instance, phaseId);
   const previous = activeView();
   $$(".view").forEach((view) => view.classList.remove("active"));
-  $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === name));
+  $$(".nav-item").forEach((item) => item.classList.toggle("active", (item.dataset.view || item.dataset.primaryView || item.dataset.workflowView) === name && (!item.dataset.featureInstance || item.dataset.featureInstance === instance?.id)));
   $(`#${name}-view`).classList.add("active");
-  $("#page-title").textContent = feature.title;
+  $("#page-title").textContent = instance && ASSIGNABLE_FEATURE_IDS.includes(name) ? instance.name : feature.title;
   $("#page-purpose").textContent = feature.purpose;
   $("#add-fmea-row-btn").hidden = name !== "fmea";
   if (historyMode && (historyMode === "replace" || previous !== name))
@@ -7192,12 +7451,6 @@ function renderMetrics() {
   ];
   $("#coverage-list").innerHTML = coverage.map(([label, value]) => `<div class="coverage-row"><div class="coverage-label"><span>${label}</span><strong>${value}%</strong></div><div class="coverage-track"><i style="width:${value}%"></i></div></div>`).join("");
   $("#overview-components").innerHTML = state.components.map((x) => `<span class="component-chip">${esc2(x.name)}</span>`).join("");
-}
-function renderTraining() {
-  $("#training-component-count").textContent = state.components.length;
-  $("#training-hazard-count").textContent = state.hazards.length;
-  $("#training-requirement-count").textContent = state.requirements.length;
-  $("#training-fmea-count").textContent = state.fmea.length;
 }
 function renderFmea() {
   const query = $("#fmea-search").value.toLowerCase();
@@ -7480,12 +7733,12 @@ function workflowGateReady(activity, visited = new Set) {
     return false;
   visited.add(activity.id);
   const predecessor = activity.predecessor ? state.workflow.activities.find((item) => item.id === activity.predecessor) : null;
-  return activity.status === "Complete" && (!predecessor || workflowGateReady(predecessor, visited)) && (!activity.safetyCheckpoint || String(activity.evidence || "").trim()) && String(activity.completionCriteria || "").trim();
+  return activity.status === "Complete" && (!predecessor || workflowGateReady(predecessor, visited)) && (!richPlain(activity.safetyCheckpoint) || richPlain(activity.evidence)) && richPlain(activity.completionCriteria);
 }
 function renderWorkflow() {
   const activities = state.workflow.activities;
   const completed = activities.filter((activity) => activity.status === "Complete").length;
-  const safetyChecks = activities.filter((activity) => String(activity.safetyCheckpoint || "").trim()).length;
+  const safetyChecks = activities.filter((activity) => richPlain(activity.safetyCheckpoint)).length;
   const ready = activities.filter((activity) => workflowGateReady(activity)).length;
   const gaps = activities.filter((activity) => activity.status === "Complete" && !workflowGateReady(activity)).length;
   $("#workflow-summary").innerHTML = [
@@ -7500,7 +7753,7 @@ function renderWorkflow() {
     const phaseActivities = activities.filter((activity) => activity.phaseId === phase.id);
     const phaseReady = phaseActivities.length && phaseActivities.every((activity) => workflowGateReady(activity));
     return `<section class="workflow-phase">
-      <div class="workflow-phase-header"><div><p class="eyebrow">Phase ${phaseIndex + 1}</p><h3>${esc2(phase.name)}</h3><p>${esc2(phase.purpose)}</p><div class="stage-tool-chips">${(phase.toolIds || []).map((id2) => featureById(id2)).filter(Boolean).map((feature) => `<button type="button" data-view="${feature.id}">${esc2(feature.shortTitle || feature.title)}</button>`).join("") || "<span>No stage tools assigned</span>"}</div></div><div class="workflow-phase-actions"><span class="status ${phaseReady ? "verified" : "draft"}">${phaseReady ? "Gate ready" : `${phaseActivities.filter((activity) => activity.status === "Complete").length}/${phaseActivities.length} complete`}</span><button class="button secondary small" type="button" data-manage-stage-tools="${phase.id}">Tools</button><button class="mini-btn" title="Delete phase" data-delete-workflow-phase="${phase.id}">×</button></div></div>
+      <div class="workflow-phase-header"><div><p class="eyebrow">Phase ${phaseIndex + 1}</p><h3>${esc2(phase.name)}</h3><div class="workflow-rich-content">${richHtml(phase.purpose)}</div><div class="stage-tool-chips">${(phase.featureInstanceIds || []).map((id2) => featureInstanceById(id2)).filter(Boolean).map((instance) => `<button type="button" data-view="${instance.featureId}" data-feature-instance="${instance.id}" data-phase-id="${phase.id}">${esc2(instance.name)}</button>`).join("") || "<span>No features assigned</span>"}</div></div><div class="workflow-phase-actions"><span class="status ${phaseActivities.length ? phaseReady ? "verified" : "draft" : (phase.featureInstanceIds || []).length ? "planned" : "draft"}">${phaseActivities.length ? phaseReady ? "Gate ready" : `${phaseActivities.filter((activity) => activity.status === "Complete").length}/${phaseActivities.length} activities complete` : `${(phase.featureInstanceIds || []).length} feature${(phase.featureInstanceIds || []).length === 1 ? "" : "s"}`}</span><button class="button secondary small" type="button" data-edit-workflow-phase="${phase.id}">Edit phase</button><button class="mini-btn" type="button" title="Move phase up" data-move-workflow-phase="${phase.id}" data-direction="-1">↑</button><button class="mini-btn" type="button" title="Move phase down" data-move-workflow-phase="${phase.id}" data-direction="1">↓</button><button class="button secondary small" type="button" data-manage-stage-tools="${phase.id}">Manage features</button><button class="mini-btn" title="Delete phase" data-delete-workflow-phase="${phase.id}">×</button></div></div>
       <div class="workflow-activity-list">${phaseActivities.length ? phaseActivities.map((activity) => {
       const ready2 = workflowGateReady(activity);
       const statusClass = activity.status === "Complete" ? "verified" : activity.status === "In progress" ? "planned" : "draft";
@@ -7509,7 +7762,7 @@ function renderWorkflow() {
           <input class="workflow-check" type="checkbox" title="Mark complete" data-toggle-workflow-activity="${activity.id}" ${activity.status === "Complete" ? "checked" : ""} />
           <div class="workflow-activity-content">
             <div class="workflow-activity-heading">
-              <div><h3>${esc2(activity.title)}</h3><div class="workflow-objective"><strong>Objective</strong><p>${esc2(activity.objective)}</p></div></div>
+              <div><h3>${esc2(activity.title)}</h3><div class="workflow-objective"><strong>Objective</strong><div class="workflow-rich-content">${richHtml(activity.objective)}</div></div></div>
               <div class="workflow-meta">
                 <span class="status ${statusClass}">${esc2(activity.status)}</span>
                 ${activity.owner ? `<span class="workflow-chip owner"><b>Owner</b>${esc2(activity.owner)}</span>` : ""}
@@ -7519,13 +7772,13 @@ function renderWorkflow() {
               </div>
             </div>
             <div class="workflow-flow">
-              <section class="workflow-data inputs"><strong>Inputs</strong><p>${esc2(activity.inputs || "No inputs recorded")}</p></section>
+              <section class="workflow-data inputs"><strong>Inputs</strong><div class="workflow-rich-content">${richHtml(activity.inputs) || "<p>No inputs recorded</p>"}</div></section>
               <span class="workflow-flow-arrow" aria-hidden="true">→</span>
-              <section class="workflow-data outputs"><strong>Outputs</strong><p>${esc2(activity.outputs || "No outputs recorded")}</p></section>
+              <section class="workflow-data outputs"><strong>Outputs</strong><div class="workflow-rich-content">${richHtml(activity.outputs) || "<p>No outputs recorded</p>"}</div></section>
             </div>
             <div class="workflow-assurance-grid">
-              <div class="workflow-checkpoint"><strong>Safety checkpoint</strong><p>${esc2(activity.safetyCheckpoint || "No checkpoint defined. Review whether this decision can affect risk.")}</p></div>
-              <div class="workflow-evidence ${activity.status === "Complete" && !ready2 ? "missing" : ""}"><strong>${ready2 ? "Gate evidence ready" : "Gate requirements"}</strong><p>${esc2(activity.evidence || activity.completionCriteria || "Add completion criteria and evidence.")}</p></div>
+              <div class="workflow-checkpoint"><strong>Safety checkpoint</strong><div class="workflow-rich-content">${richHtml(activity.safetyCheckpoint) || "<p>No checkpoint defined. Review whether this decision can affect risk.</p>"}</div></div>
+              <div class="workflow-evidence ${activity.status === "Complete" && !ready2 ? "missing" : ""}"><strong>${ready2 ? "Gate evidence ready" : "Gate requirements"}</strong><div class="workflow-rich-content">${richHtml(richPlain(activity.evidence) ? activity.evidence : activity.completionCriteria) || "<p>Add completion criteria and evidence.</p>"}</div></div>
             </div>
             <div class="workflow-row-actions">${activity.analysis ? `<button class="button secondary small" data-open-workflow-analysis="${activity.analysis}">Open ${esc2(activity.analysis)} analysis</button>` : ""}<div class="row-actions"><button class="mini-btn" title="Edit" data-edit-workflow-activity="${activity.id}">✎</button><button class="mini-btn" title="Delete" data-delete-workflow-activity="${activity.id}">×</button></div></div>
           </div>
@@ -8113,7 +8366,6 @@ function focusSimulationSource(line, modelId = "") {
 }
 var FEATURES = [
   { id: "overview", title: "Project overview", shortTitle: "Overview", icon: "⌂", purpose: "Understand project readiness and continue the most important engineering work.", render: renderMetrics },
-  { id: "training", title: "Guided safety workflow", shortTitle: "Guided workflow", icon: "★", purpose: "Practice the connected activities used to develop and assure a dependable system.", render: renderTraining },
   { id: "notepad", title: "Engineering notes", icon: "✎", purpose: "Capture design reasoning, calculations, assumptions, and stakeholder input.", render: renderNotepad },
   { id: "workflow", title: "Engineering workflow", shortTitle: "Workflow", icon: "↳", purpose: "Plan, perform, and review the activities that turn engineering work into defensible evidence.", render: renderWorkflow },
   { id: "architecture", title: "System architecture", shortTitle: "Architecture", icon: "⌘", purpose: "Define system boundaries, components, interfaces, behavior, and safety constraints.", render: renderArchitecture },
@@ -8154,36 +8406,46 @@ function recommendedWorkflowActivity() {
   const activities = state.workflow?.activities || [];
   return activities.find((activity) => activity.status !== "Complete" || featureById(activity.analysis) && !featureHasArtifacts(activity.analysis));
 }
-function navigationItem(feature, extraClass = "", routeAttribute = "data-view") {
-  return `<button class="nav-item ${extraClass} ${feature.id === activeView() ? "active" : ""}" ${routeAttribute}="${feature.id}" title="${esc2(feature.title)}"><span class="nav-icon" aria-hidden="true">${feature.icon}</span><span class="nav-label">${esc2(feature.shortTitle || feature.title)}</span></button>`;
+function navigationItem(feature, extraClass = "", routeAttribute = "data-view", instance = null) {
+  return `<button class="nav-item ${extraClass} ${feature.id === activeView() && (!instance || activeFeatureInstance(feature.id)?.id === instance.id) ? "active" : ""}" ${routeAttribute}="${feature.id}" ${instance ? `data-feature-instance="${instance.id}"` : ""} title="${esc2(instance?.name || feature.title)}"><span class="nav-icon" aria-hidden="true">${feature.icon}</span><span class="nav-label">${esc2(instance?.name || feature.shortTitle || feature.title)}</span>${instance ? `<small class="instance-badge">${instance.storageMode === "shared" ? "Shared" : "Independent"}</small>` : ""}</button>`;
 }
 function renderNavigation() {
   const recommended = recommendedWorkflowActivity();
+  const recentFeatures = recentFeatureTargets();
+  const mostRecent = recentFeatures[0];
   const workflow = state.workflow || engineeringWorkflowTemplate();
-  const workflowIds = new Set(workflow.phases.flatMap((phase) => phase.toolIds || []).filter((id2) => featureById(id2)));
+  const placedInstanceIds = new Set(workflow.phases.flatMap((phase) => phase.featureInstanceIds || []));
   const phaseHtml = workflow.phases.map((phase, index) => {
     const activities = workflow.activities.filter((activity) => activity.phaseId === phase.id);
     const complete = activities.filter((activity) => activity.status === "Complete" && (!featureById(activity.analysis) || featureHasArtifacts(activity.analysis))).length;
-    const stageTools = (phase.toolIds || []).map(featureById).filter(Boolean);
-    const isActive = stageTools.some((feature) => feature.id === activeView()) || activities.some((activity) => activity.id === recommended?.id);
-    return `<details class="nav-stage" ${isActive ? "open" : ""}>
-      <summary title="${esc2(phase.name)}"><span class="stage-number">${index + 1}</span><span class="nav-stage-copy"><strong>${esc2(phase.name)}</strong><small>${complete}/${activities.length} ready</small></span><span class="stage-progress" aria-label="${complete} of ${activities.length} ready"><i style="width:${activities.length ? complete / activities.length * 100 : 0}%"></i></span></summary>
-      <div class="nav-activities">${stageTools.map((feature) => {
+    const stageInstances = (phase.featureInstanceIds || []).map((id2) => featureInstanceById(id2)).filter(Boolean);
+    const isActive = stageInstances.some((instance) => instance.id === activeFeatureInstance(activeView())?.id) || activities.some((activity) => activity.id === recommended?.id);
+    const phaseSummary = activities.length ? `${complete}/${activities.length} activities ready` : `${stageInstances.length} feature${stageInstances.length === 1 ? "" : "s"}`;
+    const phaseProgress = activities.length ? complete / activities.length * 100 : stageInstances.length ? 100 : 0;
+    return `<details class="nav-stage ${mostRecent?.phase?.id === phase.id ? "last-worked-phase" : ""}" ${isActive || mostRecent?.phase?.id === phase.id ? "open" : ""}>
+      <summary title="${esc2(phase.name)}"><span class="stage-number">${index + 1}</span><span class="nav-stage-copy"><strong>${esc2(phase.name)}</strong><small>${esc2(phaseSummary)}</small></span><span class="stage-progress" aria-label="${esc2(phaseSummary)}"><i style="width:${phaseProgress}%"></i></span></summary>
+      <div class="nav-activities">${stageInstances.map((instance) => {
+      const feature = featureById(instance.featureId);
       const linked = activities.filter((activity) => activity.analysis === feature.id);
       const ready = featureHasArtifacts(feature.id) && (!linked.length || linked.every((activity) => activity.status === "Complete"));
-      return `<button class="nav-activity ${recommended?.analysis === feature.id ? "recommended" : ""} ${feature.id === activeView() ? "active" : ""}" data-workflow-view="${feature.id}" title="${esc2(feature.title)}"><span class="activity-state ${ready ? "ready" : linked.some((activity) => activity.status === "In progress") ? "working" : ""}"></span><span>${esc2(feature.shortTitle || feature.title)}</span></button>`;
-    }).join("") || '<span class="nav-empty">Choose tools from All tools</span>'}</div>
+      return `<button class="nav-activity ${mostRecent?.instance.id === instance.id && mostRecent.phase?.id === phase.id ? "last-worked" : recommended?.analysis === feature.id ? "recommended" : ""} ${instance.id === activeFeatureInstance(feature.id)?.id && feature.id === activeView() ? "active" : ""}" data-workflow-view="${feature.id}" data-feature-instance="${instance.id}" data-phase-id="${phase.id}" title="${esc2(instance.name)}"><span class="activity-state ${ready ? "ready" : linked.some((activity) => activity.status === "In progress") ? "working" : ""}"></span><span>${esc2(instance.name)}</span>${mostRecent?.instance.id === instance.id && mostRecent.phase?.id === phase.id ? "<small>Last visited</small>" : ""}</button>`;
+    }).join("") || '<span class="nav-empty">No features in this phase</span>'}<button class="nav-phase-manage" type="button" data-manage-stage-tools="${phase.id}"><span aria-hidden="true">＋</span> Add or manage features</button></div>
     </details>`;
   }).join("");
-  const recommendedFeature = featureById(recommended?.analysis) || featureById("workflow");
-  const tools = FEATURES;
+  const recentHtml = recentFeatures.map(({ instance, phase }) => {
+    const feature = featureById(instance.featureId);
+    return `<button class="recent-feature" type="button" data-recent-view="${feature.id}" data-feature-instance="${instance.id}" ${phase ? `data-phase-id="${phase.id}"` : ""} title="${esc2(`${instance.name} · ${phase?.name || "Unplaced"}`)}"><span class="activity-state"></span><span class="recent-feature-copy"><strong>${esc2(instance.name)}</strong><small>${esc2(phase?.name || "All features · Unplaced")}</small></span></button>`;
+  }).join("") || '<span class="recent-features-empty">Open a feature to build your recent history.</span>';
+  const catalog = FEATURES.filter((feature) => ASSIGNABLE_FEATURE_IDS.includes(feature.id));
+  const instanceItems = state.featureInstances.map((instance) => `<div class="feature-instance-row">${navigationItem(featureById(instance.featureId), placedInstanceIds.has(instance.id) ? "placed-feature" : "unplaced-feature", "data-view", instance)}<button class="mini-btn" type="button" data-rename-feature="${instance.id}" title="Rename ${esc2(instance.name)}">✎</button>${instance.storageMode === "owned" ? `<button class="mini-btn" type="button" data-delete-feature="${instance.id}" title="Delete ${esc2(instance.name)}">×</button>` : ""}</div>`).join("");
   $("#main-nav").innerHTML = `<div class="nav-primary">${navigationItem(featureById("overview"), "", "data-primary-view")}
-    <button class="continue-work" data-continue-view="${recommendedFeature.id}" title="${esc2(recommended?.title || "Review engineering workflow")}"><span class="continue-icon">→</span><span class="nav-label"><small>Continue work</small><strong>${esc2(recommended?.title || "Review engineering workflow")}</strong></span></button>
+    <details class="recent-features"><summary class="recent-features-heading"><span class="continue-icon" aria-hidden="true">↻</span><span class="nav-label"><strong id="recent-features-title">Recently Visited Features</strong><small>Jump back to recent work</small></span><span class="recent-features-chevron" aria-hidden="true">⌄</span></summary><div class="recent-feature-list">${recentHtml}</div></details>
     ${navigationItem(featureById("workflow"), "", "data-primary-view")}</div>
-    <div class="nav-section-label">Project stages</div><div class="nav-stages">${phaseHtml}</div>
-    <details class="all-tools"><summary title="All tools"><span class="nav-icon">⌘</span><span class="nav-label">All tools</span></summary>
-      <label class="tool-search"><span>⌕</span><input id="tool-search" type="search" placeholder="Find a tool…" aria-label="Find a tool" /></label>
-      <div class="tool-list">${tools.map((feature) => navigationItem(feature, workflowIds.has(feature.id) ? "" : "utility-tool")).join("")}</div>
+    <div class="nav-section-label">Project phases</div><div class="nav-stages">${phaseHtml}</div>
+    <details class="all-tools"><summary title="All features"><span class="nav-icon">⌘</span><span class="nav-label">All features</span></summary>
+      <label class="tool-search"><span>⌕</span><input id="tool-search" type="search" placeholder="Find a feature…" aria-label="Find a feature" /></label>
+      <div class="feature-catalog-label">Feature catalog</div><div class="tool-list feature-types">${catalog.map((feature) => `<button class="nav-item utility-tool" type="button" data-create-feature="${feature.id}" title="Add ${esc2(feature.title)}"><span class="nav-icon">${feature.icon}</span><span class="nav-label">${esc2(feature.shortTitle || feature.title)}</span><small>Add</small></button>`).join("")}</div>
+      <div class="feature-catalog-label">Project instances</div><div class="tool-list feature-instances">${instanceItems}</div>
     </details>`;
 }
 function validateFeatureRegistry() {
@@ -8223,18 +8485,119 @@ function fillWorkflowActivityForm(activity = {}) {
   form.elements.id.value = activity.id || "";
   form.elements.phaseId.innerHTML = state.workflow.phases.map((phase) => `<option value="${esc2(phase.id)}">${esc2(phase.name)}</option>`).join("");
   form.elements.predecessor.innerHTML = `<option value="">No predecessor</option>${state.workflow.activities.filter((item) => item.id !== activity.id).map((item) => `<option value="${esc2(item.id)}">${esc2(item.title)}</option>`).join("")}`;
-  ["phaseId", "owner", "predecessor", "title", "objective", "inputs", "outputs", "safetyCheckpoint", "analysis", "status", "standardReference", "completionCriteria", "evidence"].forEach((key) => {
+  ["phaseId", "owner", "predecessor", "title", "analysis", "status", "standardReference"].forEach((key) => {
     if (activity[key] !== undefined)
       form.elements[key].value = activity[key];
   });
+  prepareWorkflowRichEditors(form, activity);
   $("#workflow-activity-dialog").showModal();
 }
+function workflowRichToolbar() {
+  return `<div class="workflow-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-workflow-command="formatBlock" data-value="p" title="Paragraph">¶</button><button type="button" data-workflow-command="formatBlock" data-value="h3" title="Heading">H</button><button type="button" data-workflow-command="bold" title="Bold"><strong>B</strong></button><button type="button" data-workflow-command="italic" title="Italic"><em>I</em></button><button type="button" data-workflow-command="underline" title="Underline"><u>U</u></button><button type="button" data-workflow-command="strikeThrough" title="Strike-through"><s>S</s></button><button type="button" data-workflow-command="insertUnorderedList" title="Bulleted list">•</button><button type="button" data-workflow-command="insertOrderedList" title="Numbered list">1.</button><button type="button" data-workflow-command="formatBlock" data-value="pre" title="Code block">&lt;/&gt;</button><button type="button" data-workflow-command="createLink" title="Link">\uD83D\uDD17</button><button type="button" data-workflow-insert-table title="Insert table">▦</button><button type="button" data-workflow-command="removeFormat" title="Clear formatting">Tx</button></div>`;
+}
+function prepareWorkflowRichEditors(form, record = {}) {
+  form.querySelectorAll("[data-rich-name]").forEach((editor) => {
+    const key = editor.dataset.richName;
+    if (!editor.previousElementSibling?.classList.contains("workflow-rich-toolbar"))
+      editor.insertAdjacentHTML("beforebegin", workflowRichToolbar());
+    editor.innerHTML = richHtml(record[key]);
+  });
+}
+function workflowRichFormValue(form, key) {
+  return richTextValue(form.querySelector(`[data-rich-name="${key}"]`)?.innerHTML || "");
+}
+function fillWorkflowPhaseForm(phase = {}) {
+  const form = $("#workflow-phase-form");
+  form.reset();
+  form.querySelector("[name=id]").value = phase.id || "";
+  form.querySelector("[name=name]").value = phase.name || "";
+  $("#workflow-phase-title").textContent = phase.id ? "Edit engineering phase" : "Add engineering phase";
+  prepareWorkflowRichEditors(form, { purpose: phase.purpose || "" });
+  $("#workflow-phase-dialog").showModal();
+}
+function uniqueFeatureInstanceName(featureId, requested, exceptId = "") {
+  const name = requireValue(requested, "Feature instance name");
+  const duplicate = state.featureInstances.find((instance) => instance.featureId === featureId && instance.id !== exceptId && sameIdentifier(instance.name, name));
+  if (duplicate)
+    throw new Error(`Feature instance name "${name}" is already used for ${FEATURE_DEFAULT_NAMES[featureId]}.`);
+  return name;
+}
+function openFeatureInstanceDialog(featureId, instanceId = "") {
+  const feature = featureById(featureId);
+  const instance = featureInstanceById(instanceId);
+  if (!feature)
+    return;
+  if (!OWNED_FEATURE_IDS.has(featureId) && !instance) {
+    const shared = state.featureInstances.find((item) => item.featureId === featureId);
+    if (shared && $("#stage-tools-dialog").open && !editedStageToolIds.includes(shared.id)) {
+      editedStageToolIds.push(shared.id);
+      renderStageToolEditor();
+      return;
+    }
+    if (shared)
+      return showView(featureId, "push", shared.id);
+  }
+  const form = $("#feature-instance-form");
+  form.reset();
+  form.querySelector("[name=featureId]").value = featureId;
+  form.querySelector("[name=instanceId]").value = instance?.id || "";
+  form.querySelector("[name=name]").value = instance?.name || `${FEATURE_DEFAULT_NAMES[featureId]}${state.featureInstances.some((item) => item.featureId === featureId) ? ` ${state.featureInstances.filter((item) => item.featureId === featureId).length + 1}` : ""}`;
+  const sources = state.featureInstances.filter((item) => item.featureId === featureId && item.storageMode === "owned");
+  form.querySelector("[name=sourceId]").innerHTML = `<option value="">Start blank</option>${sources.map((item) => `<option value="${item.id}" ${item.id === activeFeatureInstance(featureId)?.id ? "selected" : ""}>Copy ${esc2(item.name)}</option>`).join("")}`;
+  $("#feature-source-field").hidden = Boolean(instance) || !OWNED_FEATURE_IDS.has(featureId);
+  $("#feature-instance-title").textContent = instance ? `Rename ${feature.title}` : `Add ${feature.title}`;
+  $("#feature-instance-copy").textContent = instance ? "Names distinguish feature instances throughout the project." : sources.length ? "Choose an existing instance to duplicate its data, or start with a blank independent instance." : "Create the first independent instance of this feature.";
+  $("#feature-instance-dialog").showModal();
+}
+function openPhaseDeletion(phaseId) {
+  const phase = state.workflow.phases.find((item) => item.id === phaseId);
+  if (!phase)
+    return;
+  const activities = state.workflow.activities.filter((activity) => activity.phaseId === phaseId);
+  if (activities.length) {
+    pendingStructureDeletion = null;
+    $("#structure-delete-title").textContent = `${phase.name} cannot be deleted`;
+    $("#structure-delete-copy").textContent = `Move or delete the ${activities.length} workflow activit${activities.length === 1 ? "y" : "ies"} listed below before deleting this phase.`;
+    $("#structure-delete-impact").innerHTML = activities.map((activity) => `<div class="management-row"><div><strong>${esc2(activity.title)}</strong><span>${esc2(activity.status)}</span></div></div>`).join("");
+    $("#structure-delete-data-option").hidden = true;
+    document.querySelector("#structure-delete-form .danger").disabled = true;
+    $("#structure-delete-dialog").showModal();
+    return;
+  }
+  const orphaned = (phase.featureInstanceIds || []).map((id2) => featureInstanceById(id2)).filter((instance) => instance && !state.workflow.phases.some((other) => other.id !== phase.id && other.featureInstanceIds?.includes(instance.id)));
+  pendingStructureDeletion = { kind: "phase", id: phase.id, orphanedIds: orphaned.map((instance) => instance.id) };
+  $("#structure-delete-title").textContent = `Delete ${phase.name}?`;
+  $("#structure-delete-copy").textContent = "The phase will be removed. Feature data is retained in All features unless you explicitly choose permanent deletion.";
+  $("#structure-delete-impact").innerHTML = orphaned.length ? orphaned.map((instance) => `<div class="management-row"><div><strong>${esc2(instance.name)}</strong><span>${instance.storageMode === "shared" ? "Shared project data" : "Independent feature data"}</span></div></div>`).join("") : '<p class="workflow-empty">No feature instance becomes unplaced.</p>';
+  $("#structure-delete-data-option").hidden = !orphaned.some((instance) => instance.storageMode === "owned");
+  $("#structure-delete-form").reset();
+  document.querySelector("#structure-delete-form .danger").disabled = false;
+  $("#structure-delete-dialog").showModal();
+}
+function openFeatureDeletion(instanceId) {
+  const instance = featureInstanceById(instanceId);
+  if (!instance)
+    return;
+  const phases = state.workflow.phases.filter((phase) => phase.featureInstanceIds?.includes(instance.id));
+  pendingStructureDeletion = { kind: "feature", id: instance.id, phaseIds: phases.map((phase) => phase.id), orphanedIds: [instance.id] };
+  $("#structure-delete-title").textContent = `Delete ${instance.name}?`;
+  $("#structure-delete-copy").textContent = phases.length ? "This instance will be removed from every listed phase before its data is deleted." : "This unplaced feature instance and its data will be permanently deleted.";
+  $("#structure-delete-impact").innerHTML = phases.length ? phases.map((phase) => `<div class="management-row"><div><strong>${esc2(phase.name)}</strong><span>Feature placement will be removed</span></div></div>`).join("") : '<p class="workflow-empty">This feature is not placed in a phase.</p>';
+  $("#structure-delete-data-option").hidden = true;
+  $("#structure-delete-form").reset();
+  $("#structure-delete-dialog").showModal();
+  document.querySelector("#structure-delete-form .danger").disabled = false;
+}
 function renderStageToolEditor() {
-  $("#stage-tools-list").innerHTML = FEATURES.map((feature) => {
-    const selectedIndex = editedStageToolIds.indexOf(feature.id);
-    const selected = selectedIndex >= 0;
-    const assigned = state.workflow.phases.find((phase) => phase.toolIds?.includes(feature.id));
-    return `<div class="stage-tool-row ${selected ? "selected" : ""}"><label><input type="checkbox" data-stage-tool="${feature.id}" ${selected ? "checked" : ""}/><span class="nav-icon">${feature.icon}</span><span><strong>${esc2(feature.title)}</strong><small>${assigned && !selected ? `Currently in ${esc2(assigned.name)}` : esc2(feature.purpose)}</small></span></label><div><button type="button" class="mini-btn" data-move-stage-tool="${feature.id}" data-direction="-1" ${!selected || selectedIndex === 0 ? "disabled" : ""}>↑</button><button type="button" class="mini-btn" data-move-stage-tool="${feature.id}" data-direction="1" ${!selected || selectedIndex === editedStageToolIds.length - 1 ? "disabled" : ""}>↓</button></div></div>`;
+  $("#stage-tools-list").innerHTML = ASSIGNABLE_FEATURE_IDS.map((featureId) => {
+    const feature = featureById(featureId);
+    const instances = state.featureInstances.filter((instance) => instance.featureId === featureId);
+    return `<section class="stage-feature-group"><div class="stage-feature-heading"><span class="nav-icon">${feature.icon}</span><div><strong>${esc2(feature.title)}</strong><small>${esc2(feature.purpose)}</small></div><button type="button" class="button secondary small" data-create-feature="${feature.id}">${instances.length ? OWNED_FEATURE_IDS.has(feature.id) ? "New copy" : "Add shared" : "Add feature"}</button></div>${instances.map((instance) => {
+      const selectedIndex = editedStageToolIds.indexOf(instance.id);
+      const selected = selectedIndex >= 0;
+      const placements = state.workflow.phases.filter((phase) => phase.featureInstanceIds?.includes(instance.id)).map((phase) => phase.name);
+      return `<div class="stage-tool-row ${selected ? "selected" : ""}"><label><input type="checkbox" data-stage-tool="${instance.id}" ${selected ? "checked" : ""}/><span><strong>${esc2(instance.name)}</strong><small>${instance.storageMode === "shared" ? "Shared project data" : "Independent data"}${placements.length ? ` · ${esc2(placements.join(", "))}` : " · Unplaced"}</small></span></label><div><button type="button" class="mini-btn" data-rename-feature="${instance.id}" title="Rename">✎</button><button type="button" class="mini-btn" data-move-stage-tool="${instance.id}" data-direction="-1" ${!selected || selectedIndex === 0 ? "disabled" : ""}>↑</button><button type="button" class="mini-btn" data-move-stage-tool="${instance.id}" data-direction="1" ${!selected || selectedIndex === editedStageToolIds.length - 1 ? "disabled" : ""}>↓</button></div></div>`;
+    }).join("")}</section>`;
   }).join("");
 }
 function openStageTools(phaseId) {
@@ -8243,8 +8606,8 @@ function openStageTools(phaseId) {
     return;
   const form = $("#stage-tools-form");
   form.querySelector("[name=phaseId]").value = phase.id;
-  editedStageToolIds = [...phase.toolIds || []];
-  $("#stage-tools-title").textContent = `${phase.name} tools`;
+  editedStageToolIds = [...phase.featureInstanceIds || []];
+  $("#stage-tools-title").textContent = `${phase.name} features`;
   renderStageToolEditor();
   $("#stage-tools-dialog").showModal();
 }
@@ -8488,10 +8851,10 @@ $("#main-nav").addEventListener("input", (event) => {
   });
 });
 $("#main-nav").addEventListener("click", (event) => {
-  const button = eventElement(event).closest("[data-view], [data-primary-view], [data-workflow-view], [data-continue-view]");
-  const view = button?.dataset.view || button?.dataset.primaryView || button?.dataset.workflowView || button?.dataset.continueView;
+  const button = eventElement(event).closest("[data-view], [data-primary-view], [data-workflow-view], [data-recent-view]");
+  const view = button?.dataset.view || button?.dataset.primaryView || button?.dataset.workflowView || button?.dataset.recentView;
   if (view)
-    showView(view);
+    showView(view, "push", button?.dataset.featureInstance || "", button?.dataset.phaseId || "");
 });
 $("#workspace-select").addEventListener("change", (event) => switchWorkspace(event.target.value));
 window.addEventListener("popstate", () => {
@@ -8697,7 +9060,7 @@ $("#project-details-form").addEventListener("submit", (event) => {
     $("#project-details-dialog").close();
     renderAll();
   } catch (error) {
-    handleFormError(error);
+    handleStructuredFormError(event.target, error);
   }
 });
 $("#new-project-form").addEventListener("submit", async (event) => {
@@ -8721,7 +9084,7 @@ $("#new-project-form").addEventListener("submit", async (event) => {
       directory = await window.showDirectoryPicker({ id: "asasbits-projects", mode: "readwrite", startIn: "documents" });
       storage = { kind: "directory", directoryName: directory.name || "Selected folder", fileName: projectFileName(values.name) };
     }
-    workspace = createWorkspace(values.name, templateWorkspace(values.templateId), storage, values);
+    workspace = createWorkspace(values.name, applyNewProjectStructure(migrateWorkspace(templateWorkspace(values.templateId))), storage, values);
     if (directory) {
       await storeDirectoryHandle(workspace.id, directory);
       await saveWorkspaceToDirectory(workspace);
@@ -8730,9 +9093,52 @@ $("#new-project-form").addEventListener("submit", async (event) => {
     renderAll();
   } catch (error) {
     if (error?.name !== "AbortError")
-      alert(error.message || "The project could not be created.");
+      handleStructuredFormError(event.target, error);
     if (workspace && !workspaceRegistry.workspaces.includes(workspace))
       workspace = null;
+  }
+});
+$("#new-project-form").addEventListener("change", (event) => {
+  const template = eventElement(event).closest("[name=templateId]");
+  if (template)
+    loadNewProjectStructure(template.value);
+});
+$("#new-project-add-phase").addEventListener("click", () => {
+  newProjectStructure.push({ id: crypto.randomUUID(), originalId: "", name: `Phase ${newProjectStructure.length + 1}`, purpose: "Describe what this phase should establish.", featureIds: [] });
+  renderNewProjectStructure();
+});
+$("#new-project-phases").addEventListener("input", (event) => {
+  const control = eventElement(event).closest("[data-new-phase-field]");
+  if (!control)
+    return;
+  const phase = newProjectStructure.find((item) => item.id === control.closest("[data-new-project-phase]")?.dataset.newProjectPhase);
+  if (phase)
+    phase[control.dataset.newPhaseField] = control.value;
+});
+$("#new-project-phases").addEventListener("change", (event) => {
+  const input = eventElement(event).closest("[data-new-phase-feature]");
+  if (!input)
+    return;
+  const phase = newProjectStructure.find((item) => item.id === input.closest("[data-new-project-phase]")?.dataset.newProjectPhase);
+  if (!phase)
+    return;
+  phase.featureIds = input.checked ? [...new Set([...phase.featureIds, input.dataset.newPhaseFeature])] : phase.featureIds.filter((id2) => id2 !== input.dataset.newPhaseFeature);
+});
+$("#new-project-phases").addEventListener("click", (event) => {
+  const row = eventElement(event).closest("[data-new-project-phase]");
+  if (!row)
+    return;
+  const index = newProjectStructure.findIndex((item) => item.id === row.dataset.newProjectPhase);
+  if (eventElement(event).closest("[data-new-phase-delete]")) {
+    newProjectStructure.splice(index, 1);
+    renderNewProjectStructure();
+    return;
+  }
+  const move = eventElement(event).closest("[data-new-phase-move]");
+  const next = index + Number(move?.dataset.newPhaseMove || 0);
+  if (move && next >= 0 && next < newProjectStructure.length) {
+    [newProjectStructure[index], newProjectStructure[next]] = [newProjectStructure[next], newProjectStructure[index]];
+    renderNewProjectStructure();
   }
 });
 $("#checkpoint-form").addEventListener("submit", (event) => {
@@ -8862,10 +9268,7 @@ $("#notepad-add-brainstorm-row-btn").addEventListener("click", () => {
 });
 $("#brainstorm-clean-btn").addEventListener("click", cleanupBrainstormRows);
 $("#brainstorm-import-btn").addEventListener("click", importBrainstormRows);
-$("#add-workflow-phase-btn").addEventListener("click", () => {
-  $("#workflow-phase-form").reset();
-  $("#workflow-phase-dialog").showModal();
-});
+$("#add-workflow-phase-btn").addEventListener("click", () => fillWorkflowPhaseForm());
 $("#add-workflow-activity-btn").addEventListener("click", () => {
   if (!state.workflow.phases.length)
     return alert("Add an engineering phase before creating an activity.");
@@ -9036,6 +9439,45 @@ window.addEventListener("storage", (event) => {
 });
 document.addEventListener("click", (event) => {
   const target = eventElement(event);
+  const phaseFeature = target.closest(".stage-tool-chips [data-view]");
+  if (phaseFeature) {
+    showView(phaseFeature.dataset.view, "push", phaseFeature.dataset.featureInstance || "", phaseFeature.dataset.phaseId || "");
+    return;
+  }
+  const createFeature = target.closest("[data-create-feature]");
+  if (createFeature) {
+    openFeatureInstanceDialog(createFeature.dataset.createFeature);
+    return;
+  }
+  const renameFeature = target.closest("[data-rename-feature]");
+  if (renameFeature) {
+    const instance = featureInstanceById(renameFeature.dataset.renameFeature);
+    if (instance)
+      openFeatureInstanceDialog(instance.featureId, instance.id);
+    return;
+  }
+  const deleteFeature = target.closest("[data-delete-feature]");
+  if (deleteFeature) {
+    openFeatureDeletion(deleteFeature.dataset.deleteFeature);
+    return;
+  }
+  const editPhase = target.closest("[data-edit-workflow-phase]");
+  if (editPhase) {
+    const phase = state.workflow.phases.find((item) => item.id === editPhase.dataset.editWorkflowPhase);
+    if (phase)
+      fillWorkflowPhaseForm(phase);
+    return;
+  }
+  const movePhase = target.closest("[data-move-workflow-phase]");
+  if (movePhase) {
+    const index = state.workflow.phases.findIndex((item) => item.id === movePhase.dataset.moveWorkflowPhase);
+    const next = index + Number(movePhase.dataset.direction);
+    if (index >= 0 && next >= 0 && next < state.workflow.phases.length) {
+      [state.workflow.phases[index], state.workflow.phases[next]] = [state.workflow.phases[next], state.workflow.phases[index]];
+      save();
+    }
+    return;
+  }
   const editTest = target.closest("[data-edit-test]");
   if (editTest)
     fillTestCaseForm(state.assurance.tests.find((test) => test.id === editTest.dataset.editTest));
@@ -9125,13 +9567,8 @@ document.addEventListener("click", (event) => {
   }
   const removeWorkflowPhase = target.closest("[data-delete-workflow-phase]");
   if (removeWorkflowPhase) {
-    const used = state.workflow.activities.some((activity) => activity.phaseId === removeWorkflowPhase.dataset.deleteWorkflowPhase);
-    if (used)
-      alert("Move or delete this phase's activities before deleting the phase.");
-    else if (confirm("Delete this engineering phase?")) {
-      state.workflow.phases = state.workflow.phases.filter((phase) => phase.id !== removeWorkflowPhase.dataset.deleteWorkflowPhase);
-      save();
-    }
+    openPhaseDeletion(removeWorkflowPhase.dataset.deleteWorkflowPhase);
+    return;
   }
   if (target.closest("[data-open-row]"))
     fillRowForm();
@@ -9232,6 +9669,96 @@ document.addEventListener("click", (event) => {
     }
   }
 });
+$("#feature-instance-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const values = formValues(form);
+  try {
+    const existing = featureInstanceById(values.instanceId);
+    const name = uniqueFeatureInstanceName(values.featureId, values.name, values.instanceId);
+    if (existing)
+      existing.name = name;
+    else {
+      syncActiveFeatureInstances();
+      const source = featureInstanceById(values.sourceId);
+      const data = source ? structuredClone(source.data) : ownedFeatureData(state, values.featureId);
+      const instance = { id: crypto.randomUUID(), featureId: values.featureId, name, storageMode: OWNED_FEATURE_IDS.has(values.featureId) ? "owned" : "shared", ...OWNED_FEATURE_IDS.has(values.featureId) ? { data } : {} };
+      state.featureInstances.push(instance);
+      if ($("#stage-tools-dialog").open && !editedStageToolIds.includes(instance.id))
+        editedStageToolIds.push(instance.id);
+      state.workflow.activeFeatureInstanceIds[instance.featureId] = instance.id;
+      if (instance.storageMode === "owned")
+        applyOwnedFeatureData(state, instance.featureId, instance.data);
+    }
+    $("#feature-instance-dialog").close();
+    if ($("#stage-tools-dialog").open)
+      renderStageToolEditor();
+    save();
+  } catch (error) {
+    handleStructuredFormError(form, error);
+  }
+});
+$("#structure-delete-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!pendingStructureDeletion)
+    return;
+  const values = formValues(event.target);
+  if (pendingStructureDeletion.kind === "phase") {
+    state.workflow.phases = state.workflow.phases.filter((phase) => phase.id !== pendingStructureDeletion.id);
+    if (values.deleteData) {
+      const deleted = pendingStructureDeletion.orphanedIds.filter((id2) => featureInstanceById(id2)?.storageMode === "owned");
+      reconcileDeletedFeatureInstances(deleted);
+      state.featureInstances = state.featureInstances.filter((instance) => !deleted.includes(instance.id));
+    }
+  } else {
+    state.workflow.phases.forEach((phase) => {
+      phase.featureInstanceIds = (phase.featureInstanceIds || []).filter((id2) => id2 !== pendingStructureDeletion.id);
+    });
+    reconcileDeletedFeatureInstances([pendingStructureDeletion.id]);
+    state.featureInstances = state.featureInstances.filter((instance) => instance.id !== pendingStructureDeletion.id);
+  }
+  pendingStructureDeletion = null;
+  $("#structure-delete-dialog").close();
+  save();
+});
+document.addEventListener("mousedown", (event) => {
+  if (eventElement(event).closest(".workflow-rich-toolbar button"))
+    event.preventDefault();
+});
+document.addEventListener("click", (event) => {
+  const button = eventElement(event).closest("[data-workflow-command], [data-workflow-insert-table]");
+  if (!button)
+    return;
+  const editor = button.closest(".workflow-rich-field")?.querySelector(".workflow-rich-editor");
+  if (!editor)
+    return;
+  editor.focus();
+  if (button.dataset.workflowInsertTable !== undefined)
+    document.execCommand("insertHTML", false, "<table><thead><tr><th>Heading</th><th>Heading</th></tr></thead><tbody><tr><td>Value</td><td>Value</td></tr></tbody></table>");
+  else if (button.dataset.workflowCommand === "createLink") {
+    pendingWorkflowLink = { editor, range: window.getSelection()?.rangeCount ? window.getSelection().getRangeAt(0).cloneRange() : null };
+    $("#workflow-link-form").reset();
+    $("#workflow-link-dialog").showModal();
+  } else
+    document.execCommand(button.dataset.workflowCommand, false, button.dataset.value || null);
+});
+$("#workflow-link-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const href = formValues(form).href.trim();
+  if (!/^(https?:|mailto:)/i.test(href))
+    return handleStructuredFormError(form, new Error("Enter an HTTPS address or mailto: link."));
+  if (pendingWorkflowLink) {
+    pendingWorkflowLink.editor.focus();
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    if (pendingWorkflowLink.range)
+      selection.addRange(pendingWorkflowLink.range);
+    document.execCommand("createLink", false, href);
+  }
+  pendingWorkflowLink = null;
+  $("#workflow-link-dialog").close();
+});
 $("#brainstorm-body").addEventListener("input", (event) => {
   const input = event.target;
   const rowId = input.closest("[data-brainstorm-row]")?.dataset.brainstormRow;
@@ -9244,14 +9771,23 @@ $("#brainstorm-body").addEventListener("input", (event) => {
 });
 $("#workflow-phase-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const data = formValues(event.target);
+  const form = event.target;
+  const data = formValues(form);
+  const existing = state.workflow.phases.find((phase) => phase.id === data.id);
   try {
-    data.name = requireUniqueIdentifier(state.workflow.phases, requireValue(data.name, "Phase name"), "Phase name", { field: "name" });
-    data.purpose = requireValue(data.purpose, "Phase purpose");
+    const candidates = state.workflow.phases.filter((phase) => phase.id !== data.id);
+    data.name = requireUniqueIdentifier(candidates, requireValue(data.name, "Phase name"), "Phase name", { field: "name" });
+    const purpose = workflowRichFormValue(form, "purpose");
+    if (!purpose.plainText)
+      throw new Error("Phase purpose is required.");
+    if (existing) {
+      existing.name = data.name;
+      existing.purpose = purpose;
+    } else
+      state.workflow.phases.push({ id: crypto.randomUUID(), name: data.name, purpose, featureInstanceIds: [] });
   } catch (error) {
-    return handleFormError(error);
+    return handleStructuredFormError(form, error);
   }
-  state.workflow.phases.push({ id: crypto.randomUUID(), name: data.name, purpose: data.purpose, toolIds: [] });
   $("#workflow-phase-dialog").close();
   save();
 });
@@ -9264,20 +9800,22 @@ $("#workflow-activity-form").addEventListener("submit", (event) => {
       id: data.id || crypto.randomUUID(),
       phaseId: requireValue(data.phaseId, "Engineering phase"),
       title: requireValue(data.title, "Activity"),
-      objective: requireValue(data.objective, "Objective"),
+      objective: workflowRichFormValue(event.target, "objective"),
       owner: data.owner.trim(),
-      inputs: data.inputs.trim(),
-      outputs: data.outputs.trim(),
+      inputs: workflowRichFormValue(event.target, "inputs"),
+      outputs: workflowRichFormValue(event.target, "outputs"),
       predecessor: data.predecessor,
-      safetyCheckpoint: data.safetyCheckpoint.trim(),
+      safetyCheckpoint: workflowRichFormValue(event.target, "safetyCheckpoint"),
       analysis: data.analysis,
       standardReference: data.standardReference.trim(),
-      completionCriteria: data.completionCriteria.trim(),
-      evidence: data.evidence.trim(),
+      completionCriteria: workflowRichFormValue(event.target, "completionCriteria"),
+      evidence: workflowRichFormValue(event.target, "evidence"),
       status: requireEnum(data.status, "Activity status", ["Not started", "In progress", "Complete"])
     };
+    if (!activity.objective.plainText)
+      throw new Error("Objective is required.");
   } catch (error) {
-    return handleFormError(error);
+    return handleStructuredFormError(event.target, error);
   }
   const existing = state.workflow.activities.find((item) => item.id === data.id);
   if (activity.predecessor) {
@@ -9285,7 +9823,7 @@ $("#workflow-activity-form").addEventListener("submit", (event) => {
     let predecessor = state.workflow.activities.find((item) => item.id === activity.predecessor);
     while (predecessor) {
       if (visited.has(predecessor.id))
-        return handleFormError(new Error("Workflow dependencies cannot form a cycle."));
+        return handleStructuredFormError(event.target, new Error("Workflow dependencies cannot form a cycle."));
       visited.add(predecessor.id);
       predecessor = state.workflow.activities.find((item) => item.id === predecessor.predecessor);
     }
@@ -9323,11 +9861,7 @@ $("#stage-tools-form").addEventListener("submit", (event) => {
   const phase = state.workflow.phases.find((item) => item.id === phaseId);
   if (!phase)
     return;
-  state.workflow.phases.forEach((item) => {
-    if (item.id !== phase.id)
-      item.toolIds = (item.toolIds || []).filter((id2) => !editedStageToolIds.includes(id2));
-  });
-  phase.toolIds = [...editedStageToolIds];
+  phase.featureInstanceIds = [...editedStageToolIds];
   $("#stage-tools-dialog").close();
   save();
 });

@@ -136,19 +136,19 @@ try {
       const repeated = values => [...new Set(values.filter((value, index) => values.indexOf(value) !== index))];
       return {
         ids: repeated([...document.querySelectorAll("[id]")].map(element => element.id)),
-        routes: repeated([...document.querySelectorAll("#main-nav [data-view]")].map(element => element.dataset.view))
+        routes: repeated([...document.querySelectorAll("#main-nav [data-view]")].map(element => element.dataset.view + ":" + (element.dataset.featureInstance || "global")))
       };
     })()`);
     assert(!duplicates.ids.length, `duplicate element IDs found: ${duplicates.ids.join(", ")}`);
     assert(!duplicates.routes.length, `duplicate navigation routes found: ${duplicates.routes.join(", ")}`);
-    assert(await evaluate(`[...document.querySelectorAll("#main-nav [data-view]")].map(item => item.dataset.view).join(",") === FEATURES.map(feature => feature.id).join(",")`), "navigation does not match the feature registry");
-    assert(await count('[data-view="notepad"]') === 1, "Engineering notes appears more than once in navigation");
+    assert(await evaluate(`FEATURES.every(feature => document.querySelector(["overview", "workflow"].includes(feature.id) ? '#main-nav [data-primary-view="' + feature.id + '"]' : '#main-nav [data-create-feature="' + feature.id + '"]'))`), "navigation does not expose the feature registry");
+    assert(await evaluate(`document.querySelectorAll('#main-nav .feature-instances [data-view="notepad"]').length === state.featureInstances.filter(item => item.featureId === "notepad").length`), "Engineering notes instances are not represented exactly once in All features");
     assert(await count("#notepad-view") === 1, "Engineering notes view appears more than once");
   });
 
   await test("workflow navigation collapses, guides, and adapts to mobile", async () => {
     assert(await evaluate(`document.querySelectorAll("#main-nav .nav-stage").length === state.workflow.phases.length`), "navigation stages do not follow the project workflow");
-    assert(await evaluate(`document.querySelector(".continue-work strong").textContent.trim().length > 0`), "recommended next work is missing");
+    assert(await evaluate(`document.querySelector("#recent-features-title").textContent === "Recently Visited Features"`), "recent features navigation is missing");
     assert(await evaluate(`document.querySelector("#page-title").textContent === "Project overview"`), "page title is not meaningful");
     assert(await evaluate(`document.querySelector("#page-purpose").textContent.trim().length > 20`), "page purpose is missing");
     await click("#sidebar-collapse");
@@ -163,6 +163,23 @@ try {
     await click("#sidebar-scrim");
     assert(!await evaluate(`document.body.classList.contains("mobile-nav-open")`), "mobile navigation drawer did not close");
     await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await test("Recently Visited Features tracks and reopens work across phases", async () => {
+    const targets = await evaluate(`(() => state.workflow.phases.flatMap(phase => (phase.featureInstanceIds || []).map(instanceId => { const instance = featureInstanceById(instanceId); return { phaseId: phase.id, phaseName: phase.name, instanceId, featureId: instance.featureId, instanceName: instance.name }; })).filter((item, index, all) => all.findIndex(other => other.instanceId === item.instanceId) === index).slice(0, 2))()`);
+    assert(targets.length === 2, "project does not expose two feature instances for recent history");
+    await click(`#main-nav .nav-stage [data-phase-id="${targets[0].phaseId}"][data-feature-instance="${targets[0].instanceId}"]`);
+    await click(`#main-nav .nav-stage [data-phase-id="${targets[1].phaseId}"][data-feature-instance="${targets[1].instanceId}"]`);
+    const recent = await evaluate(`state.workflow.recentFeatures.slice(0, 2)`);
+    assert(recent[0].featureInstanceId === targets[1].instanceId && recent[1].featureInstanceId === targets[0].instanceId, "recent features are not ordered by latest visit");
+    assert(recent[0].phaseId === targets[1].phaseId, "recent feature did not retain its phase context");
+    assert(await evaluate(`document.querySelector('.recent-feature').dataset.featureInstance`) === targets[1].instanceId, "recent feature list does not show the latest feature first");
+    await click('[data-primary-view="overview"]');
+    await click(".recent-features > summary");
+    await click(`.recent-feature[data-feature-instance="${targets[1].instanceId}"]`);
+    assert(await evaluate(`document.querySelector("#${targets[1].featureId}-view").classList.contains("active")`), "recent navigation did not reopen the feature");
+    assert(await evaluate(`activeFeatureInstance(${JSON.stringify(targets[1].featureId)}).id`) === targets[1].instanceId, "recent navigation reopened the wrong feature instance");
+    assert(await evaluate(`state.workflow.recentFeatures[0].visitCount`) >= 2, "recent navigation did not track visit frequency");
   });
 
   await test("workspace manager creates, switches, and isolates local projects", async () => {
@@ -321,7 +338,7 @@ try {
       assert(data.workspaces.some(workspace => workspace.name === "Warehouse AMR project"), "project service has not received browser projects");
       return data;
     });
-    assert(registry.version === 1, "project service registry version is missing");
+    assert(registry.version === 2, "project service registry version is missing");
   });
 
   await test("workspace manager rejects duplicate project names", async () => {
@@ -544,20 +561,18 @@ try {
   });
 
   await test("navigation buttons switch all application views", async () => {
-    for (const view of ["training", "notepad", "workflow", "fmea", "fmeda", "fault-tree", "hara", "sil", "quantitative", "hazards", "situations", "requirements", "architecture", "overview"]) {
-      await click(`[data-view="${view}"]`);
+    for (const view of ["notepad", "workflow", "fmea", "fmeda", "fault-tree", "hara", "sil", "quantitative", "hazards", "situations", "requirements", "architecture", "overview"]) {
+      await click(["workflow", "overview"].includes(view) ? `[data-primary-view="${view}"]` : `#main-nav .feature-instances [data-view="${view}"]`);
       assert(await evaluate(`document.querySelector("#${view}-view").classList.contains("active")`), `${view} view did not activate`);
       assert(await evaluate(`document.querySelector("#add-fmea-row-btn").hidden`) === (view !== "fmea"), `Add FMEA row visibility was incorrect in ${view} view`);
     }
-    await click('[data-view="training"]');
-    assert(await evaluate(`document.querySelector("#training-component-count").textContent === String(state.components.length)`), "Training component count is stale");
-    assert(await evaluate(`new URL(location.href).searchParams.get("view")`) === "training", "Training view was not written to the URL");
+    assert(await evaluate(`!document.querySelector('#training-view') && !FEATURES.some(feature => feature.id === "training")`), "redundant guided workflow remains registered");
   });
 
   await test("browser back and forward restore views and workspaces in the same tab", async () => {
     const originalWorkspace = await evaluate(`document.querySelector("#workspace-select").value`);
     await click('[data-view="architecture"]');
-    await click('[data-view="fmea"]');
+    await evaluate(`showView("fmea")`);
     assert(await evaluate(`new URL(location.href).searchParams.get("view")`) === "fmea", "active view was not written to the URL");
     await evaluate(`history.back()`);
     await retry(async () => { assert(await evaluate(`document.querySelector("#architecture-view").classList.contains("active")`), "Back did not restore the previous view"); });
@@ -685,25 +700,23 @@ try {
   });
 
   await test("engineering workflow manages phases, safety gates, evidence, and analysis links", async () => {
-    await click('[data-view="workflow"]');
+    await click('[data-primary-view="workflow"]');
     const phaseCount = await count("#workflow-board .workflow-phase");
     const activityCount = await count("#workflow-board .workflow-activity");
     await click("#add-workflow-phase-btn");
     await fill('#workflow-phase-form [name="name"]', "Release");
-    await fill('#workflow-phase-form [name="purpose"]', "Confirm readiness for controlled deployment.");
+    await evaluate(`document.querySelector('#workflow-phase-form [data-rich-name="purpose"]').innerHTML = "<p>Confirm readiness for <strong>controlled deployment</strong>.</p>"`);
     await click("#workflow-phase-dialog .dialog-actions .primary");
     assert(await count("#workflow-board .workflow-phase") === phaseCount + 1, "workflow phase was not added");
     await click("#add-workflow-activity-btn");
     await fill('#workflow-activity-form [name="phaseId"]', await evaluate(`state.workflow.phases.find(phase => phase.name === "Release").id`));
     await fill('#workflow-activity-form [name="title"]', "Review residual risk");
-    await fill('#workflow-activity-form [name="objective"]', "Confirm release decisions are supported by engineering evidence.");
+    await evaluate(`document.querySelector('#workflow-activity-form [data-rich-name="objective"]').innerHTML = "<p>Confirm release decisions are supported by <strong>engineering evidence</strong>.</p>"`);
     await fill('#workflow-activity-form [name="owner"]', "Safety lead");
-    await fill('#workflow-activity-form [name="inputs"]', "Hazard log and validation results");
-    await fill('#workflow-activity-form [name="outputs"]', "Residual risk acceptance record");
-    await fill('#workflow-activity-form [name="safetyCheckpoint"]', "Are residual risks accepted by authorized reviewers?");
+    await evaluate(`document.querySelector('#workflow-activity-form [data-rich-name="inputs"]').innerHTML = "<ul><li>Hazard log and validation results</li></ul>"; document.querySelector('#workflow-activity-form [data-rich-name="outputs"]').innerHTML = "<p>Residual risk acceptance record</p>"; document.querySelector('#workflow-activity-form [data-rich-name="safetyCheckpoint"]').innerHTML = "<p>Are residual risks accepted by authorized reviewers?</p>"`);
     await fill('#workflow-activity-form [name="analysis"]', "requirements");
     await fill('#workflow-activity-form [name="standardReference"]', "Internal release assurance objective");
-    await fill('#workflow-activity-form [name="completionCriteria"]', "All release-blocking concerns are resolved.");
+    await evaluate(`document.querySelector('#workflow-activity-form [data-rich-name="completionCriteria"]').innerHTML = "<p>All release-blocking concerns are resolved.</p>"`);
     await fill('#workflow-activity-form [name="status"]', "Complete");
     await click("#workflow-activity-dialog .dialog-actions .primary");
     assert(await count("#workflow-board .workflow-activity") === activityCount + 1, "workflow activity was not added");
@@ -714,22 +727,23 @@ try {
     assert(await count("#workflow-board .workflow-phase:last-child .workflow-chip.analysis") === 1, "workflow analysis was not visually distinguished");
     assert(await evaluate(`document.querySelector("#workflow-guidance").textContent.includes("1 gate gap")`), "missing evidence did not create a workflow gate gap");
     await click("#workflow-board .workflow-phase:last-child [data-edit-workflow-activity]");
-    await fill('#workflow-activity-form [name="evidence"]', "Residual risk review RR-01");
+    await evaluate(`document.querySelector('#workflow-activity-form [data-rich-name="evidence"]').innerHTML = "<p>Residual risk review <strong>RR-01</strong></p>"`);
     await click("#workflow-activity-dialog .dialog-actions .primary");
     assert(!await evaluate(`document.querySelector("#workflow-guidance").textContent.includes("1 gate gap")`), "workflow evidence did not close the gate gap");
     await click("#workflow-board .workflow-phase:last-child [data-open-workflow-analysis]");
     assert(await evaluate(`document.querySelector("#requirements-view").classList.contains("active")`), "workflow analysis link did not open its worksheet");
-    await click('[data-view="workflow"]');
+    await click('[data-primary-view="workflow"]');
     await click("#workflow-board .workflow-phase:last-child [data-delete-workflow-activity]");
     assert(await count("#workflow-board .workflow-activity") === activityCount, "workflow activity was not deleted");
     await click("#workflow-board .workflow-phase:last-child [data-delete-workflow-phase]");
+    await click("#structure-delete-form .danger");
     assert(await count("#workflow-board .workflow-phase") === phaseCount, "empty workflow phase was not deleted");
   });
 
   await test("overview shortcuts navigate to worksheets", async () => {
     await click('[data-go="fmea"]');
     assert(await evaluate(`document.querySelector("#fmea-view").classList.contains("active")`), "worksheet shortcut failed");
-    await click('[data-view="overview"]');
+    await click('[data-primary-view="overview"]');
     await click('[data-go="architecture"]');
     assert(await evaluate(`document.querySelector("#architecture-view").classList.contains("active")`), "architecture shortcut failed");
   });
@@ -1913,14 +1927,59 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
     await click('#architecture-diagram-manager [data-close-dialog]');
   });
 
-  await test("project stages organize registered tools without removing All tools access", async () => {
+  await test("project phases organize feature instances without removing All features access", async () => {
     await evaluate(`showView("workflow")`);
     const phaseId = await evaluate(`state.workflow.phases[0].id`);
-    await evaluate(`openStageTools(${JSON.stringify(phaseId)})`);
-    await evaluate(`(() => { const input = document.querySelector('[data-stage-tool="architecture"]'); if (!input.checked) input.click(); })()`);
+    assert(!await evaluate(`document.querySelector("#main-nav .nav-stage:first-child .nav-stage-copy small").textContent.includes("0/0")`), "feature-only phase still shows an activity-oriented 0/0 status");
+    await click(`#main-nav .nav-stage:first-child [data-manage-stage-tools="${phaseId}"]`);
+    assert(await isOpen("#stage-tools-dialog"), "project phase did not open feature management");
+    const architectureInstance = await evaluate(`state.featureInstances.find(item => item.featureId === "architecture").id`);
+    await evaluate(`(() => { const input = document.querySelector('[data-stage-tool="${architectureInstance}"]'); if (!input.checked) input.click(); })()`);
     await click('#stage-tools-form button[value="default"]');
-    assert(await evaluate(`state.workflow.phases[0].toolIds.includes("architecture")`), "stage tool assignment did not persist");
-    assert(await count('#main-nav .all-tools [data-view="architecture"]') === 1, "stage placement removed the tool from All tools");
+    assert(await evaluate(`state.workflow.phases[0].featureInstanceIds.includes(${JSON.stringify(architectureInstance)})`), "phase feature assignment did not persist");
+    assert(await count(`#main-nav .all-tools [data-feature-instance="${architectureInstance}"]`) === 1, "phase placement removed the instance from All features");
+  });
+
+  await test("feature instances link, duplicate data, and migrate idempotently", async () => {
+    const migration = await evaluate(`(() => {
+      const legacy = structuredClone(state); delete legacy.featureInstances; delete legacy.workflow.activeFeatureInstanceIds;
+      legacy.workflow.phases.forEach(phase => { phase.toolIds = (phase.featureInstanceIds || []).map(id => state.featureInstances.find(item => item.id === id)?.featureId).filter(Boolean); delete phase.featureInstanceIds; phase.purpose = richPlain(phase.purpose); });
+      legacy.workflow.activities.forEach(activity => { for (const key of ["objective", "inputs", "outputs", "safetyCheckpoint", "completionCriteria", "evidence"]) activity[key] = richPlain(activity[key]); });
+      const first = migrateWorkspace(legacy); const ids = first.featureInstances.map(item => item.id); const second = migrateWorkspace(first);
+      return { firstCount: ids.length, secondCount: second.featureInstances.length, stable: ids.every(id => second.featureInstances.some(item => item.id === id)), rich: typeof second.workflow.phases[0].purpose.html === "string" };
+    })()`);
+    assert(migration.firstCount === migration.secondCount && migration.stable && migration.rich, `workspace migration is not idempotent: ${JSON.stringify(migration)}`);
+    assert(!await evaluate(`state.workflow.activities.some(activity => activity.title === "Define system purpose and boundary" && activity.analysis === "architecture")`), "redundant Define/Architecture activity was not removed");
+    const originalId = await evaluate(`state.featureInstances.find(item => item.featureId === "fmea").id`);
+    await evaluate(`showView("fmea", false, ${JSON.stringify(originalId)}); state.fmea[0].action = "Unsaved source action";`);
+    await evaluate(`openFeatureInstanceDialog("fmea")`);
+    await fill('#feature-instance-form [name="name"]', "Design FMEA");
+    await click('#feature-instance-form .primary');
+    const instances = await evaluate(`state.featureInstances.filter(item => item.featureId === "fmea").map(item => ({ id: item.id, name: item.name, rows: item.data.rows.length }))`);
+    assert(instances.some(item => item.name === "Design FMEA"), "independent FMEA instance was not created");
+    const designId = instances.find(item => item.name === "Design FMEA").id;
+    assert(await evaluate(`state.fmea[0]?.action`) === "Unsaved source action", "adding a feature erased the current FMEA data");
+    await evaluate(`state.fmea[0].action = "Instance-specific action"; save(); showView("fmea", false, ${JSON.stringify(originalId)});`);
+    assert(await evaluate(`state.fmea[0]?.action`) === "Unsaved source action", "duplicated FMEA edits leaked into or erased the source instance");
+    await evaluate(`state.workflow.phases.slice(0, 2).forEach(phase => { if (!phase.featureInstanceIds.includes(${JSON.stringify(designId)})) phase.featureInstanceIds.push(${JSON.stringify(designId)}); }); save();`);
+    assert(await evaluate(`state.workflow.phases.filter(phase => phase.featureInstanceIds.includes(${JSON.stringify(designId)})).length`) === 2, "one feature instance could not be linked to multiple phases");
+    const sanitized = await evaluate(`richTextValue('<p onclick="bad()">Safe <strong>content</strong><script>alert(1)</script><a href="javascript:bad()">link</a></p>')`);
+    assert(sanitized.plainText.includes("Safe content") && !/script|onclick|javascript:/i.test(sanitized.html), `workflow rich text was not sanitized: ${JSON.stringify(sanitized)}`);
+  });
+
+  await test("new-project wizard creates a user-defined FMEA-only structure", async () => {
+    const original = await evaluate(`activeWorkspace().id`);
+    await click("#new-workspace-btn");
+    await fill('#new-project-form [name="name"]', "Custom FMEA structure");
+    await fill('#new-project-form [name="description"]', "A focused project containing only an FMEA analysis phase.");
+    await fill('#new-project-form [name="owner"]', "Safety team");
+    await fill('#new-project-phases [data-new-phase-field="name"]', "Failure analysis");
+    await fill('#new-project-phases [data-new-phase-field="purpose"]', "Perform and review the project FMEA.");
+    await click('#new-project-phases [data-new-phase-feature="fmea"]');
+    await click('#new-project-form .dialog-actions .primary');
+    assert(await evaluate(`state.workflow.phases.length === 1 && state.workflow.phases[0].name === "Failure analysis"`), "custom phase structure was not created");
+    assert(await evaluate(`state.featureInstances.length === 1 && state.workflow.phases[0].featureInstanceIds.length === 1 && featureInstanceById(state.workflow.phases[0].featureInstanceIds[0]).featureId === "fmea"`), "FMEA-only feature selection was not preserved");
+    await evaluate(`switchWorkspace(${JSON.stringify(original)}, false)`);
   });
 
   await test("typed HARA template fields retain values when archived", async () => {
@@ -1963,7 +2022,7 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
   await test("blank workspace clears all preloaded worksheet data", async () => {
     await evaluate(`state = blankWorkspace(); save();`);
     assert(await evaluate(`state.components.length`) === 0, "reset did not clear architecture components");
-    await click('[data-view="fmea"]');
+    await evaluate(`showView("fmea")`);
     assert(await count("#fmea-body tr") === 0, "reset did not clear FMEA rows");
     assert(await count("#hara-body tr") === 0, "reset did not clear HARA rows");
     assert(await count("#sil-body tr") === 0, "reset did not clear SIL assessments");
@@ -1985,7 +2044,7 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
   await test("project files retain the portable versioned envelope", async () => {
     assert(await evaluate(`projectEnvelope().format`) === "asasbits-studio-workspace", "export envelope format is missing");
     assert(await evaluate(`parseProject(JSON.stringify({ ...projectEnvelope(), format: "safeguard-safety-workspace" })).name`) === await evaluate(`activeWorkspace().name`), "legacy project format is no longer supported");
-    assert(await evaluate(`projectEnvelope().version`) === 1, "export envelope version is missing");
+    assert(await evaluate(`projectEnvelope().version`) === 2, "export envelope version is missing");
   });
 
   assert(browserErrors.length === 0, `browser reported exceptions:\n${browserErrors.join("\n")}`);
