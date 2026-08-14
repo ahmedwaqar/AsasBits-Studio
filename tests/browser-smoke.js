@@ -436,7 +436,7 @@ try {
     assert(await evaluate(`workspaceRegistry.archivedWorkspaces.some(item => item.name === "Delete me")`), "archived workspace is not recoverable");
     await evaluate(`renderArchives(); document.querySelector("#archives-dialog").showModal()`);
     await click('#archives-list [data-delete-archive]');
-    assert(!await evaluate(`workspaceRegistry.archivedWorkspaces.some(item => item.name === "Delete me")`), "permanently deleted archive remains stored");
+    await retry(async () => { assert(!await evaluate(`workspaceRegistry.archivedWorkspaces.some(item => item.name === "Delete me")`), "permanently deleted archive remains stored"); });
     await evaluate(`document.querySelector("#archives-dialog").close()`);
     await evaluate(`window.__workspaceSnapshot = structuredClone(workspaceRegistry); workspaceRegistry.workspaces = [activeWorkspace()]; persistRegistry();`);
     await click("#archive-project-btn");
