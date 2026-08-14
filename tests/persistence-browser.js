@@ -214,7 +214,7 @@ try {
   await retry(async () => {
     const response = await fetch(`http://127.0.0.1:${debugPort}/json/version`);
     assert(response.ok, "Chrome DevTools endpoint is not ready");
-  }, 200);
+  }, process.env.CI ? 600 : 200);
 
   const reset = await createPage(`http://127.0.0.1:${server.port}/__persistence_test_reset`, "reset tab");
   pages.push(reset);
