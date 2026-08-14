@@ -1264,9 +1264,9 @@ state "System" as SYSTEM {
     assert(await evaluate(`architectureVerification === null`), "verification results were not invalidated after a model edit");
     await click("#architecture-verify-btn");
     await evaluate(`HTMLAnchorElement.prototype.click = function () { window.__verificationDownload = this.download; };`);
-    await click("#architecture-export-verification-json");
+    await evaluate(`document.querySelector("#architecture-export-verification-json").click()`);
     assert(await evaluate(`window.__verificationDownload`) === "verified-architecture-verification.json", "JSON verification export has the wrong filename");
-    await click("#architecture-export-verification-html");
+    await evaluate(`document.querySelector("#architecture-export-verification-html").click()`);
     assert(await evaluate(`window.__verificationDownload`) === "verified-architecture-verification.html", "HTML verification export has the wrong filename");
   });
 
@@ -1287,6 +1287,8 @@ state "System" as SYSTEM {
     await click("#architecture-fit-btn");
     assert(await evaluate(`architectureZoom`) < 2.5, "Fit did not resize the complete diagram into the canvas");
     assert(await evaluate(`document.querySelector("#architecture-zoom-value").textContent`) === `${Math.round(await evaluate(`architectureZoom`) * 100)}%`, "Fit did not update the visible zoom value");
+    const fittedViewport = JSON.parse(await evaluate(`(() => { const canvas = document.querySelector("#architecture-canvas"); const stage = document.querySelector("#architecture-stage"); const svg = stage.querySelector("svg"); const width = Number(svg.getAttribute("width")) * architectureZoom; const height = Number(svg.getAttribute("height")) * architectureZoom; const availableWidth = canvas.getBoundingClientRect().width - 32; const availableHeight = canvas.getBoundingClientRect().height - 32; return JSON.stringify({ width, height, availableWidth, availableHeight, zoom: architectureZoom, marginLeft: parseFloat(stage.style.marginLeft), marginTop: parseFloat(stage.style.marginTop) }); })()`));
+    assert(fittedViewport.width <= fittedViewport.availableWidth + 1 && fittedViewport.height <= fittedViewport.availableHeight + 1 && (fittedViewport.zoom === 2.5 || Math.abs(fittedViewport.width - fittedViewport.availableWidth) < 2 || Math.abs(fittedViewport.height - fittedViewport.availableHeight) < 2) && fittedViewport.marginLeft >= 0 && fittedViewport.marginTop >= 0, `Fit did not use and center within the complete visible canvas viewport: ${JSON.stringify(fittedViewport)}`);
     await click("#architecture-detach-btn");
     assert(await evaluate(`document.querySelector("#architecture-detached-dialog").open`), "Detach did not open the large diagram viewer");
     assert(await count("#architecture-detached-stage svg") === 1, "detached viewer did not render the active diagram");
@@ -1663,6 +1665,16 @@ state "System" as SYSTEM {
       return activeArchitectureDiagram().elements.find(item => item.id === element.id).view.width >= before + 40;
     })()`);
     assert(boundaryResize, "dragging the selected shape boundary did not resize the shape");
+    const aspectResize = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const element = diagram.elements.find(item => item.kind !== "package");
+      setArchitectureElementSelection([element.id], element.id); renderArchitecture();
+      const beforeWidth = element.view.width; const beforeRatio = element.view.width / element.view.height;
+      const lock = document.querySelector("#architecture-element-lock-aspect"); lock.checked = true; lock.dispatchEvent(new Event("change", { bubbles: true }));
+      const width = document.querySelector("#architecture-element-width"); width.value = String(element.view.width + 80); width.dispatchEvent(new Event("change", { bubbles: true }));
+      const updated = activeArchitectureDiagram().elements.find(item => item.id === element.id); const afterRatio = updated.view.width / updated.view.height;
+      return updated.view.lockAspectRatio === true && Math.abs(afterRatio - beforeRatio) < .01 && updated.view.width > beforeWidth;
+    })()`);
+    assert(aspectResize, "inspector shape resizing did not preserve the selected aspect ratio");
   });
 
   await test("architecture supports mixed multi-selection, batch alignment, and rich text shapes", async () => {

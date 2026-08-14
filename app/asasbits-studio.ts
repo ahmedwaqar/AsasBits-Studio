@@ -357,7 +357,7 @@ let architectureRichTextSession: { fieldId: string; range: Range | null; origina
 let architectureSourceTimer: ReturnType<typeof setTimeout>;
 let architectureSavedTimer: ReturnType<typeof setTimeout>;
 let architectureDrag: { id: string; pointerId: number; startX: number; startY: number; x: number; y: number; originalParentId: string; positions: Record<string, { x: number; y: number }>; latestX: number; latestY: number; moved: boolean; remembered: boolean; bypassSnap: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
-let architectureResize: { id: string; pointerId: number; handle: string; start: { x: number; y: number }; original: { x: number; y: number; width: number; height: number }; moved: boolean; remembered: boolean; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
+let architectureResize: { id: string; pointerId: number; handle: string; start: { x: number; y: number }; original: { x: number; y: number; width: number; height: number }; lockAspectRatio: boolean; moved: boolean; remembered: boolean; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
 let architectureConnection: { pointerId: number; relationshipId: string; endpoint: "source" | "target"; fixedElementId: string; fixedSide: string; fixedOffset: number; point: { x: number; y: number }; targetId: string; targetSide: string; targetOffset: number; moved: boolean; frame: number; viewport: { minX: number; minY: number; width: number; height: number } } | null = null;
 let architectureWaypointDrag: { pointerId: number; relationshipId: string; index: number; moved: boolean } | null = null;
 let architectureMarquee: { pointerId: number; start: { x: number; y: number }; current: { x: number; y: number }; additive: boolean; moved: boolean } | null = null;
@@ -2753,8 +2753,17 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
   }
   if (selected && target.id === "architecture-element-x" && Number.isFinite(numericValue)) moveArchitectureElementTree(selected, numericValue - selected.view.x, 0, diagram);
   if (selected && target.id === "architecture-element-y" && Number.isFinite(numericValue)) moveArchitectureElementTree(selected, 0, numericValue - selected.view.y, diagram);
-  if (selected && target.id === "architecture-element-width" && numericValue >= 20) selected.view.width = numericValue;
-  if (selected && target.id === "architecture-element-height" && numericValue >= 20) selected.view.height = numericValue;
+  if (selected && target.id === "architecture-element-lock-aspect") selected.view.lockAspectRatio = (target as HTMLInputElement).checked;
+  if (selected && target.id === "architecture-element-width" && numericValue >= 20) {
+    const ratio = Math.max(.001, Number(selected.view.width || 1) / Math.max(1, Number(selected.view.height || 1)));
+    selected.view.width = numericValue;
+    if (selected.view.lockAspectRatio) selected.view.height = Math.max(20, Math.round(numericValue / ratio * 10) / 10);
+  }
+  if (selected && target.id === "architecture-element-height" && numericValue >= 20) {
+    const ratio = Math.max(.001, Number(selected.view.width || 1) / Math.max(1, Number(selected.view.height || 1)));
+    selected.view.height = numericValue;
+    if (selected.view.lockAspectRatio) selected.view.width = Math.max(20, Math.round(numericValue * ratio * 10) / 10);
+  }
   if (selected && geometryField) {
     keepArchitectureParentAroundChildren(selected, diagram);
     const parent = diagram.elements.find(element => element.id === selected.parentId);
@@ -2918,6 +2927,15 @@ function renderArchitectureCanvas() {
       targetSide: architectureConnection.targetSide
     } : null
   });
+  const svg = stage.querySelector("svg") as SVGSVGElement;
+  const canvas = $("#architecture-canvas") as HTMLElement;
+  if (svg) {
+    const width = Number(svg.getAttribute("width")) || svg.viewBox.baseVal.width;
+    const height = Number(svg.getAttribute("height")) || svg.viewBox.baseVal.height;
+    stage.style.width = `${width}px`; stage.style.height = `${height}px`; stage.style.minWidth = "0"; stage.style.minHeight = "0";
+    stage.style.marginLeft = `${Math.max(0, (canvas.clientWidth - width * architectureZoom) / 2)}px`;
+    stage.style.marginTop = `${Math.max(0, (canvas.clientHeight - height * architectureZoom) / 2)}px`;
+  }
   syncArchitectureKeyboardHandles(stage);
   applySimulationOverlay(stage);
 }
@@ -2933,10 +2951,12 @@ function fitArchitectureToCanvas() {
   const width = Number(svg.getAttribute("width")) || svg.viewBox.baseVal.width;
   const height = Number(svg.getAttribute("height")) || svg.viewBox.baseVal.height;
   if (!width || !height) return;
-  architectureZoom = Math.max(0.1, Math.min(2.5, Math.floor(Math.min((canvas.clientWidth - 28) / width, (canvas.clientHeight - 28) / height) * 100) / 100));
+  const viewport = canvas.getBoundingClientRect();
+  const availableWidth = Math.max(1, viewport.width - 32); const availableHeight = Math.max(1, viewport.height - 32);
+  architectureZoom = Math.max(0.1, Math.min(2.5, Math.min(availableWidth / width, availableHeight / height)));
   renderArchitectureCanvas();
   $("#architecture-zoom-value").textContent = `${Math.round(architectureZoom * 100)}%`;
-  requestAnimationFrame(() => { canvas.scrollLeft = 0; canvas.scrollTop = 0; });
+  requestAnimationFrame(() => { canvas.scrollLeft = Math.max(0, (canvas.scrollWidth - canvas.clientWidth) / 2); canvas.scrollTop = Math.max(0, (canvas.scrollHeight - canvas.clientHeight) / 2); });
 }
 function renderDetachedArchitecture() {
   const dialog = $("#architecture-detached-dialog") as HTMLDialogElement;
@@ -3412,6 +3432,18 @@ function applyArchitectureResize(clientX: number, clientY: number, bypassSnap = 
   const minimum = 20;
   if (right - left < minimum) architectureResize.handle.includes("w") ? left = right - minimum : right = left + minimum;
   if (bottom - top < minimum) architectureResize.handle.includes("n") ? top = bottom - minimum : bottom = top + minimum;
+  if (architectureResize.lockAspectRatio) {
+    const ratio = Math.max(.001, original.width / Math.max(1, original.height));
+    const horizontal = architectureResize.handle.includes("e") || architectureResize.handle.includes("w");
+    const vertical = architectureResize.handle.includes("n") || architectureResize.handle.includes("s");
+    let width = right - left; let height = bottom - top;
+    const sizeFromWidth = !vertical || horizontal && Math.abs(width / original.width - 1) >= Math.abs(height / original.height - 1);
+    if (sizeFromWidth) height = Math.max(minimum, width / ratio); else width = Math.max(minimum, height * ratio);
+    if (vertical) architectureResize.handle.includes("n") ? top = bottom - height : bottom = top + height;
+    else { const center = (top + bottom) / 2; top = center - height / 2; bottom = center + height / 2; }
+    if (horizontal) architectureResize.handle.includes("w") ? left = right - width : right = left + width;
+    else { const center = (left + right) / 2; left = center - width / 2; right = center + width / 2; }
+  }
   const descendantIds = new Set(architectureDescendantIds(element.id));
   const descendants = activeArchitectureDiagram().elements.filter(candidate => descendantIds.has(candidate.id));
   if (descendants.length) {
@@ -4525,7 +4557,7 @@ function renderArchitecture() {
     const componentRuleFields = isComponent ? `<div class="component-constraint-controls"><div><strong>Component constraints</strong><p>Record limitations separately from the component description. Rules can reference this component as <code>SELF</code>.</p></div><button type="button" class="button secondary small" data-add-component-constraint="${esc(selectedElement.id)}">Add constraint</button>${attachedConstraints.map(item => `<button type="button" class="component-constraint-link ${item.id === architectureSelectedConstraintId ? "active" : ""}" data-select-component-constraint="${esc(item.id)}">${esc(item.name)}</button>`).join("")}${constraintEditor}</div>` : "";
     const invalidParents = new Set([selectedElement.id, ...architectureDescendantIds(selectedElement.id, diagram)]);
     const parentField = `<label><span>Nested in shape</span><select id="architecture-element-parent"><option value="">Top level</option>${diagram.elements.filter(element => !invalidParents.has(element.id)).map(element => { const unavailable = architectureElementOrAncestorUnavailable(element, diagram); return `<option value="${esc(element.id)}" ${element.id === selectedElement.parentId ? "selected" : ""} ${unavailable && element.id !== selectedElement.parentId ? "disabled" : ""}>${esc(element.name)} · ${esc(element.kind)}${unavailable ? " · locked or hidden" : ""}</option>`; }).join("")}</select><small>Nested shapes move with their parent and are serialized as nested PlantUML blocks.</small></label>`;
-    $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label>${parentField}<div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><small>Drag any of the eight blue selection handles to resize. Hold Alt/Option to bypass grid snapping.</small><div class="architecture-style-fields"><label><span>Fill</span><input id="architecture-element-fill" type="color" value="${esc(selectedElement.view.style.fill)}" /></label><label><span>Border</span><input id="architecture-element-stroke" type="color" value="${esc(selectedElement.view.style.stroke)}" /></label><label><span>Text</span><input id="architecture-element-text" type="color" value="${esc(selectedElement.view.style.text)}" /></label><label><span>Opacity</span><input id="architecture-element-opacity" type="number" min="0.1" max="1" step="0.1" value="${selectedElement.view.style.opacity}" /></label><label><span>Border width</span><input id="architecture-element-stroke-width" type="number" min="1" max="8" value="${selectedElement.view.style.strokeWidth}" /></label><label><span>Corner radius</span><input id="architecture-element-corner-radius" type="number" min="0" max="80" value="${selectedElement.view.style.cornerRadius}" /></label></div><label><span>Description</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${componentRuleFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${relationshipOptions()}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
+    $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label>${parentField}<div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><label class="architecture-aspect-lock"><input id="architecture-element-lock-aspect" type="checkbox" ${selectedElement.view.lockAspectRatio ? "checked" : ""} /><span>Keep aspect ratio</span></label><small>Drag any blue handle to resize. Hold Shift for temporary proportional resizing or Alt/Option to bypass grid snapping.</small><div class="architecture-style-fields"><label><span>Fill</span><input id="architecture-element-fill" type="color" value="${esc(selectedElement.view.style.fill)}" /></label><label><span>Border</span><input id="architecture-element-stroke" type="color" value="${esc(selectedElement.view.style.stroke)}" /></label><label><span>Text</span><input id="architecture-element-text" type="color" value="${esc(selectedElement.view.style.text)}" /></label><label><span>Opacity</span><input id="architecture-element-opacity" type="number" min="0.1" max="1" step="0.1" value="${selectedElement.view.style.opacity}" /></label><label><span>Border width</span><input id="architecture-element-stroke-width" type="number" min="1" max="8" value="${selectedElement.view.style.strokeWidth}" /></label><label><span>Corner radius</span><input id="architecture-element-corner-radius" type="number" min="0" max="80" value="${selectedElement.view.style.cornerRadius}" /></label></div><label><span>Description</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${componentRuleFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${relationshipOptions()}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
     $("#architecture-element-name")?.closest("label")?.insertAdjacentHTML("afterend", `<label><span>Stereotype</span><input id="architecture-element-stereotype" value="${esc(selectedElement.stereotype || "")}" /></label>`);
     const documentationField = $("#architecture-element-docs")?.closest("label");
     const compartments = [...(selectedElement.properties?.attributes || []).map((value, index) => `<label><span>Attribute ${index + 1}</span><input id="architecture-attribute-${index}" value="${esc(value)}" /></label>`), ...(selectedElement.properties?.operations || []).map((value, index) => `<label><span>Operation ${index + 1}</span><input id="architecture-operation-${index}" value="${esc(value)}" /></label>`)].join("");
@@ -6583,7 +6615,7 @@ $("#architecture-stage").addEventListener("pointerdown", event => {
       return;
     }
     event.preventDefault(); event.stopPropagation(); architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
-    architectureResize = { id: element.id, pointerId: (event as PointerEvent).pointerId, handle: resizeHandle.dataset.resizeHandle, start: architectureClientPoint((event as PointerEvent).clientX, (event as PointerEvent).clientY), original: { x: element.view.x, y: element.view.y, width: element.view.width, height: element.view.height }, moved: false, remembered: false, viewport };
+    architectureResize = { id: element.id, pointerId: (event as PointerEvent).pointerId, handle: resizeHandle.dataset.resizeHandle, start: architectureClientPoint((event as PointerEvent).clientX, (event as PointerEvent).clientY), original: { x: element.view.x, y: element.view.y, width: element.view.width, height: element.view.height }, lockAspectRatio: Boolean(element.view.lockAspectRatio) || (event as PointerEvent).shiftKey, moved: false, remembered: false, viewport };
     stage.classList.add("is-resizing");
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
     return;
