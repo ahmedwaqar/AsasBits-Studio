@@ -5,6 +5,94 @@ export const DIAGRAM_TYPES = ["component", "state", "sequence", "activity", "gen
 const COMPATIBLE_DIAGRAM_TYPES = [...DIAGRAM_TYPES, "class", "useCase", "deployment"];
 export const DEFAULT_LAYER_ID = "layer-main";
 
+export type DiagramNudgeDirection = "left" | "right" | "up" | "down" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown";
+export type DiagramRelationshipHandle = { type: "source" | "target" | "label" } | { type: "waypoint"; index: number };
+export type DiagramOrderMode = "front" | "back" | "forward" | "backward";
+
+const NUDGE_FINE_PX = 1;
+const NUDGE_COARSE_PX = 10;
+const ANCHOR_SIDES = new Set(["top", "right", "bottom", "left"]);
+
+export function diagramNudgeDelta(direction: DiagramNudgeDirection | string, accelerated = false) {
+  const distance = accelerated ? NUDGE_COARSE_PX : NUDGE_FINE_PX;
+  const normalized = String(direction || "").replace(/^Arrow/, "").toLowerCase();
+  if (normalized === "left") return { x: -distance, y: 0 };
+  if (normalized === "right") return { x: distance, y: 0 };
+  if (normalized === "up") return { x: 0, y: -distance };
+  if (normalized === "down") return { x: 0, y: distance };
+  return { x: 0, y: 0 };
+}
+
+export function nudgeShapeGeometry(view, direction: DiagramNudgeDirection | string, options: { accelerated?: boolean; locked?: boolean } = {}) {
+  const delta = diagramNudgeDelta(direction, options.accelerated);
+  if (options.locked || !view || (!delta.x && !delta.y)) return view;
+  const x = Number(view.x); const y = Number(view.y);
+  return { ...view, x: (Number.isFinite(x) ? x : 0) + delta.x, y: (Number.isFinite(y) ? y : 0) + delta.y };
+}
+
+function diagramElementCenter(element) {
+  return { x: Number(element?.view?.x || 0) + Number(element?.view?.width || 0) / 2, y: Number(element?.view?.y || 0) + Number(element?.view?.height || 0) / 2 };
+}
+
+function sideTowardElement(element, toward) {
+  const center = diagramElementCenter(element);
+  const dx = Number(toward?.x || 0) - center.x; const dy = Number(toward?.y || 0) - center.y;
+  const width = Math.max(1, Number(element?.view?.width) || 1); const height = Math.max(1, Number(element?.view?.height) || 1);
+  if (element?.kind === "interfaceConnector") return dx >= 0 ? "right" : "left";
+  return Math.abs(dx / width) >= Math.abs(dy / height) ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "bottom" : "top");
+}
+
+function finitePoint(point, fallback = { x: 0, y: 0 }) {
+  const x = Number(point?.x); const y = Number(point?.y);
+  return { x: Number.isFinite(x) ? x : fallback.x, y: Number.isFinite(y) ? y : fallback.y };
+}
+
+/**
+ * Return a relationship route with one keyboard nudge applied. The diagram and
+ * relationship are never mutated; an unchanged route reference signals a no-op.
+ */
+export function nudgeRelationshipHandle(diagram, relationshipId, handle: DiagramRelationshipHandle, direction: DiagramNudgeDirection | string, options: { accelerated?: boolean; locked?: boolean; respectLockedLayers?: boolean } = {}) {
+  const relationship = diagram?.relationships?.find(item => item.id === relationshipId);
+  if (!relationship || !handle) return null;
+  const route = relationship.route || { points: [], labelOffset: { x: 0, y: -8 }, sourceSide: "", targetSide: "" };
+  const layerLocked = options.respectLockedLayers !== false && diagram?.layers?.find(layer => layer.id === relationship.layerId)?.locked;
+  const delta = diagramNudgeDelta(direction, options.accelerated);
+  if (options.locked || layerLocked || (!delta.x && !delta.y)) return relationship.route || route;
+
+  if (handle.type === "waypoint") {
+    const index = Number(handle.index);
+    const currentPoints = Array.isArray(route.points) ? route.points : [];
+    if (!Number.isInteger(index) || index < 0 || index >= currentPoints.length) return relationship.route || route;
+    const current = finitePoint(currentPoints[index]);
+    const points = currentPoints.map((point, pointIndex) => pointIndex === index ? { ...point, x: current.x + delta.x, y: current.y + delta.y } : point);
+    return { ...route, points };
+  }
+
+  if (handle.type === "label") {
+    const current = finitePoint(route.labelOffset, { x: 0, y: -8 });
+    return { ...route, labelOffset: { ...(route.labelOffset || {}), x: current.x + delta.x, y: current.y + delta.y } };
+  }
+
+  if (handle.type !== "source" && handle.type !== "target") return relationship.route || route;
+  const element = diagram?.elements?.find(item => item.id === relationship[handle.type]);
+  const counterpartId = relationship[handle.type === "source" ? "target" : "source"];
+  const counterpart = diagram?.elements?.find(item => item.id === counterpartId);
+  if (!element?.view || !counterpart?.view) return relationship.route || route;
+  const anchorKey = handle.type === "source" ? "sourceAnchor" : "targetAnchor";
+  const sideKey = handle.type === "source" ? "sourceSide" : "targetSide";
+  const currentAnchor = route[anchorKey] || {};
+  const configuredSide = ANCHOR_SIDES.has(currentAnchor.side) ? currentAnchor.side : ANCHOR_SIDES.has(route[sideKey]) ? route[sideKey] : "";
+  const side = configuredSide || sideTowardElement(element, diagramElementCenter(counterpart));
+  const along = side === "top" || side === "bottom" ? delta.x : delta.y;
+  if (!along) return relationship.route || route;
+  const edgeLength = Math.max(1, Number(side === "top" || side === "bottom" ? element.view.width : element.view.height) || 1);
+  const numericOffset = Number(currentAnchor.offset);
+  const offset = Number.isFinite(numericOffset) ? numericOffset : 0.5;
+  const nextOffset = Math.max(0, Math.min(1, offset + along / edgeLength));
+  if (nextOffset === offset && currentAnchor.side === side && currentAnchor.fixed === true && route[sideKey] === side) return relationship.route || route;
+  return { ...route, [sideKey]: side, [anchorKey]: { ...currentAnchor, side, offset: nextOffset, fixed: true } };
+}
+
 const defaultViewStyle = () => ({
   theme: "asasbits",
   grid: true,
@@ -87,6 +175,42 @@ export function distributeDiagramElements(diagram, ids, axis) {
   return true;
 }
 
+/** Reorder selected shapes/connectors within their visual stratum, preserving selection order. */
+export function orderDiagramSelection(diagram, tokens, mode: DiagramOrderMode) {
+  const selected = new Set(tokens || []);
+  if (!selected.size || !["front", "back", "forward", "backward"].includes(mode)) return false;
+  const containerIds = new Set((diagram.elements || []).filter(element => element.kind === "package" || element.properties?.renderBehindContents || (diagram.elements || []).some(candidate => candidate.parentId === element.id)).map(element => element.id));
+  const strataByScope = new Map<string, any[]>();
+  const add = (scope, entry) => { const entries = strataByScope.get(scope) || []; entries.push(entry); strataByScope.set(scope, entries); };
+  (diagram.elements || []).forEach((item, index) => {
+    const region = Number.isInteger(item.properties?.concurrentRegion) ? item.properties.concurrentRegion : -1;
+    add(`${containerIds.has(item.id) ? "container" : "content"}:${item.parentId || "root"}:${region}`, { item, token: item.id, z: Number(item.view?.z || 0), index, relationship: false });
+  });
+  (diagram.relationships || []).forEach((item, index) => {
+    const region = Number.isInteger(item.concurrentRegion) ? item.concurrentRegion : -1;
+    add(`content:${item.parentId || "root"}:${region}`, { item, token: `edge:${item.id}`, z: Number(item.z || 0), index: (diagram.elements || []).length + index, relationship: true });
+  });
+  const strata = [...strataByScope.values()];
+  let changed = false;
+  strata.forEach(entries => {
+    entries.sort((left, right) => left.z - right.z || left.index - right.index);
+    if (!entries.some(entry => selected.has(entry.token))) return;
+    const before = entries.map(entry => entry.token).join("\0");
+    if (mode === "front" || mode === "back") {
+      const chosen = entries.filter(entry => selected.has(entry.token));
+      const rest = entries.filter(entry => !selected.has(entry.token));
+      entries.splice(0, entries.length, ...(mode === "front" ? [...rest, ...chosen] : [...chosen, ...rest]));
+    } else if (mode === "forward") {
+      for (let index = entries.length - 2; index >= 0; index--) if (selected.has(entries[index].token) && !selected.has(entries[index + 1].token)) [entries[index], entries[index + 1]] = [entries[index + 1], entries[index]];
+    } else {
+      for (let index = 1; index < entries.length; index++) if (selected.has(entries[index].token) && !selected.has(entries[index - 1].token)) [entries[index], entries[index - 1]] = [entries[index - 1], entries[index]];
+    }
+    entries.forEach((entry, index) => { if (entry.relationship) entry.item.z = index + 1; else entry.item.view.z = index + 1; });
+    changed ||= before !== entries.map(entry => entry.token).join("\0");
+  });
+  return changed;
+}
+
 export function normalizeDiagram(diagram) {
   diagram.id ||= crypto.randomUUID();
   diagram.type = COMPATIBLE_DIAGRAM_TYPES.includes(diagram.type) ? diagram.type : "component";
@@ -161,7 +285,7 @@ export function normalizeDiagram(diagram) {
       seen.add(parentId); parentId = diagram.elements.find(candidate => candidate.id === parentId)?.parentId || "";
     }
   });
-  diagram.elements.filter(element => element.kind === "package").forEach(element => {
+  diagram.elements.forEach(element => {
     element.properties ||= {}; element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id);
   });
   diagram.groups = (Array.isArray(diagram.groups) ? diagram.groups : []).map(group => {
@@ -192,20 +316,79 @@ export function normalizeDiagram(diagram) {
   return diagram;
 }
 
-export function packageMemberIds(diagram, packageId) {
-  const members = [packageId];
+/**
+ * Return a shape and every shape structurally nested below it. Coordinates are
+ * absolute on the canvas; parentId supplies containment and move semantics.
+ */
+export function containedElementIds(diagram, parentId) {
+  if (!diagram?.elements?.some(element => element.id === parentId)) return [];
+  const members = [parentId];
   const visit = parentId => diagram.elements.filter(element => element.parentId === parentId).forEach(element => {
     if (!members.includes(element.id)) { members.push(element.id); visit(element.id); }
   });
-  visit(packageId);
+  visit(parentId);
   return members;
+}
+
+// Backward-compatible name retained for callers that predate generic shape
+// containment. Packages and every other canvas shape now share the same tree.
+export function packageMemberIds(diagram, packageId) {
+  return containedElementIds(diagram, packageId);
+}
+
+export function diagramElementNestingTarget(diagram, elementOrId, options: { requireFullContainment?: boolean; candidateFilter?: (element: any) => boolean } = {}) {
+  const element = typeof elementOrId === "string" ? diagram?.elements?.find(candidate => candidate.id === elementOrId) : elementOrId;
+  if (!element?.view) return null;
+  const excluded = new Set(containedElementIds(diagram, element.id));
+  const left = Number(element.view.x) || 0; const top = Number(element.view.y) || 0;
+  const width = Math.max(0, Number(element.view.width) || 0); const height = Math.max(0, Number(element.view.height) || 0);
+  const right = left + width; const bottom = top + height;
+  const center = { x: left + width / 2, y: top + height / 2 };
+  const contains = candidate => {
+    if (!candidate?.view || excluded.has(candidate.id) || options.candidateFilter && !options.candidateFilter(candidate)) return false;
+    const candidateLeft = Number(candidate.view.x) || 0; const candidateTop = Number(candidate.view.y) || 0;
+    const candidateWidth = Math.max(0, Number(candidate.view.width) || 0); const candidateHeight = Math.max(0, Number(candidate.view.height) || 0);
+    const candidateRight = candidateLeft + candidateWidth; const candidateBottom = candidateTop + candidateHeight;
+    if (options.requireFullContainment) return left >= candidateLeft && top >= candidateTop && right <= candidateRight && bottom <= candidateBottom;
+    return center.x >= candidateLeft && center.x <= candidateRight && center.y >= candidateTop && center.y <= candidateBottom;
+  };
+  const depth = candidate => {
+    let value = 0; let parentId = candidate.parentId; const seen = new Set([candidate.id]);
+    while (parentId && !seen.has(parentId)) { seen.add(parentId); value++; parentId = diagram.elements.find(item => item.id === parentId)?.parentId || ""; }
+    return value;
+  };
+  return diagram.elements.filter(contains).sort((leftCandidate, rightCandidate) => {
+    const depthDifference = depth(rightCandidate) - depth(leftCandidate);
+    if (depthDifference) return depthDifference;
+    const leftArea = Math.max(0, Number(leftCandidate.view.width) || 0) * Math.max(0, Number(leftCandidate.view.height) || 0);
+    const rightArea = Math.max(0, Number(rightCandidate.view.width) || 0) * Math.max(0, Number(rightCandidate.view.height) || 0);
+    return leftArea - rightArea || Number(rightCandidate.view.z || 0) - Number(leftCandidate.view.z || 0);
+  })[0] || null;
+}
+
+export function setDiagramElementParent(diagram, elementId, parentId = "") {
+  const element = diagram?.elements?.find(candidate => candidate.id === elementId);
+  if (!element) return false;
+  if (parentId) {
+    const parent = diagram.elements.find(candidate => candidate.id === parentId);
+    if (!parent || containedElementIds(diagram, elementId).includes(parentId)) return false;
+  }
+  const nextParentId = parentId || "";
+  if ((element.parentId || "") === nextParentId) return false;
+  element.parentId = nextParentId;
+  diagram.elements.forEach(candidate => {
+    candidate.properties ||= {};
+    candidate.properties.containsElements = diagram.elements.some(child => child.parentId === candidate.id);
+  });
+  return true;
 }
 
 export function groupedElementIds(diagram, elementId) {
   const manual = (diagram.groups || []).find(group => group.memberIds.includes(elementId));
   if (manual) return [...manual.memberIds];
   const element = diagram.elements.find(item => item.id === elementId);
-  return element?.kind === "package" ? packageMemberIds(diagram, elementId) : [elementId];
+  if (!element) return [];
+  return diagram.elements.some(candidate => candidate.parentId === elementId) ? containedElementIds(diagram, elementId) : [elementId];
 }
 
 export function groupElements(diagram, memberIds, name = "Group") {
@@ -223,6 +406,33 @@ export function ungroupElements(diagram, elementId) {
   if (!group) return null;
   diagram.groups = diagram.groups.filter(item => item.id !== group.id);
   return group;
+}
+
+export function ungroupContainerContents(diagram, containerId) {
+  const container = diagram.elements.find(element => element.id === containerId);
+  if (!container) return null;
+  const childIds = diagram.elements.filter(element => element.parentId === containerId).map(element => element.id);
+  if (!childIds.length) return null;
+  const children = diagram.elements.filter(element => childIds.includes(element.id));
+  const childFloor = Math.min(...children.map(element => Number(element.view?.z || 1)));
+  container.view.z = childFloor - 1;
+  children.forEach((element, index) => { element.parentId = container.parentId || ""; element.view.z = Math.max(Number(element.view?.z || 1), container.view.z + index + 1); });
+  diagram.relationships.forEach(relationship => {
+    if (relationship.parentId !== containerId) return;
+    relationship.parentId = container.parentId || "";
+    relationship.concurrentRegion = -1;
+    relationship.z = Math.max(Number(relationship.z || 0), container.view.z + 0.5);
+  });
+  container.properties ||= {};
+  container.properties.containsElements = false;
+  container.properties.renderBehindContents = true;
+  delete container.properties.concurrentRegions;
+  delete container.properties.concurrentSeparatorOffsets;
+  diagram.elements.forEach(element => {
+    element.properties ||= {};
+    element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id);
+  });
+  return { containerId, childIds };
 }
 
 export function normalizeArchitectureWorkspace(architecture) {

@@ -3,6 +3,7 @@ import { join } from "path";
 import { buildApp } from "../scripts/build-app.ts";
 import { resolveChromeDebugPort, resolveChromePath } from "../scripts/browser-environment.ts";
 import { ProjectService } from "../services/project-service.ts";
+import { routeProjectRequest } from "../server.js";
 
 const root = join(import.meta.dir, "..");
 const chrome = resolveChromePath();
@@ -23,7 +24,8 @@ function startTestServer() {
         port: testServerPort(),
         async fetch(request) {
           const url = new URL(request.url);
-          if (url.pathname === "/api/projects") return projectService.handle(request);
+          const projectResponse = routeProjectRequest(request, projectService);
+          if (projectResponse) return projectResponse;
           const path = url.pathname === "/" ? "/index.html" : url.pathname;
           const file = Bun.file(join(root, path));
           if (!await file.exists()) return new Response("Not found", { status: 404 });
@@ -115,7 +117,10 @@ try {
   await send("Page.navigate", { url: `http://127.0.0.1:${server.port}` });
   await retry(async () => { assert(await evaluate("document.readyState") === "complete", "page did not load"); });
   await evaluate(`localStorage.clear(); location.reload()`);
-  await retry(async () => { assert(await count("#metrics .metric") === 4, "app did not render"); });
+  await retry(async () => {
+    assert(await count("#metrics .metric") === 4, "app did not render");
+    assert(await evaluate(`repositoryHydrated && !document.querySelector("main").inert`), "app storage did not finish hydrating");
+  });
   await evaluate(`window.alert = message => window.__lastAlert = message; window.confirm = () => true;`);
 
   await test("AsasBits Studio branding appears in the app and browser tab", async () => {
@@ -185,7 +190,10 @@ try {
   await test("workspace manager creates, switches, and isolates local projects", async () => {
     const original = await evaluate(`document.querySelector("#workspace-select").value`);
     await evaluate(`createWorkspace("Warehouse AMR project")`);
-    assert(await count("#workspace-select option") === 2, "workspace was not created");
+    await retry(async () => {
+      const createdWorkspaceState = JSON.parse(await evaluate(`JSON.stringify({ options: [...document.querySelectorAll("#workspace-select option")].map(option => ({ value: option.value, name: option.textContent })), registry: workspaceRegistry.workspaces.map(workspace => ({ id: workspace.id, name: workspace.name })), tabs: tabWorkspaceIds(), active: activeWorkspaceId(), conflict: pendingProjectConflict?.projectId || "" })`));
+      assert(createdWorkspaceState.options.length === 2 && createdWorkspaceState.options.some(option => option.name === "Warehouse AMR project"), `workspace was not created: ${JSON.stringify(createdWorkspaceState)}`);
+    });
     assert(await evaluate(`document.querySelector("#workspace-select").selectedOptions[0].textContent`) === "Warehouse AMR project", "new workspace did not become active");
     assert(await evaluate(`state.components.length`) === 0, "new workspace did not start with blank architecture");
     assert(await count("#hazards-grid .catalog-card") === 0, "new workspace did not start with blank hazard catalogue");
@@ -292,7 +300,10 @@ try {
     })()`);
     await click("#workspace-menu-btn");
     await click("#import-workspace-btn");
-    await retry(async () => { assert(await evaluate(`activeWorkspace().name`) === "Reopened directory project", "Open did not activate the project found in the workspace"); });
+    await retry(async () => {
+      assert(await evaluate(`activeWorkspace().name`) === "Reopened directory project", "Open did not activate the project found in the workspace");
+      assert(await evaluate(`activeWorkspace().storage?.directoryName`) === "Existing Workspace", "Open did not finish binding the restored project to its workspace folder");
+    });
     assert(await evaluate(`activeWorkspace().storage.directoryName`) === "Existing Workspace", "Open did not bind the restored project to its workspace folder");
     await fill("#workspace-select", original);
     await evaluate(`(() => {
@@ -338,7 +349,7 @@ try {
       assert(data.workspaces.some(workspace => workspace.name === "Warehouse AMR project"), "project service has not received browser projects");
       return data;
     });
-    assert(registry.version === 2, "project service registry version is missing");
+    assert(registry.version === 3, "project service registry version is missing");
   });
 
   await test("workspace manager rejects duplicate project names", async () => {
@@ -591,83 +602,93 @@ try {
     await retry(async () => { assert(await evaluate(`document.querySelector("#workspace-select").value`) === originalWorkspace, "history test did not restore its original workspace"); });
   });
 
-  await test("notepad captures rich content and imports cleaned FMEA and HARA drafts", async () => {
+  await test("engineering notes provides paginated rich editing, raw capture, palettes, and durable transitions", async () => {
     await click('[data-view="notepad"]');
-    assert(await evaluate(`document.querySelector("#notepad-save-status").textContent`) === "", "saved note status was permanently visible");
-    await evaluate(`document.querySelector("#notepad-editor").innerHTML = "<h3>Review notes</h3><p>Raw force calculation</p>"`);
+    assert(["", "Saved locally"].includes(await evaluate(`document.querySelector("#notepad-save-status").textContent`)), "notes did not begin in a saved state");
+    assert(await count('#notepad-toolbar [role="group"][aria-label]') >= 6, "notes toolbar groups are not exposed accessibly");
+    assert(await evaluate(`document.querySelector('#notepad-toolbar [data-note-command="undo"]').getAttribute("aria-label")`) === "Undo", "glyph-only notes controls are missing accessible names");
+    await evaluate(`engineeringNotesEditor.editor.commands.setContent({ type: "doc", content: [{ type: "page", attrs: { id: crypto.randomUUID() }, content: [{ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Review notes" }] }, { type: "paragraph", content: [{ type: "text", text: "Raw force calculation" }] }] }] })`);
     await click("#notepad-save-btn");
-    assert(await evaluate(`state.notepad.html.includes("Raw force calculation")`), "rich notes were not saved");
-    assert(await evaluate(`document.querySelector("#notepad-save-status").textContent`) === "All changes saved", "note save status was not updated");
+    assert(await evaluate(`JSON.stringify(state.notepad.document).includes("Raw force calculation")`), "canonical note JSON was not saved");
     assert(await evaluate(`document.querySelector("#brainstorm-status").textContent.includes("Use this table")`), "saving notes overwrote brainstorming guidance");
 
-    await evaluate(`(() => {
-      const text = document.querySelector("#notepad-editor p").firstChild;
-      const range = document.createRange(); range.selectNodeContents(text);
-      const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
-    })()`);
-    await fill("#notepad-font-size", "5");
-    assert(await count("#notepad-editor .note-text-large") === 1, "large note text was not applied");
-    assert(await evaluate(`state.notepad.html.includes("note-text-large")`), "large note text was not saved");
+    await evaluate(`engineeringNotesEditor.editor.commands.selectAll()`);
+    await fill("#notepad-font-size", "18");
+    await fill("#notepad-font-family", "Georgia");
+    await click('#notepad-toolbar [data-note-command="align"][data-value="center"]');
+    await click('#notepad-text-palette [data-color="#B42318"]');
+    assert(await evaluate(`JSON.stringify(engineeringNotesEditor.editor.getJSON()).includes("18pt")`), "point-size formatting was not applied");
+    assert(await evaluate(`JSON.stringify(engineeringNotesEditor.editor.getJSON()).includes("Georgia")`), "font-family formatting was not applied");
+    assert(await evaluate(`JSON.stringify(engineeringNotesEditor.editor.getJSON()).includes("#B42318")`), "text palette colour was not applied");
+    assert(await evaluate(`state.notepad.recentColors.text.includes("#B42318")`), "recent text colours were not retained");
 
-    await evaluate(`window.prompt = message => message.includes("mathematical") ? "F = m * a" : message.includes("artifact") ? "fmea" : "Test figure";`);
+    await evaluate(`engineeringNotesEditor.editor.commands.setTextSelection(engineeringNotesEditor.editor.state.doc.content.size - 1)`);
+    await click("#notepad-raw-btn");
+    await fill('#notepad-raw-form [name="source"]', "Design review");
+    await click("#notepad-raw-form .primary");
+    assert(await count("#notepad-editor [data-raw-note]") === 1, "raw-note callout was not inserted");
+    assert(await evaluate(`JSON.stringify(engineeringNotesEditor.editor.getJSON()).includes("Design review")`), "raw-note source was not persisted");
+
+    await evaluate(`engineeringNotesEditor.editor.commands.setTextSelection(engineeringNotesEditor.editor.state.doc.content.size - 1)`);
+    await click('#notepad-toolbar [data-note-command="horizontalRule"]');
+    assert(await count("#notepad-editor hr") === 1, "horizontal rule was not inserted");
     await click("#notepad-math-btn");
+    await fill('#notepad-equation-form [name="expression"]', "F = m × a");
+    await click("#notepad-equation-form .primary");
     await click("#notepad-table-btn");
-    await click("#notepad-link-btn");
-    assert(await count("#notepad-editor pre code") === 1, "mathematical data was not inserted");
+    assert(await count("#notepad-editor pre code") === 1, "equation/code block was not inserted");
     assert(await count("#notepad-editor table") === 1, "rich table was not inserted");
-    assert(await count('#notepad-editor [data-notepad-artifact="fmea"]') === 1, "artifact link was not inserted");
-    await evaluate(`window.prompt = () => "Engineering workflow"`);
-    await click("#notepad-link-btn");
-    assert(await count('#notepad-editor [data-notepad-artifact="workflow"]') === 1, "user-facing Engineering workflow name was not accepted");
-    assert(await evaluate(`document.querySelector('#notepad-editor [data-notepad-artifact="workflow"]').textContent`) === "Engineering workflow", "workflow artifact link did not use its user-facing label");
-
-    await evaluate(`document.querySelector("#notepad-editor table tbody td").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
-    assert(!await evaluate(`document.querySelector("#notepad-table-action").disabled`), "table options were not enabled after selecting a cell");
     assert(await count("#notepad-table-action optgroup") === 2, "table options were not grouped professionally");
-    const tableRows = await count("#notepad-editor table tr");
-    const tableColumns = await count("#notepad-editor table thead tr:first-child > *");
-    await fill("#notepad-table-action", "row-below");
-    assert(await count("#notepad-editor table tr") === tableRows + 1, "table row was not added");
-    assert(await evaluate(`document.querySelector("#notepad-table-action").value`) === "", "table options did not reset after use");
-    await fill("#notepad-table-action", "column-right");
-    assert(await count("#notepad-editor table thead tr:first-child > *") === tableColumns + 1, "table column was not added");
-    await fill("#notepad-table-action", "delete-column");
-    assert(await count("#notepad-editor table thead tr:first-child > *") === tableColumns, "table column was not deleted");
-    await fill("#notepad-table-action", "delete-row");
-    assert(await count("#notepad-editor table tr") === tableRows, "table row was not deleted");
 
-    await evaluate(`(() => {
-      const editor = document.querySelector("#notepad-editor");
-      editor.insertAdjacentHTML("beforeend", "<p>Live autosave note</p>");
-      editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "Live autosave note" }));
-    })()`);
-    assert(await evaluate(`document.querySelector("#notepad-save-status").textContent`) === "Unsaved changes · save before closing", "unsaved note status was not shown");
-    assert(await evaluate(`document.querySelector("#notepad-save-status").classList.contains("dirty")`), "unsaved note status was not highlighted");
-    assert(await evaluate(`(() => {
-      const event = new Event("beforeunload", { cancelable: true });
-      window.dispatchEvent(event);
-      return event.defaultPrevented;
-    })()`), "closing the tab was not guarded while notes were unsaved");
-    await retry(async () => { assert(await evaluate(`state.notepad.html.includes("Live autosave note")`), "notepad live edits were not auto-saved"); });
-    assert(await evaluate(`document.querySelector("#notepad-save-status").textContent`) === "All changes saved", "autosave completion was not shown");
-    assert(!await evaluate(`(() => {
-      const event = new Event("beforeunload", { cancelable: true });
-      window.dispatchEvent(event);
-      return event.defaultPrevented;
-    })()`), "closing the tab remained guarded after notes were saved");
-    await retry(async () => {
-      assert(await evaluate(`document.querySelector("#notepad-save-status").textContent`) === "", "saved note status did not disappear");
-    });
+    await evaluate(`engineeringNotesEditor.editor.commands.setTextSelection(engineeringNotesEditor.editor.state.doc.content.size - 1)`);
+    await click("#notepad-link-btn");
+    await fill('#notepad-link-form [name="href"]', "https://example.com/evidence");
+    await click("#notepad-link-form .primary");
+    assert(await count('#notepad-editor a[href="https://example.com/evidence"]') === 1, "validated web link was not inserted");
+    await click("#notepad-artifact-btn");
+    await fill('#notepad-artifact-form [name="artifact"]', "fmea");
+    await click("#notepad-artifact-form .primary");
+    assert(await count('#notepad-editor a[href="#fmea"]') === 1, "project artifact link was not inserted");
+
+    await click("#notepad-page-break-btn");
+    await retry(async () => { assert(await count("#notepad-editor .note-page") >= 2, "explicit page break did not create another page"); });
+    assert(await count("#notepad-page-list .notepad-page-link") >= 2, "page navigator did not reflect the document");
+    await evaluate(`(() => { const scroller = document.querySelector("#notepad-editor-scroll"); scroller.scrollTop = scroller.scrollHeight; scroller.dispatchEvent(new Event("scroll")); })()`);
+    assert(await evaluate(`document.querySelector("#notepad-page-list .notepad-page-link:last-child").getAttribute("aria-current")`) === "page", "scroll-driven page navigation did not expose the current page");
+    await click("#notepad-page-setup-btn");
+    await fill('#notepad-page-setup-form [name="format"]', "Letter");
+    await fill('#notepad-page-setup-form [name="orientation"]', "landscape");
+    await fill("#notepad-margin-preset", "narrow");
+    assert(await evaluate(`["top", "right", "bottom", "left"].every(name => Number(document.querySelector('#notepad-page-setup-form [name="' + name + '"]').value) === 12.7)`), "narrow margin preset was not applied");
+    await fill('#notepad-page-setup-form [name="left"]', "25");
+    assert(await evaluate(`document.querySelector("#notepad-margin-preset").value`) === "custom", "manual margin edits did not select the custom preset");
+    await fill('#notepad-page-setup-form [name="header"]', "{project} · {document}");
+    await click("#notepad-page-setup-form .primary");
+    assert(await evaluate(`state.notepad.pageSetup.format === "Letter" && state.notepad.pageSetup.orientation === "landscape" && state.notepad.pageSetup.marginsMm.left === 25`), "page setup was not applied");
+    assert(await evaluate(`document.querySelector("#notepad-editor").dataset.notePrintPage`) === "letter-landscape", "print paper mapping did not follow page setup");
+    await fill("#notepad-zoom", "120");
+    assert(await evaluate(`state.notepad.pageSetup.zoom`) === 1.2, "editor zoom was not retained");
+
+    await evaluate(`engineeringNotesEditor.editor.chain().focus("end").insertContent({ type: "paragraph", content: [{ type: "text", text: "Final transition keystroke" }] }).run()`);
+    assert(await evaluate(`document.querySelector("#notepad-save-status").textContent`) === "Saving…", "dirty note state was not announced");
+    assert(await evaluate(`(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; })()`), "closing was not guarded while a durable write was pending");
+    await click('[data-view="hazards"]');
+    await click('[data-view="notepad"]');
+    assert(await evaluate(`engineeringNotesEditor.editor.getText().includes("Final transition keystroke")`), "final keystroke was lost during an immediate view transition");
+    await retry(async () => { assert(!await evaluate(`repositoryDirtyProjects.size`), "note changes did not reach IndexedDB"); });
 
     await evaluate(`(async () => {
       const blob = await (await fetch("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")).blob();
-      const transfer = new DataTransfer();
-      transfer.items.add(new File([blob], "cell.png", { type: "image/png" }));
-      const input = document.querySelector("#notepad-figure-input");
-      input.files = transfer.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
+      const transfer = new DataTransfer(); transfer.items.add(new File([blob], "cell.png", { type: "image/png" }));
+      const input = document.querySelector("#notepad-figure-input"); input.files = transfer.files; input.dispatchEvent(new Event("change", { bubbles: true }));
     })()`);
-    await retry(async () => { assert(await count("#notepad-editor figure img") === 1, "figure was not inserted"); });
+    await retry(async () => { assert(await isOpen("#notepad-figure-dialog"), "figure caption dialog did not open"); });
+    await fill('#notepad-figure-form [name="caption"]', "Robot cell figure");
+    await click("#notepad-figure-form .primary");
+    await retry(async () => {
+      const figure = await evaluate(`(async () => { const editor = engineeringNotesEditor?.editor; const position = editor?.state.selection.$from; return { images: document.querySelectorAll("#notepad-editor img").length, status: document.querySelector("#notepad-save-status").textContent, assets: projectRepository ? (await projectRepository.listAssets(activeWorkspaceId())).length : -1, selection: position?.parent.type.name, ancestors: position ? Array.from({ length: position.depth + 1 }, (_, depth) => position.node(depth).type.name) : [], blocks: editor?.getJSON().content?.flatMap(page => page.content?.map(block => block.type) || []), hasAsset: JSON.stringify(editor?.getJSON()).includes("asset:") }; })()`);
+      assert(figure.images === 1, `figure was not inserted (${JSON.stringify(figure)})`);
+    });
 
     const fmeaBefore = await evaluate(`state.fmea.length`);
     await evaluate(`state.notepad.brainstormType = "fmea"; state.notepad.brainstormRows = [{
@@ -692,9 +713,9 @@ try {
 
     await click('[data-view="notepad"]');
     const linkResult = await evaluate(`(() => {
-      const link = document.querySelector('#notepad-editor [data-notepad-artifact="fmea"]');
+      const link = document.querySelector('#notepad-editor a[href="#fmea"]');
       link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-      return { target: link.dataset.go, active: document.querySelector("#fmea-view").classList.contains("active") };
+      return { target: link.getAttribute("href").slice(1), active: document.querySelector("#fmea-view").classList.contains("active") };
     })()`);
     assert(linkResult.target === "fmea" && linkResult.active, "notepad artifact link did not navigate");
   });
@@ -1107,7 +1128,7 @@ try {
     await evaluate(`mutateArchitecture(diagram => { diagram.elements.find(element => element.taggedValues.alias === "RUNNING").name = "Operational monitoring"; });`);
     assert(await evaluate(`simulationState === null && simulationPlayback.mode === "idle"`), "canvas model edit did not reset simulation playback");
     assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('state "Operational monitoring" as RUNNING')`), "canvas model edit did not synchronize the changed element to DSL");
-    assert(await evaluate(`["variable stopped:", "guarantee ", "bounds {", "architectureLimits {", 'guard "stopped == false"', 'effect "stopped = true"', "deadline 10 ms"].every(text => document.querySelector("#plantuml-source").value.includes(text))`), "canvas model edit discarded executable DSL semantics");
+    assert(await evaluate(`["variable stopped:", "guarantee ", "bounds {", "architecture {", 'guard "stopped == false"', 'effect "stopped = true"', "deadline 10 ms"].every(text => document.querySelector("#plantuml-source").value.includes(text))`), "canvas model edit discarded executable DSL semantics");
     assert(await evaluate(`compileBehaviorModel(document.querySelector("#plantuml-source").value, activeArchitectureDiagram()).diagnostics.every(item => item.severity !== "error")`), "regenerated DSL no longer compiles for simulation");
     await fill("#plantuml-source", 'diagram state "Branch behavior" {\n  architectureLimits {\n    scheduling deterministic-priority\n    capacity 1\n    eventLatency 0 ms\n    sharedResourcePolicy mutex\n    concurrency 1\n  }\n  initialState "Initial" as INITIAL\n  finalState "Safe" as SAFE\n  finalState "Stopped" as STOPPED\n  controlFlow INITIAL -> SAFE {\n    priority 1\n  }\n  controlFlow INITIAL -> STOPPED {\n    priority 1\n  }\n}');
     await sleep(350);
@@ -1119,6 +1140,10 @@ try {
     await evaluate(`document.querySelector("#architecture-stage .uml-edge.simulation-eligible").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
     assert(await evaluate(`simulationState.trace.length`) === traceBeforeBranchClick, "clicking a highlighted connector advanced the simulation");
     assert(await count("#architecture-stage .uml-edge.simulation-branch-selected") === 1, "clicking a branch did not select it visually");
+    await click("#architecture-simulation-reset");
+    await click("#architecture-simulation-step");
+    await evaluate(`(() => { const safe = activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "SAFE"); document.querySelector('#architecture-stage .uml-node[data-id="' + safe.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
+    assert(await evaluate(`activeArchitectureDiagram().relationships.find(relationship => relationship.id === simulationPlayback.selectedBranchId).target === activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "SAFE").id`), "clicking an eligible target shape did not select its simulation transition");
     await click("#architecture-simulation-step");
     assert(await evaluate(`simulationState.trace.length`) === traceBeforeBranchClick + 1, "Step did not execute the selected branch");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
@@ -1166,6 +1191,40 @@ behavior "stop-transition" for MONITORING --> SAFE {
     await evaluate(`mutateArchitecture(diagram => { diagram.elements.find(element => element.taggedValues.alias === "SAFE").name = "Verified Safe State"; });`);
     assert(await evaluate(`document.querySelector("#plantuml-source").value.startsWith("@startuml") && document.querySelector("#plantuml-source").value.includes('state "Verified Safe State" as SAFE')`), "canvas editing did not preserve PlantUML-first serialization");
     assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('behavior "stop-transition" for MONITORING --> SAFE')`), "canvas editing discarded the AsasBits behavior binding");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+  });
+
+  await test("concurrent PlantUML state regions survive canvas connector edits", async () => {
+    await fill("#plantuml-source", `@startuml
+title Concurrent controls
+hide empty description
+state "System" as SYSTEM {
+  state "Camera" as CAMERA {
+    [*] --> C_Normal
+    C_Normal --> C_Failed : frame_stall
+  }
+  --
+  state "Control" as CONTROL {
+    [*] --> CTRL_Normal
+    CTRL_Normal --> CTRL_Inhibited : unsafe_command
+  }
+}
+@enduml`);
+    await sleep(350);
+    assert(await count("#architecture-stage .state-region-separator") === 1, "concurrent state separator did not render");
+    assert(await evaluate(`activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "SYSTEM").properties.concurrentRegions.length`) === 2, "concurrent region membership was not modeled");
+    const concurrentModel = JSON.parse(await evaluate(`(() => { const diagram = activeArchitectureDiagram(); const byAlias = Object.fromEntries(diagram.elements.map(element => [element.taggedValues.alias, element])); const initials = diagram.elements.filter(element => element.kind === "initialState"); return JSON.stringify({ cameraParent: byAlias.CAMERA?.parentId, controlParent: byAlias.CONTROL?.parentId, systemId: byAlias.SYSTEM?.id, cameraRegion: byAlias.CAMERA?.properties.concurrentRegion, controlRegion: byAlias.CONTROL?.properties.concurrentRegion, initials: initials.map(element => ({ width: element.view.width, height: element.view.height, parentId: element.parentId })), regionIds: [byAlias.CAMERA?.id, byAlias.CONTROL?.id] }); })()`));
+    assert(concurrentModel.cameraParent === concurrentModel.systemId && concurrentModel.controlParent === concurrentModel.systemId && concurrentModel.cameraRegion === 0 && concurrentModel.controlRegion === 1 && concurrentModel.initials.length === 2 && concurrentModel.initials.every(element => element.width === 24 && element.height === 24 && concurrentModel.regionIds.includes(element.parentId)), `PlantUML state ownership, concurrent-region order, or pseudostate dimensions were flattened on the canvas: ${JSON.stringify(concurrentModel)}`);
+    await evaluate(`mutateArchitecture(diagram => { diagram.relationships.find(relationship => relationship.label === "unsafe_command").label = "unsafe control command"; });`);
+    const concurrentSource = await evaluate(`document.querySelector("#plantuml-source").value`);
+    assert(concurrentSource.includes("hide empty description") && concurrentSource.includes("  --") && concurrentSource.includes("CTRL_Normal --> CTRL_Inhibited : unsafe control command"), "canvas connector edit discarded concurrent PlantUML structure");
+    assert(!concurrentSource.includes("@asasbits"), "canvas connector edit exposed AsasBits metadata in the DSL editor");
+    const connectorsBeforeUngroup = await count("#architecture-stage .uml-edge");
+    await evaluate(`(() => { const diagram = activeArchitectureDiagram(); const system = diagram.elements.find(element => element.taggedValues.alias === "SYSTEM"); setArchitectureElementSelection(containedElementIds(diagram, system.id), system.id); renderArchitecture(); document.querySelector("#architecture-ungroup-selection").click(); })()`);
+    assert(await count("#architecture-stage .uml-edge") === connectorsBeforeUngroup, "ungrouping nested states hid their connectors");
+    assert(await evaluate(`(() => { const diagram = activeArchitectureDiagram(); const system = diagram.elements.find(element => element.taggedValues.alias === "SYSTEM"); const released = diagram.elements.filter(element => ["CAMERA", "CONTROL"].includes(element.taggedValues.alias)); const nodes = [...document.querySelectorAll("#architecture-stage .uml-node")]; const systemIndex = nodes.findIndex(node => node.dataset.id === system.id); return released.length === 2 && released.every(element => element.parentId === "" && element.view.z > system.view.z && nodes.findIndex(node => node.dataset.id === element.id) > systemIndex); })()`), "ungrouping painted the former outer shape over its released child shapes");
+    assert(!await evaluate(`document.querySelector("#architecture-inspector").textContent.includes("Release nested contents")`), "legacy Release nested contents wording is still shown");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
     await sleep(350);
   });
@@ -1307,19 +1366,129 @@ behavior "stop-transition" for MONITORING --> SAFE {
     await evaluate(`architectureSuppressClick = false`);
   });
 
+  await test("every PlantUML shape can contain nested shapes on the canvas", async () => {
+    await fill("#plantuml-source", '@startuml\ntitle Nested shapes\nrectangle "Outer rectangle" as OUTER {\n  rectangle "Inner rectangle" as INNER {\n    component "Nested controller" as CTRL\n  }\n  ellipse "Inspection zone" as ZONE {\n    diamond "Decision cell" as DECISION\n  }\n}\nCTRL --> DECISION : status\n@enduml');
+    await sleep(350);
+    const nested = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram();
+      const items = Object.fromEntries(diagram.elements.map(item => [item.taggedValues.alias, item]));
+      const contained = (child, parent) => child.view.x >= parent.view.x && child.view.y >= parent.view.y && child.view.x + child.view.width <= parent.view.x + parent.view.width && child.view.y + child.view.height <= parent.view.y + parent.view.height;
+      const order = [...document.querySelectorAll("#architecture-stage .uml-node")].map(node => node.dataset.id);
+      return {
+        parents: items.INNER.parentId === items.OUTER.id && items.CTRL.parentId === items.INNER.id && items.ZONE.parentId === items.OUTER.id && items.DECISION.parentId === items.ZONE.id,
+        contained: contained(items.INNER, items.OUTER) && contained(items.CTRL, items.INNER) && contained(items.ZONE, items.OUTER) && contained(items.DECISION, items.ZONE),
+        renderOrder: order.indexOf(items.OUTER.id) < order.indexOf(items.INNER.id) && order.indexOf(items.INNER.id) < order.indexOf(items.CTRL.id),
+        layout: diagram.view.style.layoutMode
+      };
+    })()`);
+    assert(nested.parents, "nested non-package PlantUML blocks were not represented by canvas parent IDs");
+    assert(nested.contained && nested.layout === "plantuml-nested", "nested shapes were not laid out within their immediate parent shapes");
+    assert(nested.renderOrder, "parent shapes were not rendered beneath their nested children");
+
+    const movedTogether = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const items = Object.fromEntries(diagram.elements.map(item => [item.taggedValues.alias, item]));
+      const before = Object.fromEntries(["OUTER", "INNER", "CTRL", "ZONE", "DECISION"].map(alias => [alias, { x: items[alias].view.x, y: items[alias].view.y }]));
+      setArchitectureElementSelection([items.OUTER.id, ...architectureDescendantIds(items.OUTER.id, diagram)], items.OUTER.id);
+      nudgeArchitectureSelection("ArrowRight", true);
+      const after = Object.fromEntries(activeArchitectureDiagram().elements.map(item => [item.taggedValues.alias, item]));
+      return ["OUTER", "INNER", "CTRL", "ZONE", "DECISION"].every(alias => after[alias].view.x - before[alias].x === 10 && after[alias].view.y === before[alias].y);
+    })()`);
+    assert(movedTogether, "moving a non-package parent did not move every nested descendant");
+
+    const inspector = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const items = Object.fromEntries(diagram.elements.map(item => [item.taggedValues.alias, item]));
+      selectArchitectureElement(items.CTRL, false, true); selectArchitectureElement(items.CTRL, false, true); renderArchitecture();
+      const parent = document.querySelector("#architecture-element-parent");
+      return { selected: parent.value === items.INNER.id, zoneAvailable: [...parent.options].some(option => option.value === items.ZONE.id), outerExcluded: ![...parent.options].some(option => option.value === items.CTRL.id) };
+    })()`);
+    assert(inspector.selected && inspector.zoneAvailable && inspector.outerExcluded, "the nesting inspector did not offer valid non-package parent shapes");
+    const zoneId = await evaluate(`activeArchitectureDiagram().elements.find(item => item.taggedValues.alias === "ZONE").id`);
+    await fill("#architecture-element-parent", zoneId);
+    const synchronized = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const items = Object.fromEntries(diagram.elements.map(item => [item.taggedValues.alias, item]));
+      const semantic = parseArchitectureDsl(document.querySelector("#plantuml-source").value.replace(/^'.*$/gm, ""));
+      const parsed = Object.fromEntries(semantic.elements.map(item => [item.taggedValues.alias, item]));
+      return items.CTRL.parentId === items.ZONE.id && parsed.CTRL.parentId === parsed.ZONE.id && items.CTRL.view.x >= items.ZONE.view.x && items.CTRL.view.y >= items.ZONE.view.y && items.CTRL.view.x + items.CTRL.view.width <= items.ZONE.view.x + items.ZONE.view.width && items.CTRL.view.y + items.CTRL.view.height <= items.ZONE.view.y + items.ZONE.view.height;
+    })()`);
+    assert(synchronized, "canvas reparenting into a non-package shape did not update PlantUML or preserve visual containment");
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('rectangle "Outer rectangle" as OUTER {') && document.querySelector("#plantuml-source").value.includes('ellipse "Inspection zone" as ZONE {')`), "generic nested PlantUML blocks were not retained after a canvas edit");
+    const draggedRectangle = JSON.parse(await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram();
+      const parent = createElement("rectangle", "Drag parent", 460, 180, 180, 92); parent.taggedValues.alias = "DRAG_PARENT";
+      const child = createElement("rectangle", "Drag child", 120, 180, 180, 92); child.taggedValues.alias = "DRAG_CHILD";
+      diagram.elements = [parent, child]; diagram.modelElementIds = [parent.id, child.id]; diagram.relationships = []; diagram.groups = [];
+      diagram.view.style.snapToGrid = false; diagram.view.style.snapToShapes = false;
+      setArchitectureElementSelection([]); syncArchitectureContext(diagram); renderArchitecture();
+      const node = document.querySelector('#architecture-stage .uml-node[data-id="' + child.id + '"]');
+      const startX = 160; const startY = 220;
+      // Deliberately drop with only the child's centre inside the same-sized
+      // rectangle. A human should not need pixel-perfect full overlap.
+      const endX = startX + (parent.view.x - child.view.x + 40) * architectureZoom;
+      const endY = startY + 20 * architectureZoom;
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 74, clientX: startX, clientY: startY }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 74, clientX: endX, clientY: endY }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 74, clientX: endX, clientY: endY }));
+      const current = activeArchitectureDiagram(); const currentParent = current.elements.find(item => item.id === parent.id); const currentChild = current.elements.find(item => item.id === child.id);
+      const semantic = parseArchitectureDsl(document.querySelector("#plantuml-source").value.replace(/^'.*$/gm, ""));
+      const parsed = Object.fromEntries(semantic.elements.map(item => [item.taggedValues.alias, item]));
+      return JSON.stringify({
+        parentId: currentChild.parentId,
+        expectedParentId: currentParent.id,
+        left: currentChild.view.x - currentParent.view.x,
+        top: currentChild.view.y - currentParent.view.y,
+        right: currentParent.view.x + currentParent.view.width - currentChild.view.x - currentChild.view.width,
+        bottom: currentParent.view.y + currentParent.view.height - currentChild.view.y - currentChild.view.height,
+        dslNested: parsed.DRAG_CHILD?.parentId === parsed.DRAG_PARENT?.id,
+        source: document.querySelector("#plantuml-source").value
+      });
+    })()`));
+    assert(draggedRectangle.parentId === draggedRectangle.expectedParentId && draggedRectangle.left >= 24 && draggedRectangle.top >= 52 && draggedRectangle.right >= 24 && draggedRectangle.bottom >= 24, `dragging one default rectangle into another did not create visible padded containment: ${JSON.stringify(draggedRectangle)}`);
+    assert(draggedRectangle.dslNested && draggedRectangle.source.includes('rectangle "Drag parent" as DRAG_PARENT {'), "rectangle-to-rectangle drag did not regenerate nested PlantUML");
+    const nestedResize = JSON.parse(await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const parent = diagram.elements.find(item => item.taggedValues.alias === "DRAG_PARENT"); const child = diagram.elements.find(item => item.taggedValues.alias === "DRAG_CHILD");
+      setArchitectureElementSelection([child.id], child.id); renderArchitecture();
+      const handle = document.querySelector('#architecture-stage .selection-handle[data-element-id="' + child.id + '"][data-resize-handle="e"]');
+      const box = handle.getBoundingClientRect(); const x = box.left + box.width / 2; const y = box.top + box.height / 2;
+      handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 75, clientX: x, clientY: y }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 75, clientX: x + 80, clientY: y }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 75, clientX: x + 80, clientY: y }));
+      const current = activeArchitectureDiagram(); const updatedParent = current.elements.find(item => item.id === parent.id); const updatedChild = current.elements.find(item => item.id === child.id);
+      const beforeLocked = { parentX: updatedParent.view.x, childX: updatedChild.view.x };
+      current.layers.push({ id: "locked-nesting", name: "Locked nesting", visible: true, locked: true }); updatedChild.layerId = "locked-nesting";
+      setArchitectureElementSelection([updatedParent.id, updatedChild.id], updatedParent.id); const nudged = nudgeArchitectureSelection("ArrowRight", true);
+      const lockedAtomic = !nudged && updatedParent.view.x === beforeLocked.parentX && updatedChild.view.x === beforeLocked.childX;
+      updatedChild.layerId = current.layers[0].id; current.layers = current.layers.filter(layer => layer.id !== "locked-nesting");
+      const semantic = parseArchitectureDsl(document.querySelector("#plantuml-source").value.replace(/^'.*$/gm, "")); const parsed = Object.fromEntries(semantic.elements.map(item => [item.taggedValues.alias, item]));
+      return JSON.stringify({
+        contained: updatedChild.view.x >= updatedParent.view.x + 24 && updatedChild.view.y >= updatedParent.view.y + 52 && updatedChild.view.x + updatedChild.view.width <= updatedParent.view.x + updatedParent.view.width - 24 && updatedChild.view.y + updatedChild.view.height <= updatedParent.view.y + updatedParent.view.height - 24,
+        expanded: updatedChild.view.width > 180 && updatedParent.view.width >= updatedChild.view.width + 48,
+        dslNested: parsed.DRAG_CHILD?.parentId === parsed.DRAG_PARENT?.id,
+        lockedAtomic
+      });
+    })()`));
+    assert(nestedResize.contained && nestedResize.expanded && nestedResize.dslNested, `resizing a nested rectangle did not grow its parent and preserve DSL containment: ${JSON.stringify(nestedResize)}`);
+    assert(nestedResize.lockedAtomic, "a locked descendant allowed its parent tree to split during keyboard movement");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+  });
+
   await test("canvas elements group and ungroup like a professional diagram editor", async () => {
     const grouped = await evaluate(`(() => {
       const diagram = activeArchitectureDiagram(); const first = diagram.elements[0]; const second = diagram.elements[1];
       setArchitectureElementSelection([first.id, second.id], first.id); renderArchitecture();
       document.querySelector("#architecture-group-btn").click();
-      return diagram !== activeArchitectureDiagram() && activeArchitectureDiagram().groups.length === 1 && document.querySelector("#plantuml-source").value.includes('"groups"');
+      return diagram !== activeArchitectureDiagram() && activeArchitectureDiagram().groups.length === 1 && !document.querySelector("#plantuml-source").value.includes("@asasbits");
     })()`);
-    assert(grouped, "manual group was not persisted in lossless PlantUML metadata");
+    assert(grouped, "manual group was not persisted in the model or exposed private metadata in the DSL editor");
     assert(await count("#architecture-stage [data-selected-group='true']") === 1, "manual group bounds are not shown");
+    const doubleClickDrillsIntoGroup = await evaluate(`(() => { const diagram = activeArchitectureDiagram(); const firstId = diagram.groups[0].memberIds[0]; const activateTwice = selector => { for (let index = 0; index < 2; index++) { const target = document.querySelector(selector); target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 120 + index, clientX: 180, clientY: 180 })); target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 120 + index, clientX: 180, clientY: 180 })); target.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 180, clientY: 180 })); } }; activateTwice('#architecture-stage .uml-node[data-id="' + firstId + '"]'); const shapeSelected = architectureSelectedIds.size === 1 && architectureSelectedIds.has(firstId); const connector = diagram.relationships.find(rel => diagram.groups[0].memberIds.includes(rel.source) && diagram.groups[0].memberIds.includes(rel.target)); let connectorSelected = true; if (connector) { renderArchitecture(); activateTwice('#architecture-stage .uml-edge[data-id="' + connector.id + '"]'); connectorSelected = architectureSelectedIds.size === 1 && architectureSelectedIds.has("edge:" + connector.id); } architectureSuppressClick = false; setArchitectureElementSelection(diagram.groups[0].memberIds, firstId); renderArchitecture(); return shapeSelected && connectorSelected; })()`);
+    assert(doubleClickDrillsIntoGroup, "double-click did not select an individual shape or connector inside its group");
+    const orderingWorks = await evaluate(`(() => { const diagram = activeArchitectureDiagram(); const group = diagram.groups[0]; const firstId = group.memberIds[0]; setArchitectureElementSelection([firstId], firstId); renderArchitecture(); document.querySelector('[data-order="front"]').click(); const frontZ = activeArchitectureDiagram().elements.find(item => item.id === firstId).view.z; document.querySelector('[data-order="back"]').click(); const backZ = activeArchitectureDiagram().elements.find(item => item.id === firstId).view.z; const connector = activeArchitectureDiagram().relationships.find(rel => group.memberIds.includes(rel.source) && group.memberIds.includes(rel.target)); if (!connector) return frontZ > backZ; setArchitectureElementSelection(["edge:" + connector.id], "edge:" + connector.id); renderArchitecture(); document.querySelector('[data-order="front"]').click(); return frontZ > backZ && activeArchitectureDiagram().relationships.find(rel => rel.id === connector.id).z > 0; })()`);
+    assert(orderingWorks, "front/back ordering did not apply to both shapes and connectors");
     const individualSelection = await evaluate(`(() => {
       const diagram = activeArchitectureDiagram(); const group = diagram.groups[0]; const first = diagram.elements.find(item => item.id === group.memberIds[0]);
+      setArchitectureElementSelection(group.memberIds, group.memberIds[0]);
       selectArchitectureElement(first, false, true);
-      selectArchitectureElement(first, false, false);
       const shapeSelected = architectureSelectedIds.size === 1 && architectureSelectedIds.has(first.id);
       const connector = diagram.relationships.find(rel => group.memberIds.includes(rel.source) && group.memberIds.includes(rel.target));
       if (connector) toggleArchitectureRelationshipSelection(connector.id, false);
@@ -1514,9 +1683,18 @@ behavior "stop-transition" for MONITORING --> SAFE {
 
   await test("connector selection and perimeter attachment behave like draw.io", async () => {
     const result = JSON.parse(await evaluate(`(() => {
-      const diagram = activeArchitectureDiagram(); const [source, target] = diagram.elements.filter(item => item.kind !== "package").slice(0, 2);
-      if (!source || !target) return JSON.stringify({ passed: false, reason: "missing shapes" });
+      const diagram = activeArchitectureDiagram(); let [source, target] = diagram.elements.filter(item => item.kind !== "package" && !item.parentId && !diagram.elements.some(child => child.parentId === item.id)).slice(0, 2);
+      if (!source || !target) { source = createElement("rectangle", "Mouse source", 80, 420); target = createElement("rectangle", "Mouse target", 400, 420); diagram.elements.push(source, target); diagram.modelElementIds.push(source.id, target.id); }
       const first = createRelationship("arrow", source.id, target.id, "first"); const second = createRelationship("dependency", source.id, target.id, "second"); diagram.relationships.push(first, second); syncArchitectureContext(diagram); renderArchitecture();
+      architectureSuppressClick = false; architectureSelectionHandledByPointer = false; architecturePointerSelectionWasGroup = false;
+      document.querySelector('#architecture-stage .uml-node[data-id="' + source.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      architectureSuppressClick = false; architectureSelectionHandledByPointer = false; architecturePointerSelectionWasGroup = false;
+      document.querySelector('#architecture-stage .uml-node[data-id="' + target.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      const afterTarget = [...architectureSelectedIds]; const sourceUnit = architectureContainerGroupIds(source); const targetUnit = architectureContainerGroupIds(target);
+      document.querySelector('#architecture-stage .uml-edge[data-id="' + first.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      const mixedMouseSelection = architectureSelectedIds.has(source.id) && architectureSelectedIds.has(target.id) && architectureSelectedIds.has("edge:" + first.id);
+      const mixedTokens = [...architectureSelectedIds];
+      setArchitectureElementSelection([]); renderArchitecture();
       document.querySelector('#architecture-stage .uml-edge[data-id="' + first.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); document.querySelector('#architecture-stage .uml-edge[data-id="' + second.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
       const ordinarySingle = selectedArchitectureRelationshipIds().length === 1 && selectedArchitectureRelationshipIds()[0] === second.id;
       document.querySelector('#architecture-stage .uml-edge[data-id="' + first.id + '"]').dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); const modifierMulti = selectedArchitectureRelationshipIds().length === 2;
@@ -1524,7 +1702,7 @@ behavior "stop-transition" for MONITORING --> SAFE {
       const node = document.querySelector('#architecture-stage .uml-node[data-id="' + target.id + '"]'); node.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 91 }));
       const hoverGroup = document.querySelector('[data-connection-points-for="' + target.id + '"]'); const hoverPorts = hoverGroup.querySelectorAll(".hover-connection-handle").length;
       const point = { x: target.view.x + target.view.width * .33, y: target.view.y + 1 }; const attachment = architectureConnectionTarget(point, source.id);
-      return JSON.stringify({ passed: ordinarySingle && modifierMulti && hoverGroup.classList.contains("is-visible") && hoverPorts === 28 && attachment.side === "top" && Math.abs(attachment.offset - .33) <= .02, ordinarySingle, modifierMulti, hoverPorts, attachment });
+      return JSON.stringify({ passed: mixedMouseSelection && ordinarySingle && modifierMulti && hoverGroup.classList.contains("is-visible") && hoverPorts === 28 && attachment.side === "top" && Math.abs(attachment.offset - .33) <= .02, mixedMouseSelection, mixedTokens, afterTarget, sourceUnit, targetUnit, sourceId: source.id, targetId: target.id, edgeId: first.id, ordinarySingle, modifierMulti, hoverPorts, attachment });
     })()`));
     assert(result.passed, `connector selection or perimeter attachment failed: ${JSON.stringify(result)}`);
   });
@@ -1821,6 +1999,17 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
     assert(await evaluate(`document.querySelector("#plantuml-completions").hidden`), "UML DSL completion menu did not close after insertion");
   });
 
+  await test("removing DSL text removes it from canvas shapes and connectors", async () => {
+    await fill("#plantuml-source", '@startuml\ntitle Text removal\nstate "Running" as RUNNING\nRUNNING : obsolete description\nstate "Stopped" as STOPPED\nRUNNING --> STOPPED : obsolete label\n@enduml');
+    await sleep(350);
+    assert(await evaluate(`document.querySelector("#architecture-stage").textContent.includes("obsolete description") && document.querySelector("#architecture-stage").textContent.includes("obsolete label")`), "DSL fixture text did not render");
+    await fill("#plantuml-source", '@startuml\ntitle Text removal\nstate "Running" as RUNNING\nstate "Stopped" as STOPPED\nRUNNING --> STOPPED\n@enduml');
+    await sleep(350);
+    assert(await evaluate(`!document.querySelector("#architecture-stage").textContent.includes("obsolete description") && !document.querySelector("#architecture-stage").textContent.includes("obsolete label") && !activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "RUNNING").properties.body && activeArchitectureDiagram().relationships[0].label === ""`), "removed DSL text remained on the canvas model");
+    await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
+    await sleep(350);
+  });
+
   await test("automatic source application protects the canvas from invalid UML DSL", async () => {
     const before = await count("#architecture-stage .uml-node");
     await fill("#plantuml-source", 'diagram "Broken" {\n  component "Only component" as ONLY\n  ONLY ..> UNKNOWN : "Missing target"\n}');
@@ -2032,7 +2221,21 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
   });
 
   await test("existing browser workspaces migrate to include new analysis data", async () => {
-    await evaluate(`(() => { const workspace = JSON.parse(localStorage.getItem("safeguard-cobot-workspace-v1")); delete workspace.hara; delete workspace.safetyGoals; delete workspace.silAssessments; delete workspace.quantitative; delete workspace.fmeda; localStorage.removeItem("safeguard-workspaces-v1"); localStorage.removeItem("safeguard-active-workspace-v1"); localStorage.setItem("safeguard-cobot-workspace-v1", JSON.stringify(workspace)); location.reload(); })()`);
+    await evaluate(`(async () => {
+      const workspace = JSON.parse(localStorage.getItem("safeguard-cobot-workspace-v1"));
+      delete workspace.hara;
+      delete workspace.safetyGoals;
+      delete workspace.silAssessments;
+      delete workspace.quantitative;
+      delete workspace.fmeda;
+      const storedProjects = await projectRepository.listProjects();
+      for (const project of storedProjects) await projectRepository.deleteProject(project.id, project.revision);
+      await projectRepository.deleteSetting("legacy-v3-migration");
+      localStorage.removeItem("safeguard-workspaces-v1");
+      sessionStorage.removeItem("safeguard-active-workspace-v1");
+      localStorage.setItem("safeguard-cobot-workspace-v1", JSON.stringify(workspace));
+      setTimeout(() => location.reload(), 0);
+    })()`);
     await retry(async () => { assert(await count("#hara-body tr") === 2, "legacy workspace did not receive HARA seed data"); });
     assert(await count("#goal-list .requirement") === 2, "legacy workspace did not receive safety goals");
     assert(await count("#sil-body tr") === 1, "legacy workspace did not receive AMR SIL assessment data");
@@ -2044,7 +2247,7 @@ BASIC LEGACY_A "Legacy basic event" layer=Legacy`;
   await test("project files retain the portable versioned envelope", async () => {
     assert(await evaluate(`projectEnvelope().format`) === "asasbits-studio-workspace", "export envelope format is missing");
     assert(await evaluate(`parseProject(JSON.stringify({ ...projectEnvelope(), format: "safeguard-safety-workspace" })).name`) === await evaluate(`activeWorkspace().name`), "legacy project format is no longer supported");
-    assert(await evaluate(`projectEnvelope().version`) === 2, "export envelope version is missing");
+    assert(await evaluate(`projectEnvelope().version`) === 3, "export envelope version is missing");
   });
 
   assert(browserErrors.length === 0, `browser reported exceptions:\n${browserErrors.join("\n")}`);

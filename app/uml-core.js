@@ -84,8 +84,8 @@ const DEFAULT_SHAPES = {
   merge: [110, 90],
   start: [58, 58],
   end: [70, 70],
-  initialState: [58, 58],
-  finalState: [70, 70],
+  initialState: [24, 24],
+  finalState: [30, 30],
   state: [190, 84],
   compositeState: [300, 210],
   choice: [70, 70], junction: [44, 44], historyShallow: [62, 62], historyDeep: [62, 62], entryPoint: [44, 44], exitPoint: [44, 44], terminate: [54, 54],
@@ -153,6 +153,7 @@ export function createRelationship(kind, source, target, label = "") {
     source,
     target,
     label,
+    z: 0,
     endpoints: { sourceMultiplicity: "", targetMultiplicity: "", navigable: true, ownership: "none" },
     route: { points: [], labelOffset: { x: 0, y: -8 }, sourceSide: "", targetSide: "" },
     style: { ...relationshipStylePreset(kind), width: 2, color: "#3c4658", rounded: true },
@@ -181,7 +182,7 @@ export function validateDiagram(diagram) {
   return { status: warnings.length ? "warning" : "valid", warnings };
 }
 
-function layoutNestedPackageDiagram(diagram) {
+function layoutNestedDiagram(diagram) {
   const elements = diagram.elements || [];
   const profile = diagram.view?.style?.renderProfile || {};
   const byId = new Map(elements.map(element => [element.id, element]));
@@ -196,37 +197,58 @@ function layoutNestedPackageDiagram(diagram) {
   const measure = element => {
     if (sizes.has(element.id)) return sizes.get(element.id);
     const nested = children.get(element.id) || [];
-    if (element.kind !== "package" || !nested.length) {
-      const size = element.kind === "note" ? { width: 210, height: 105 } : element.kind === "component" ? { width: 170, height: 76 } : { width: Math.max(150, Number(element.view?.width) || 180), height: Math.max(70, Number(element.view?.height) || 92) };
+    if (!nested.length) {
+      const size = ["initialState", "start"].includes(element.kind) ? { width: 24, height: 24 }
+        : ["finalState", "end"].includes(element.kind) ? { width: 30, height: 30 }
+        : element.kind === "note" ? { width: 210, height: 105 }
+        : element.kind === "component" ? { width: 170, height: 76 }
+        : { width: Math.max(150, Number(element.view?.width) || 180), height: Math.max(70, Number(element.view?.height) || 92) };
       sizes.set(element.id, size); return size;
     }
     const items = nested.map(child => ({ child, ...measure(child) }));
-    const gap = Math.max(16, Number(profile.nodeSpacing) || 24); const pad = Math.max(20, Math.round(gap * .85)); const header = 48;
+    const gap = Math.max(16, Number(profile.nodeSpacing) || 24); const pad = Math.max(20, Math.round(gap * .85));
+    const header = element.kind === "package" ? 48 : element.kind === "container" || element.kind === "compositeState" ? 46 : 56;
     const area = items.reduce((sum, item) => sum + (item.width + gap) * (item.height + gap), 0);
     const packageChildren = items.filter(item => item.child.kind === "package").length;
     const targetAspect = packageChildren >= 3 ? 6.2 : 2.8;
     const targetWidth = Math.max(...items.map(item => item.width), Math.min(1900, Math.max(420, Math.sqrt(area * targetAspect))));
-    const rows = []; let row = []; let rowWidth = 0; let rowHeight = 0;
-    items.forEach(item => {
-      const nextWidth = row.length ? rowWidth + gap + item.width : item.width;
-      if (row.length && nextWidth > targetWidth) { rows.push({ items: row, width: rowWidth, height: rowHeight }); row = []; rowWidth = 0; rowHeight = 0; }
-      row.push(item); rowWidth += (row.length > 1 ? gap : 0) + item.width; rowHeight = Math.max(rowHeight, item.height);
-    });
-    if (row.length) rows.push({ items: row, width: rowWidth, height: rowHeight });
-    const contentWidth = Math.max(360, ...rows.map(item => item.width));
+    const rows = []; const concurrentRegions = Array.isArray(element.properties?.concurrentRegions) ? element.properties.concurrentRegions : [];
+    if (concurrentRegions.length > 1) {
+      const positioned = new Set();
+      concurrentRegions.forEach(region => {
+        const regionItems = (region.memberIds || []).map(id => items.find(item => item.child.id === id)).filter(Boolean);
+        regionItems.forEach(item => positioned.add(item.child.id));
+        rows.push({ items: regionItems, width: regionItems.reduce((sum, item, index) => sum + item.width + (index ? gap : 0), 0), height: Math.max(80, ...regionItems.map(item => item.height)), region: true });
+      });
+      items.filter(item => !positioned.has(item.child.id)).forEach(item => rows.push({ items: [item], width: item.width, height: item.height, region: false }));
+    } else {
+      let row = []; let rowWidth = 0; let rowHeight = 0;
+      items.forEach(item => {
+        const nextWidth = row.length ? rowWidth + gap + item.width : item.width;
+        if (row.length && nextWidth > targetWidth) { rows.push({ items: row, width: rowWidth, height: rowHeight, region: false }); row = []; rowWidth = 0; rowHeight = 0; }
+        row.push(item); rowWidth += (row.length > 1 ? gap : 0) + item.width; rowHeight = Math.max(rowHeight, item.height);
+      });
+      if (row.length) rows.push({ items: row, width: rowWidth, height: rowHeight, region: false });
+    }
+    const contentWidth = Math.max(360, Number(element.view?.width || 0) - pad * 2, ...rows.map(item => item.width));
     const contentHeight = rows.reduce((sum, item) => sum + item.height, 0) + Math.max(0, rows.length - 1) * gap;
-    const size = { width: contentWidth + pad * 2, height: header + contentHeight + pad };
+    const size = {
+      width: Math.max(Number(element.view?.width) || 0, contentWidth + pad * 2),
+      height: Math.max(Number(element.view?.height) || 0, header + contentHeight + pad)
+    };
     sizes.set(element.id, size); layouts.set(element.id, { rows, pad, header, gap }); return size;
   };
   const place = (element, x, y, z = 1) => {
     const size = measure(element); element.view.x = Math.round(x); element.view.y = Math.round(y); element.view.width = Math.round(size.width); element.view.height = Math.round(size.height); element.view.z = z;
     const layout = layouts.get(element.id); if (!layout) return;
-    let rowY = y + layout.header;
-    layout.rows.forEach(row => {
+    let rowY = y + layout.header; const separatorOffsets = [];
+    layout.rows.forEach((row, rowIndex) => {
       let itemX = x + layout.pad;
       row.items.forEach(item => { place(item.child, itemX, rowY, z + 1); itemX += item.width + layout.gap; });
       rowY += row.height + layout.gap;
+      if (row.region && rowIndex < layout.rows.length - 1) separatorOffsets.push(Math.round(rowY - layout.gap / 2 - y));
     });
+    if (separatorOffsets.length) element.properties.concurrentSeparatorOffsets = separatorOffsets;
   };
   const roots = elements.filter(element => !element.parentId || !byId.has(element.parentId));
   roots.forEach(measure);
@@ -283,7 +305,7 @@ export function applyAutoLayout(diagram, mode = "layered") {
       el.view.z = col * 100 + row;
     }));
   } else if (["c4-nested", "plantuml-nested"].includes(mode)) {
-    layoutNestedPackageDiagram(next);
+    layoutNestedDiagram(next);
   } else if (mode === "radial") {
     const hub = ordered.reduce((best, el) => ((incoming.get(el.id) || 0) + (outgoing.get(el.id) || 0)) > ((incoming.get(best.id) || 0) + (outgoing.get(best.id) || 0)) ? el : best, ordered[0]);
     const cx = 520;
@@ -420,14 +442,65 @@ function polygonRayPoint(el, side, position, points) {
 
 export function elementSidePoint(el, side, offset = 0.5) {
   const { x, y, width, height } = el.view;
-  const position = Math.max(0, Math.min(1, Number(offset) || 0.5));
+  const numericOffset = Number(offset);
+  const position = Math.max(0, Math.min(1, Number.isFinite(numericOffset) ? numericOffset : 0.5));
   if (el.kind === "interfaceConnector") return { x: side === "right" ? x + width - 4 : x + 4, y: y + height / 2 };
-  if (["ellipse", "circle", "cloud", "useCase"].includes(el.kind)) {
-    const origin = { x: width / 2, y: height / 2 };
-    const target = side === "top" ? { x: width * position, y: 0 } : side === "right" ? { x: width, y: height * position } : side === "bottom" ? { x: width * position, y: height } : { x: 0, y: height * position };
-    const dx = target.x - origin.x; const dy = target.y - origin.y; const rx = Math.max(1, width / 2 - 3); const ry = Math.max(1, height / 2 - 3);
+  const ellipsePoint = ({ cx = width / 2, cy = height / 2, rx = width / 2 - 3, ry = height / 2 - 3 } = {}) => {
+    const origin = { x: cx, y: cy };
+    const target = side === "top" ? { x: cx - rx + rx * 2 * position, y: cy - ry } : side === "right" ? { x: cx + rx, y: cy - ry + ry * 2 * position } : side === "bottom" ? { x: cx - rx + rx * 2 * position, y: cy + ry } : { x: cx - rx, y: cy - ry + ry * 2 * position };
+    const dx = target.x - origin.x; const dy = target.y - origin.y; rx = Math.max(1, rx); ry = Math.max(1, ry);
     const scale = 1 / Math.sqrt((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry));
     return { x: x + origin.x + dx * scale, y: y + origin.y + dy * scale };
+  };
+  if (["ellipse", "circle", "cloud", "useCase"].includes(el.kind)) return ellipsePoint();
+  if (["start", "initialState"].includes(el.kind)) {
+    const radius = Math.max(1, Math.min(width, height) / 2 - 4);
+    return ellipsePoint({ rx: radius, ry: radius });
+  }
+  if (["end", "finalState"].includes(el.kind)) {
+    const radius = Math.max(1, Math.min(width, height) / 2 - 6);
+    return ellipsePoint({ rx: radius, ry: radius });
+  }
+  if (["choice", "junction", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "gate"].includes(el.kind)) {
+    const radius = Math.max(1, Math.min(width, height) / 2 - 3);
+    return ellipsePoint({ rx: radius, ry: radius });
+  }
+  if (el.kind === "flowFinal") {
+    const radius = Math.max(1, Math.min(width, height) / 2 - 5);
+    return ellipsePoint({ rx: radius, ry: radius });
+  }
+  if (el.kind === "waypoint") {
+    const radius = Math.max(1, Math.min(width, height) / 2 - 2);
+    return ellipsePoint({ rx: radius, ry: radius });
+  }
+  if (["boundary", "control", "entity"].includes(el.kind)) {
+    const radius = el.kind === "boundary" ? 26 : 28;
+    return ellipsePoint({ cx: width / 2, cy: 38, rx: radius, ry: radius });
+  }
+  if (el.kind === "actor") {
+    if (side === "top") return { x: x + width / 2, y: y + 7 };
+    if (side === "left" || side === "right") return { x: x + width / 2 + (side === "right" ? 28 : -28), y: y + 50 };
+    return { x: x + width / 2 + (position >= .5 ? 26 : -26), y: y + 102 };
+  }
+  if (el.kind === "actorLifeline") {
+    if (side === "top") return { x: x + width / 2, y: y + 6 };
+    if (side === "left" || side === "right") return { x: x + width / 2 + (side === "right" ? 22 : -22), y: y + 40 };
+    return { x: x + width / 2, y: y + height };
+  }
+  if (el.kind === "message") return { x: x + (side === "left" ? 4 : side === "right" ? width - 8 : 4 + (width - 12) * position), y: y + height / 2 };
+  if (el.kind === "lifeline" && (side === "bottom" || position * height > 46)) return { x: x + width / 2, y: y + (side === "bottom" ? height : Math.max(0, position * height)) };
+  if (el.kind === "document" && side === "bottom") {
+    const localX = width * position;
+    const t = position <= .5 ? position * 2 : (position - .5) * 2;
+    const startY = height - 18;
+    const controlY = position <= .5 ? height - 34 : height - 2;
+    const localY = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * controlY + t * t * startY;
+    return { x: x + localX, y: y + localY };
+  }
+  if (el.kind === "cylinder") {
+    if (side === "top") return ellipsePoint({ cx: width / 2, cy: 18, rx: width / 2 - 2, ry: 16 });
+    if (side === "bottom") return ellipsePoint({ cx: width / 2, cy: height - 18, rx: width / 2 - 2, ry: 16 });
+    return { x: x + (side === "right" ? width - 2 : 2), y: y + height * position };
   }
   let polygon = null;
   if (["diamond", "decision", "choice"].includes(el.kind)) polygon = [{ x: width / 2, y: 2 }, { x: width - 2, y: height / 2 }, { x: width / 2, y: height - 2 }, { x: 2, y: height / 2 }];
@@ -439,11 +512,15 @@ export function elementSidePoint(el, side, offset = 0.5) {
     polygon = [{ x: 0, y: 0 }, { x: tabWidth, y: 0 }, { x: tabWidth + 14, y: 26 }, { x: width, y: 26 }, { x: width, y: height }, { x: 0, y: height }];
   }
   if (el.kind === "deploymentNode") polygon = [{ x: 18, y: 0 }, { x: width, y: 0 }, { x: width, y: height - 18 }, { x: width - 18, y: height }, { x: 0, y: height }, { x: 0, y: 18 }];
+  if (["artifact", "executableSoftware", "note"].includes(el.kind)) polygon = [{ x: 0, y: 0 }, { x: width - 24, y: 0 }, { x: width, y: 24 }, { x: width, y: height }, { x: 0, y: height }];
+  if (el.kind === "signalSend") polygon = [{ x: 0, y: 0 }, { x: width - 28, y: 0 }, { x: width, y: height / 2 }, { x: width - 28, y: height }, { x: 0, y: height }];
+  if (el.kind === "signalReceive") polygon = [{ x: 28, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 28, y: height }, { x: 0, y: height / 2 }];
   if (polygon) return polygonRayPoint(el, side, position, polygon);
-  if (side === "top") return { x: x + width * position, y };
-  if (side === "right") return { x: x + width, y: y + height * position };
-  if (side === "bottom") return { x: x + width * position, y: y + height };
-  if (side === "left") return { x, y: y + height * position };
+  const inset = el.kind === "port" ? 4 : 0;
+  if (side === "top") return { x: x + inset + (width - inset * 2) * position, y: y + inset };
+  if (side === "right") return { x: x + width - inset, y: y + inset + (height - inset * 2) * position };
+  if (side === "bottom") return { x: x + inset + (width - inset * 2) * position, y: y + height - inset };
+  if (side === "left") return { x: x + inset, y: y + inset + (height - inset * 2) * position };
   return center(el);
 }
 
@@ -564,8 +641,9 @@ function relationshipGeometry(rel, byId) {
   const end = sidePoint(target, targetSide, targetAnchor.offset);
   const manual = Array.isArray(rel.route?.points) ? rel.route.points : [];
   const routeKind = rel.route?.path || "orthogonal";
-  const points = manual.length ? [start, ...manual, end] : routeKind === "straight" || routeKind === "curved" ? [start, end] : orthogonalPoints(start, end, sourceSide, targetSide);
-  const path = routeKind === "curved" ? `M ${start.x} ${start.y} Q ${(start.x + end.x) / 2} ${Math.min(start.y, end.y) - Math.max(40, Math.abs(end.x - start.x) * .12)} ${end.x} ${end.y}` : routeKind === "rounded-orthogonal" || rel.style?.rounded !== false ? roundedPath(points) : `M ${points.map(point => `${point.x} ${point.y}`).join(" L ")}`;
+  const curveControl = manual[0] || { x: (start.x + end.x) / 2, y: Math.min(start.y, end.y) - Math.max(40, Math.abs(end.x - start.x) * .12) };
+  const points = routeKind === "curved" ? [start, curveControl, end] : manual.length ? [start, ...manual, end] : routeKind === "straight" ? [start, end] : orthogonalPoints(start, end, sourceSide, targetSide);
+  const path = routeKind === "curved" ? `M ${start.x} ${start.y} Q ${curveControl.x} ${curveControl.y} ${end.x} ${end.y}` : routeKind === "rounded-orthogonal" || rel.style?.rounded !== false ? roundedPath(points) : `M ${points.map(point => `${point.x} ${point.y}`).join(" L ")}`;
   return { start, end, sourceSide, targetSide, points, path };
 }
 
@@ -622,8 +700,9 @@ function renderRelationship(rel, byId, jumps = [], background = "#f8fafc", porta
   const interfaceMidpoint = rel.kind === "interfaceConnector" ? pathMidpointGeometry(points) : null;
   const interfaceAngle = interfaceMidpoint ? interfaceMidpoint.angle * Math.PI / 180 : 0;
   const interfaceLabelDistance = interfaceMidpoint && Math.abs(Math.sin(interfaceAngle)) > 0.7 ? 62 : 26;
-  const labelX = interfaceMidpoint ? interfaceMidpoint.x + Math.sin(interfaceAngle) * interfaceLabelDistance : midpoint.x + (rel.route?.labelOffset?.x || 0);
-  const labelY = interfaceMidpoint ? interfaceMidpoint.y - Math.cos(interfaceAngle) * interfaceLabelDistance : midpoint.y + (rel.route?.labelOffset?.y || -8);
+  const labelOffset = rel.route?.labelOffset || { x: 0, y: -8 };
+  const labelX = (interfaceMidpoint ? interfaceMidpoint.x + Math.sin(interfaceAngle) * interfaceLabelDistance : midpoint.x) + (labelOffset.x ?? 0);
+  const labelY = (interfaceMidpoint ? interfaceMidpoint.y - Math.cos(interfaceAngle) * interfaceLabelDistance : midpoint.y) + (labelOffset.y ?? -8);
   const startMarker = rel.style?.startMarker && rel.style.startMarker !== "auto" ? rel.style.startMarker : preset.startMarker;
   const endMarker = rel.style?.endMarker && rel.style.endMarker !== "auto" ? rel.style.endMarker : preset.endMarker;
   const startCap = renderConnectorCap(startMarker, points[1] || b, a, color);
@@ -706,12 +785,28 @@ function renderElement(el, portableText = false) {
   const textVars = `--title-size:${fontSize}px;--member-size:${Math.max(8, fontSize - 2)}px;--stereo-size:${Math.max(8, fontSize - 3)}px;--label-opacity:${externalRichLabel ? 0 : 1};color:${esc(visual.text)};font-family:${esc(visual.fontFamily || "Inter,Arial,sans-serif")};font-weight:${esc(visual.fontWeight || 700)};font-style:${esc(visual.fontStyle || "normal")};text-decoration:${esc(visual.textDecoration || "none")}`;
   const titleText = truncateText(el.name, maxCharsFor(w - 16, textScale, 8));
   const body = textLines(el.properties?.body || "");
+  const containsElements = Boolean(el.properties?.containsElements);
   const centeredBody = (centerY, maxLines = 2) => textBlock(body.length ? body : [titleText], { x: w / 2, y: centerY, width: w - 18, className: "node-title", anchor: "middle", lineHeight: Math.max(15, 17 * textScale), maxLines, textScale });
   const hasRichName = el.richText?.html && /<(b|strong|i|em|u|s|strike|span|font|p|div|ul|ol|li|a|br)\b/i.test(el.richText.html);
   const hasShapeDetails = el.kind !== "text" && Boolean(el.stereotypeRichText?.plainText || el.documentationRichText?.plainText);
   const richBody = !portableText && (hasRichName || hasShapeDetails)
-    ? '<foreignObject x="6" y="4" width="' + Math.max(1, w - 12) + '" height="' + Math.max(1, h - 8) + '"><div xmlns="http://www.w3.org/1999/xhtml" class="shape-rich-label" style="box-sizing:border-box;color:' + esc(visual.text) + ';font-family:' + esc(visual.fontFamily || "Inter,Arial,sans-serif") + ';font-size:' + fontSize + 'px;text-align:' + esc(visual.textAlign || "center") + ';height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:' + (visual.verticalAlign === "top" ? "flex-start" : visual.verticalAlign === "bottom" ? "flex-end" : "center") + '">' + (el.stereotypeRichText?.plainText ? '<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«' + el.stereotypeRichText.html + '»</div>' : '') + '<div class="shape-rich-name" style="font-weight:700">' + (el.richText?.html || esc(el.name)) + '</div>' + (el.kind !== "text" && el.documentationRichText?.plainText ? '<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">' + el.documentationRichText.html + '</div>' : '') + '</div></foreignObject>'
+    ? '<foreignObject x="6" y="4" width="' + Math.max(1, w - 12) + '" height="' + Math.max(1, containsElements ? Math.min(h - 8, 46) : h - 8) + '"><div xmlns="http://www.w3.org/1999/xhtml" class="shape-rich-label" style="box-sizing:border-box;color:' + esc(visual.text) + ';font-family:' + esc(visual.fontFamily || "Inter,Arial,sans-serif") + ';font-size:' + fontSize + 'px;text-align:' + esc(visual.textAlign || "center") + ';height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:' + (containsElements || visual.verticalAlign === "top" ? "flex-start" : visual.verticalAlign === "bottom" ? "flex-end" : "center") + '">' + (el.stereotypeRichText?.plainText ? '<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«' + el.stereotypeRichText.html + '»</div>' : '') + '<div class="shape-rich-name" style="font-weight:700">' + (el.richText?.html || esc(el.name)) + '</div>' + (el.kind !== "text" && el.documentationRichText?.plainText ? '<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">' + el.documentationRichText.html + '</div>' : '') + '</div></foreignObject>'
     : "";
+  // Symbols such as actors, endpoints, messages, and waypoints have no usable
+  // interior in their normal UML notation. When one becomes a parent, switch
+  // it to an explicit container presentation so children are visibly inside a
+  // surface rather than merely inside an invisible rectangular view box.
+  const compactContainerKinds = new Set(["actor", "actorLifeline", "boundary", "control", "entity", "choice", "junction", "historyShallow", "historyDeep", "entryPoint", "exitPoint", "gate", "terminate", "flowFinal", "start", "end", "initialState", "finalState", "forkJoin", "lifeline", "activation", "message", "port", "interfaceConnector", "text", "waypoint"]);
+  if (containsElements && compactContainerKinds.has(el.kind)) {
+    const kindLabel = esc(el.kind.replace(/([A-Z])/g, " $1").replace(/^./, value => value.toUpperCase()));
+    return `<g class="uml-node uml-container-frame" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
+      <rect x="0" y="0" width="${w}" height="${h}" rx="8" ${surface}/>
+      <rect x="0" y="0" width="${w}" height="42" rx="8" fill="${esc(visual.fill)}" stroke="${esc(visual.stroke)}" stroke-width="${Number(visual.strokeWidth) || 2}"/>
+      <line x1="0" y1="42" x2="${w}" y2="42" stroke="${esc(visual.stroke)}"/>
+      ${richBody || `<text x="14" y="27" class="node-title">${titleText}</text>`}
+      <text x="${w - 14}" y="27" text-anchor="end" fill="${esc(visual.text)}" font-family="Inter,Arial,sans-serif" font-size="10" opacity=".62">${kindLabel}</text>
+    </g>`;
+  }
   const drawCompartment = (top = 42) => {
     const attrs = el.properties?.attributes || [];
     const ops = el.properties?.operations || [];
@@ -741,7 +836,8 @@ function renderElement(el, portableText = false) {
     if (el.kind === "cloud") shape = `<path d="M ${w * .2} ${h * .76} C ${w * .02} ${h * .72} ${w * .05} ${h * .42} ${w * .24} ${h * .42} C ${w * .25} ${h * .18} ${w * .53} ${h * .08} ${w * .65} ${h * .3} C ${w * .88} ${h * .2} ${w * .98} ${h * .52} ${w * .82} ${h * .66} C ${w * .75} ${h * .84} ${w * .36} ${h * .85} ${w * .2} ${h * .76} Z" ${surface}/>`;
     if (el.kind === "text") shape = "";
     if (el.kind === "waypoint") shape = `<circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 2}" ${surface}/>`;
-    return `<g class="uml-node uml-general-shape" style="${textVars};color:${esc(visual.text)}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">${shape}${el.kind === "container" ? `<line x1="0" y1="36" x2="${w}" y2="36" stroke="${esc(visual.stroke)}"/>` : ""}${el.kind === "waypoint" ? "" : richBody || centeredBody(el.kind === "container" ? 25 : h / 2)}</g>`;
+    const headerLine = el.kind === "container" || containsElements && ["rectangle", "roundedRectangle"].includes(el.kind) ? `<line x1="0" y1="42" x2="${w}" y2="42" stroke="${esc(visual.stroke)}"/>` : "";
+    return `<g class="uml-node uml-general-shape" style="${textVars};color:${esc(visual.text)}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">${shape}${headerLine}${el.kind === "waypoint" ? "" : richBody || centeredBody(el.kind === "container" || containsElements ? 27 : h / 2)}</g>`;
   }
   if (["choice", "junction"].includes(el.kind)) {
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})"><${el.kind === "choice" ? "polygon" : "circle"} ${el.kind === "choice" ? `points="${w / 2},3 ${w - 3},${h / 2} ${w / 2},${h - 3} 3,${h / 2}"` : `cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 3}"`} ${surface}/></g>`;
@@ -859,9 +955,12 @@ function renderElement(el, portableText = false) {
     </g>`;
   }
   if (el.kind === "state") {
+    const separators = containsElements && Array.isArray(el.properties?.concurrentSeparatorOffsets)
+      ? el.properties.concurrentSeparatorOffsets.filter(offset => Number(offset) > 42 && Number(offset) < h).map(offset => `<line class="state-region-separator" x1="0" y1="${Number(offset)}" x2="${w}" y2="${Number(offset)}" stroke="${esc(visual.stroke)}" stroke-width="1.5"/>`).join("")
+      : "";
     return `<g class="uml-node" style="${textVars}" data-id="${esc(el.id)}" transform="translate(${x} ${y})">
-      <rect x="0" y="0" width="${w}" height="${h}" rx="18" fill="#ffffff" stroke="#233044" stroke-width="2"/>
-      ${centeredBody(h / 2)}
+      <rect x="0" y="0" width="${w}" height="${h}" rx="18" ${surface}/>
+      ${containsElements ? `<line x1="0" y1="42" x2="${w}" y2="42" stroke="${esc(visual.stroke)}"/><text x="${w / 2}" y="27" text-anchor="middle" class="node-title">${titleText}</text>${separators}` : centeredBody(h / 2)}
     </g>`;
   }
   if (el.kind === "forkJoin") {
@@ -1018,12 +1117,18 @@ function renderRichLabelOverlay(el, portableText = false) {
   const generalKinds = new Set(["rectangle", "roundedRectangle", "ellipse", "circle", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "document", "cloud", "container", "text", "waypoint"]);
   if (!portableText && generalKinds.has(el.kind)) return "";
   const { x, y, width, height } = el.view; const fallback = { color: el.view?.style?.text || "#172033", family: el.view?.style?.fontFamily || "Inter,Arial,sans-serif", size: `${Number(el.view?.style?.fontSize) || 14}px` };
-  if (portableText) return `<g class="shape-rich-overlay portable" pointer-events="none">${renderPortableRichField(el.stereotypeRichText, x + 8, y + 18, width - 16, "shape-rich-stereotype", { ...fallback, size: "10pt" })}${renderPortableRichField(el.richText, x + 8, y + height * .44, width - 16, "shape-rich-name", fallback)}${renderPortableRichField(el.documentationRichText, x + 8, y + height * .7, width - 16, "shape-rich-description", { ...fallback, size: "10pt" })}</g>`;
+  const containsElements = Boolean(el.properties?.containsElements);
+  if (portableText) return `<g class="shape-rich-overlay portable" pointer-events="none">${renderPortableRichField(el.stereotypeRichText, x + 8, y + (containsElements ? 14 : 18), width - 16, "shape-rich-stereotype", { ...fallback, size: "10pt" })}${renderPortableRichField(el.richText, x + 8, y + (containsElements ? 30 : height * .44), width - 16, "shape-rich-name", fallback)}${renderPortableRichField(el.documentationRichText, x + 8, y + (containsElements ? 44 : height * .7), width - 16, "shape-rich-description", { ...fallback, size: "10pt" })}</g>`;
   if (!el.richText?.plainText && !el.stereotypeRichText?.plainText && !el.documentationRichText?.plainText) return "";
-  return `<foreignObject class="shape-rich-overlay" x="${x + 6}" y="${y + 4}" width="${Math.max(1, width - 12)}" height="${Math.max(1, height - 8)}" pointer-events="none"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(fallback.color)};font-family:${esc(fallback.family)};font-size:${esc(fallback.size)};height:100%;overflow:hidden;text-align:${esc(el.view?.style?.textAlign || "center")};display:flex;flex-direction:column;justify-content:center">${el.stereotypeRichText?.plainText ? `<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«${el.stereotypeRichText.html}»</div>` : ""}<div class="shape-rich-name" style="font-weight:700">${el.richText?.html || esc(el.name)}</div>${el.documentationRichText?.plainText ? `<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">${el.documentationRichText.html}</div>` : ""}</div></foreignObject>`;
+  return `<foreignObject class="shape-rich-overlay" x="${x + 6}" y="${y + 4}" width="${Math.max(1, width - 12)}" height="${Math.max(1, containsElements ? Math.min(height - 8, 46) : height - 8)}" pointer-events="none"><div xmlns="http://www.w3.org/1999/xhtml" style="box-sizing:border-box;color:${esc(fallback.color)};font-family:${esc(fallback.family)};font-size:${esc(fallback.size)};height:100%;overflow:hidden;text-align:${esc(el.view?.style?.textAlign || "center")};display:flex;flex-direction:column;justify-content:${containsElements ? "flex-start" : "center"}">${el.stereotypeRichText?.plainText ? `<div class="shape-rich-stereotype" style="font-size:.8em;opacity:.72">«${el.stereotypeRichText.html}»</div>` : ""}<div class="shape-rich-name" style="font-weight:700">${el.richText?.html || esc(el.name)}</div>${el.documentationRichText?.plainText ? `<div class="shape-rich-description" style="font-size:.85em;font-weight:400;margin-top:.35em">${el.documentationRichText.html}</div>` : ""}</div></foreignObject>`;
 }
 
-function renderElementWithRichText(el, portableText = false) { return `${renderElement(el, portableText)}${renderRichLabelOverlay(el, portableText)}`; }
+function renderElementWithRichText(el, portableText = false) {
+  const containsElements = Boolean(el.properties?.containsElements);
+  const parentAttribute = el.parentId ? ` data-parent-id="${esc(el.parentId)}"` : "";
+  const node = renderElement(el, portableText).replace(/^<g class="([^"]*\buml-node\b[^"]*)"/, (_match, classes) => `<g class="${classes}${containsElements ? " uml-container-parent" : ""}"${parentAttribute}`);
+  return `${node}${renderRichLabelOverlay(el, portableText)}`;
+}
 
 function renderGroupSelection(elements) {
   const pad = 10;
@@ -1047,9 +1152,19 @@ export function renderSvg(diagram, options = {}) {
   const visibleLayers = new Set((diagram.layers || []).filter(layer => layer.visible !== false).map(layer => layer.id));
   const allElements = diagram.elements || [];
   const nestingDepth = (element) => { const seen = new Set([element.id]); let depth = 0; let parentId = element.parentId; while (parentId && !seen.has(parentId)) { seen.add(parentId); depth++; parentId = allElements.find(candidate => candidate.id === parentId)?.parentId; } return depth; };
-  const elements = allElements.filter(element => !diagram.layers?.length || visibleLayers.has(element.layerId)).sort((left, right) => nestingDepth(left) - nestingDepth(right) || Number(left.view?.z || 0) - Number(right.view?.z || 0));
+  const allById = new Map(allElements.map(element => [element.id, element]));
+  const isVisible = element => {
+    const seen = new Set([element.id]); let current = element;
+    while (current) {
+      if (diagram.layers?.length && !visibleLayers.has(current.layerId)) return false;
+      if (!current.parentId || seen.has(current.parentId)) return true;
+      seen.add(current.parentId); current = allById.get(current.parentId);
+    }
+    return true;
+  };
+  const elements = allElements.filter(isVisible).sort((left, right) => nestingDepth(left) - nestingDepth(right) || Number(left.view?.z || 0) - Number(right.view?.z || 0));
   const visibleIds = new Set(elements.map(element => element.id));
-  const relationships = (diagram.relationships || []).filter(relationship => (!diagram.layers?.length || visibleLayers.has(relationship.layerId)) && visibleIds.has(relationship.source) && visibleIds.has(relationship.target));
+  const relationships = (diagram.relationships || []).filter(relationship => (!diagram.layers?.length || visibleLayers.has(relationship.layerId)) && visibleIds.has(relationship.source) && visibleIds.has(relationship.target)).sort((left, right) => Number(left.z || 0) - Number(right.z || 0));
   const renderedDiagram = { ...diagram, elements, relationships };
   const box = options.viewport || bounds(renderedDiagram || { elements: [] });
   const byId = new Map(elements.map((e) => [e.id, e]));
@@ -1064,6 +1179,13 @@ export function renderSvg(diagram, options = {}) {
   const selection = !options.includeMetadata && !cleanExport && selectedElements.length > 1 ? renderGroupSelection(selectedElements) : selected && !options.includeMetadata && !cleanExport ? renderSelection(selected) : "";
   const relationshipSelection = !options.includeMetadata && !cleanExport ? selectedRelationships.map((rel, index) => renderRelationshipSelection(rel, byId, index === 0 && selectedRelationships.length === 1)).join("") : "";
   const connectionPreview = options.connectionPreview && !options.includeMetadata && !cleanExport ? renderConnectionPreview(options.connectionPreview, byId) : "";
+  const containerIds = new Set(elements.filter(element => element.kind === "package" || element.properties?.renderBehindContents || elements.some(candidate => candidate.parentId === element.id)).map(element => element.id));
+  const containerElements = elements.filter(element => containerIds.has(element.id));
+  const leafElements = elements.filter(element => !containerIds.has(element.id));
+  const content = [
+    ...relationships.map((relationship, index) => ({ z: Number(relationship.z || 0), index, svg: renderRelationship(relationship, byId, jumps[index], background, portableText) })),
+    ...leafElements.map((element, index) => ({ z: Number(element.view?.z || 0), index: relationships.length + index, svg: renderElementWithRichText(element, portableText) }))
+  ].sort((left, right) => left.z - right.z || left.index - right.index).map(item => item.svg).join("\n");
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(diagram.name)}">
   <defs>
     <pattern id="editor-grid" width="${gridSize}" height="${gridSize}" patternUnits="userSpaceOnUse">
@@ -1078,10 +1200,9 @@ export function renderSvg(diagram, options = {}) {
   ${metadata}
   <rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="${esc(background)}"/>
   ${!options.includeMetadata && !cleanExport && diagram.view?.style?.grid !== false ? `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="url(#editor-grid)"/>` : ""}
-  ${elements.filter(element => element.kind === "package").map(element => renderElementWithRichText(element, portableText)).join("\n")}
-  ${relationships.map((r, index) => renderRelationship(r, byId, jumps[index], background, portableText)).join("\n")}
+  ${containerElements.map(element => renderElementWithRichText(element, portableText)).join("\n")}
+  ${content}
   ${connectionPreview}
-  ${elements.filter(element => element.kind !== "package").map(element => renderElementWithRichText(element, portableText)).join("\n")}
   ${!options.includeMetadata && !cleanExport ? elements.filter(element => !selectedElements.includes(element)).map(renderHoverConnectionPoints).join("\n") : ""}
   ${relationshipSelection}
   ${selection}

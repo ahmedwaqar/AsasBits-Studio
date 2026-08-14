@@ -58,7 +58,7 @@ describe("UML DSL guide examples", () => {
     const source = examples.find(example => example.includes('diagram state "Protective stop"'))!;
     const first = parseArchitectureDsl(source);
     const regenerated = serializeArchitectureDsl(first);
-    for (const expected of ["variable stopped:", "guarantee ", "invariant ", "bounds {", "architectureLimits {", 'guard "stopped == false"', 'effect "stopped = true"', "deadline 100 ms", "acquire controller"]) {
+    for (const expected of ["variable stopped:", "guarantee ", "invariant ", "bounds {", "architecture {", 'guard "stopped == false"', 'effect "stopped = true"', "deadline 100 ms", "acquire controller"]) {
       expect(regenerated).toContain(expected);
     }
     const compiled = compileBehaviorModel(regenerated, parseArchitectureDsl(regenerated, first));
