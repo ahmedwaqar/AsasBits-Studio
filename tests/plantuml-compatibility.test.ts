@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseArchitectureDsl, serializeArchitectureDsl } from "../app/architecture-dsl";
 import { compileBehaviorModel, createInitialSimulationState, stepSimulation } from "../app/behavior-analysis";
-import { applyAutoLayout, renderSvg } from "../app/uml-core.js";
+import { applyAutoLayout, renderSvg, UML_ELEMENT_KINDS } from "../app/uml-core.js";
 
 const aliases = diagram => new Map(diagram.elements.map(element => [element.taggedValues.alias, element]));
 
@@ -37,6 +37,81 @@ PLC --> SCANNER : protective field
     const synchronized: any = parseArchitectureDsl(semanticOnly);
     const synchronizedByAlias = new Map<string, any>(synchronized.elements.map(element => [element.taggedValues.alias, element]));
     expect(synchronizedByAlias.get("SCANNER").parentId).toBe(synchronizedByAlias.get("CONTROL").id);
+  });
+
+  test("nests arbitrary PlantUML shapes and preserves the hierarchy on the canvas", () => {
+    const source = `@startuml
+title Nested safety cell
+rectangle "Safety cell" as CELL {
+  doc "Physical safeguarding boundary"
+  roundedRectangle "Controller zone" as CONTROL {
+    circle "Safety PLC" as PLC
+  }
+  diamond "Access decision" as ACCESS
+}
+@enduml`;
+    const first: any = parseArchitectureDsl(source);
+    const byAlias = aliases(first);
+    expect(byAlias.get("CONTROL").parentId).toBe(byAlias.get("CELL").id);
+    expect(byAlias.get("PLC").parentId).toBe(byAlias.get("CONTROL").id);
+    expect(byAlias.get("ACCESS").parentId).toBe(byAlias.get("CELL").id);
+    expect(byAlias.get("CELL").properties.documentation).toBe("Physical safeguarding boundary");
+    for (const [childAlias, parentAlias] of [["CONTROL", "CELL"], ["PLC", "CONTROL"], ["ACCESS", "CELL"]]) {
+      const child = byAlias.get(childAlias); const parent = byAlias.get(parentAlias);
+      expect(child.view.x).toBeGreaterThan(parent.view.x);
+      expect(child.view.y).toBeGreaterThan(parent.view.y);
+      expect(child.view.x + child.view.width).toBeLessThanOrEqual(parent.view.x + parent.view.width);
+      expect(child.view.y + child.view.height).toBeLessThanOrEqual(parent.view.y + parent.view.height);
+    }
+
+    const regenerated = serializeArchitectureDsl(first);
+    expect(regenerated).toContain('rectangle "Safety cell" as CELL {');
+    expect(regenerated).toContain('  roundedRectangle "Controller zone" as CONTROL {');
+    expect(regenerated).toContain('    circle "Safety PLC" as PLC');
+    expect(regenerated).toContain('  diamond "Access decision" as ACCESS');
+    const second: any = parseArchitectureDsl(regenerated, first);
+    const roundTrip = aliases(second);
+    expect(roundTrip.get("PLC").parentId).toBe(roundTrip.get("CONTROL").id);
+    expect(roundTrip.get("CONTROL").parentId).toBe(roundTrip.get("CELL").id);
+    expect(roundTrip.get("CELL").properties.documentation).toBe("Physical safeguarding boundary");
+  });
+
+  test("uses visible DSL nesting instead of stale metadata containment", () => {
+    const source = `@startuml
+rectangle "Outer" as OUTER {
+  rectangle "Inner" as INNER
+}
+rectangle "Old parent" as OLD
+' @asasbits.element OUTER {"id":"outer-id","parentId":"","view":{"x":40,"y":40,"width":180,"height":92}}
+' @asasbits.element INNER {"id":"inner-id","parentId":"old-id","view":{"x":1600,"y":1200,"width":180,"height":92}}
+' @asasbits.element OLD {"id":"old-id","parentId":"","view":{"x":500,"y":40,"width":180,"height":92}}
+@enduml`;
+    const diagram: any = parseArchitectureDsl(source);
+    const byAlias = aliases(diagram);
+    expect(byAlias.get("INNER").parentId).toBe("outer-id");
+    expect(byAlias.get("INNER").view.x).toBeLessThan(byAlias.get("OUTER").view.x + byAlias.get("OUTER").view.width);
+    expect(byAlias.get("INNER").view.y).toBeLessThan(byAlias.get("OUTER").view.y + byAlias.get("OUTER").view.height);
+  });
+
+  test("round-trips children inside every canvas element kind", () => {
+    const kinds = [...new Set(UML_ELEMENT_KINDS)];
+    for (const kind of kinds) {
+      const parentSource = `@startuml\n${kind} "Parent" as P {\n  rectangle "Child" as C\n}\n@enduml`;
+      const first: any = parseArchitectureDsl(parentSource);
+      const firstByAlias = aliases(first);
+      expect(firstByAlias.get("C")?.parentId, kind).toBe(firstByAlias.get("P")?.id);
+      const second: any = parseArchitectureDsl(serializeArchitectureDsl(first), first);
+      const secondByAlias = aliases(second);
+      expect(secondByAlias.get("C")?.parentId, `${kind} round-trip`).toBe(secondByAlias.get("P")?.id);
+
+      const childSource = `@startuml\nrectangle "Parent" as P {\n  ${kind} "Child" as C\n}\n@enduml`;
+      const childFirst: any = parseArchitectureDsl(childSource);
+      const childFirstByAlias = aliases(childFirst);
+      expect(childFirstByAlias.get("C")?.parentId, `${kind} as child`).toBe(childFirstByAlias.get("P")?.id);
+      const childSecond: any = parseArchitectureDsl(serializeArchitectureDsl(childFirst), childFirst);
+      const childSecondByAlias = aliases(childSecond);
+      expect(childSecondByAlias.get("C")?.parentId, `${kind} child round-trip`).toBe(childSecondByAlias.get("P")?.id);
+    }
   });
 
   test("rejects an unclosed PlantUML package without replacing the valid model", () => {
@@ -251,6 +326,120 @@ behavior "emergency-stop" for MONITORING --> SAFE {
     expect(implicit.elements.some(element => element.kind === "state" && element.taggedValues.alias === "Idle")).toBe(true);
   });
 
+  test("regenerates state machines as clean PlantUML DSL", () => {
+    const legacy = parseArchitectureDsl(`diagram state "Door controller" {
+  initialState "Initial" as INITIAL
+  state "Closed" as CLOSED
+  state "Open" as OPEN
+  finalState "Done" as DONE
+  controlFlow INITIAL -> CLOSED
+  transition CLOSED -> OPEN : "open command"
+  controlFlow OPEN -> DONE
+}`);
+    const source = serializeArchitectureDsl(legacy, { includeMetadata: false });
+    expect(source).toStartWith("@startuml");
+    expect(source).toContain('state "Closed" as CLOSED');
+    expect(source).toContain("[*] --> CLOSED");
+    expect(source).toContain("CLOSED --> OPEN : open command");
+    expect(source).toContain("OPEN --> [*]");
+    expect(source).not.toContain("@asasbits");
+    const roundTrip = parseArchitectureDsl(source, legacy);
+    expect(roundTrip.type).toBe("state");
+    expect(roundTrip.relationships).toHaveLength(3);
+  });
+
+  test("supports nested concurrent PlantUML state regions", () => {
+    const source = `@startuml
+title AI Safety - Concurrent State Machines
+
+hide empty description
+
+state "AI Driving System" as System {
+  state "Camera" as CAMERA {
+    [*] --> C_Normal
+    C_Normal --> C_Degraded : image_quality < threshold
+    C_Normal --> C_Failed : frame_stall
+    C_Degraded --> C_Failed : repeated_invalid_frames
+    C_Degraded --> C_Normal : image_recovered
+    C_Failed --> C_Normal : restart_successful
+  }
+  --
+  state "Perception" as PERCEPTION {
+    [*] --> P_Normal
+    P_Normal --> P_Degraded : camera_degraded
+    P_Normal --> P_Failed : camera_failed
+    P_Degraded --> P_Failed : confidence < minimum
+    P_Degraded --> P_Normal : confidence_restored
+  }
+  --
+  state "Planning" as PLANNING {
+    [*] --> PL_Normal
+    PL_Normal --> PL_Degraded : perception_degraded
+    PL_Normal --> PL_Failed : perception_failed
+    PL_Degraded --> PL_Failed : no_valid_path
+  }
+  --
+  state "Control" as CONTROL {
+    [*] --> CTRL_Normal
+    CTRL_Normal --> CTRL_Degraded : planning_degraded
+    CTRL_Normal --> CTRL_Inhibited : planning_failed
+    CTRL_Degraded --> CTRL_Inhibited : unsafe_command
+  }
+  --
+  state "Safety Supervisor" as SAFETY {
+    [*] --> S_Normal
+    S_Normal --> S_Degraded : component_degraded
+    S_Normal --> S_Fallback : critical_fault
+    S_Degraded --> S_Fallback : fault_persistent
+    S_Fallback --> S_SafeState : FTTI_expiring
+    S_Degraded --> S_Normal : fault_recovered
+  }
+}
+@enduml`;
+    const diagram: any = parseArchitectureDsl(source);
+    const byAlias = aliases(diagram);
+    const system = byAlias.get("System");
+    expect(diagram.type).toBe("state");
+    expect(system.properties.concurrentRegions).toHaveLength(5);
+    expect(["CAMERA", "PERCEPTION", "PLANNING", "CONTROL", "SAFETY"].map(alias => byAlias.get(alias).parentId)).toEqual(Array(5).fill(system.id));
+    expect(["CAMERA", "PERCEPTION", "PLANNING", "CONTROL", "SAFETY"].map(alias => byAlias.get(alias).properties.concurrentRegion)).toEqual([0, 1, 2, 3, 4]);
+    expect(diagram.elements.filter(element => element.kind === "initialState")).toHaveLength(5);
+    expect(diagram.elements.filter(element => element.kind === "initialState").every(element => element.view.width === 24 && element.view.height === 24)).toBe(true);
+    const regionStateIds = new Set(["CAMERA", "PERCEPTION", "PLANNING", "CONTROL", "SAFETY"].map(alias => byAlias.get(alias).id));
+    expect(diagram.elements.filter(element => element.kind === "initialState").every(element => regionStateIds.has(element.parentId))).toBe(true);
+    expect(diagram.relationships.every(relationship => relationship.parentId)).toBe(true);
+    expect(renderSvg(diagram).match(/class="state-region-separator"/g)).toHaveLength(4);
+
+    const regenerated = serializeArchitectureDsl(diagram, { includeMetadata: false });
+    expect(regenerated).toContain("hide empty description");
+    expect(regenerated.match(/^\s*--\s*$/gm)).toHaveLength(4);
+    expect(regenerated).not.toContain("@asasbits");
+    expect(regenerated.indexOf("[*] --> C_Normal")).toBeLessThan(regenerated.indexOf("state \"Perception\" as PERCEPTION"));
+    const roundTrip: any = parseArchitectureDsl(regenerated, diagram);
+    expect(aliases(roundTrip).get("System").properties.concurrentRegions).toHaveLength(5);
+    expect(roundTrip.relationships.map(relationship => relationship.label)).toEqual(diagram.relationships.map(relationship => relationship.label));
+  });
+
+  test("rejects concurrent-state separators outside composite states", () => {
+    expect(() => parseArchitectureDsl("@startuml\n--\n@enduml")).toThrow("must be inside a composite state");
+    expect(() => parseArchitectureDsl('@startuml\nstate "System" as SYSTEM {\n--\nstate Ready\n}\n@enduml')).toThrow("region cannot be empty");
+    expect(() => parseArchitectureDsl('@startuml\nstate "System" as SYSTEM {\nstate Ready\n--\n}\n@enduml')).toThrow("region cannot be empty");
+    expect(() => parseArchitectureDsl('@startuml\nstate Ready\nstate "Duplicate" as Ready\n@enduml')).toThrow("Duplicate element alias Ready");
+  });
+
+  test("parses PlantUML state descriptions and actions", () => {
+    const diagram: any = parseArchitectureDsl(`@startuml
+state "Running" as RUNNING
+RUNNING : entry / start motor
+RUNNING : do / monitor speed
+@enduml`);
+    const running = aliases(diagram).get("RUNNING");
+    expect(running.properties.behavior).toEqual(["entry / start motor", "do / monitor speed"]);
+    const regenerated = serializeArchitectureDsl(diagram, { includeMetadata: false });
+    expect(regenerated).toContain("RUNNING : entry / start motor");
+    expect(regenerated).toContain("RUNNING : do / monitor speed");
+  });
+
   test("translates familiar activity and sequence syntax", () => {
     const activity = parseArchitectureDsl(`@startuml
 title Stop workflow
@@ -294,7 +483,7 @@ deactivate PLC
 }`;
     const diagram = parseArchitectureDsl(source);
     expect(diagram.sourceFormat).toBeUndefined();
-    expect(serializeArchitectureDsl(diagram)).toStartWith('diagram state "Legacy" {');
+    expect(serializeArchitectureDsl(diagram)).toStartWith("@startuml");
     diagram.elements[1].properties.constraints.push({ id: "rule-1", name: "Must exist", assertion: "exists(SELF)", severity: "error", message: "Required" });
     const candidate = structuredClone(diagram);
     candidate.sourceFormat = "plantuml-asasbits-v1";

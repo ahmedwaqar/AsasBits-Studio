@@ -5,6 +5,12 @@ const aliasPattern = "[A-Za-z][A-Za-z0-9_-]*";
 const sidePattern = "top|right|bottom|left";
 const elementAliases = { node: "deploymentNode", executable: "executableSoftware", usecase: "useCase", abstractclass: "abstractClass", datatype: "dataType" };
 const relationshipAliases = { interface: "interfaceConnector" };
+const plantElementKeywords = [...new Set([...UML_ELEMENT_KINDS, "abstract class", "enum", "interface", "node", "executable", "participant", "usecase"])]
+  .sort((left, right) => right.length - left.length)
+  .map(keyword => keyword.replace(/\s+/g, "\\s+"))
+  .join("|");
+const plantElementDeclarationPattern = new RegExp(`^(${plantElementKeywords})\\s+(?:"([^"]+)"|\\[([^\\]]+)\\]|([A-Za-z][A-Za-z0-9_.-]*))(?:\\s+as\\s+([A-Za-z][A-Za-z0-9_.-]*))?(?:\\s+<<([^>]+)>>)?\\s*(\\{)?$`, "i");
+const plantBracketComponentPattern = /^\[([^\]]+)\](?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?$/;
 const relationshipOperators = {
   "--": "association",
   "<-->": "doubleArrow",
@@ -88,16 +94,34 @@ function applyAsasBitsDirectives(diagram, source: string) {
   }
   const byAlias = new Map<string, any>(diagram.elements.map(element => [String(element.taggedValues?.alias || "").toLowerCase(), element]));
   const replacedIds = new Map<string, string>();
+  const claimedDirectiveElements = new Set<any>();
+  const plantUmlContainmentIsCanonical = diagram.sourceFormat === "plantuml-asasbits-v1";
   directives.filter(item => item.scope === "element").forEach(item => {
-    const element = byAlias.get(item.key.toLowerCase()); if (!element || !item.value || typeof item.value !== "object") return;
+    let element = byAlias.get(item.key.toLowerCase());
+    // [*] has no alias in PlantUML. Match its lossless directive to the next
+    // unclaimed pseudostate so stable IDs and authored aliases survive.
+    if (!element && ["initialState", "finalState", "start", "end"].includes(item.value?.kind)) {
+      element = diagram.elements.find(candidate => candidate.kind === item.value.kind && !claimedDirectiveElements.has(candidate));
+    }
+    if (!element || !item.value || typeof item.value !== "object") return;
+    claimedDirectiveElements.add(element);
     if (typeof item.value.id === "string") { replacedIds.set(element.id, item.value.id); element.id = item.value.id; }
+    element.taggedValues ||= {}; element.taggedValues.alias = item.key;
+    // Visible DSL text is canonical. Metadata may restore the otherwise
+    // unaddressable display name of PlantUML [*] pseudostates only.
+    if (typeof item.value.name === "string" && ["initialState", "finalState", "start", "end"].includes(element.kind)) element.name = item.value.name;
     if (typeof item.value.kind === "string") element.kind = item.value.kind;
     if (item.value.view && typeof item.value.view === "object") element.view = { ...element.view, ...structuredClone(item.value.view), style: { ...(element.view?.style || {}), ...(item.value.view.style || {}) } };
     if (typeof item.value.layerId === "string") element.layerId = item.value.layerId;
-    if (typeof item.value.parentId === "string") element.parentId = item.value.parentId;
+    // In PlantUML documents the visible brace structure is the canonical
+    // containment model. Keeping an older metadata parent here would make a
+    // DSL move appear to succeed while leaving the canvas in its old parent.
+    if (!plantUmlContainmentIsCanonical && typeof item.value.parentId === "string") element.parentId = item.value.parentId;
   });
+  const elementDirectiveOrder = new Map(directives.filter(item => item.scope === "element").map((item, index) => [item.key.toLowerCase(), index]));
+  diagram.elements.sort((left, right) => (elementDirectiveOrder.get(String(left.taggedValues?.alias || "").toLowerCase()) ?? Number.MAX_SAFE_INTEGER) - (elementDirectiveOrder.get(String(right.taggedValues?.alias || "").toLowerCase()) ?? Number.MAX_SAFE_INTEGER));
   diagram.elements.forEach(element => { if (element.parentId) element.parentId = replacedIds.get(element.parentId) || element.parentId; });
-  diagram.relationships.forEach(relationship => { relationship.source = replacedIds.get(relationship.source) || relationship.source; relationship.target = replacedIds.get(relationship.target) || relationship.target; });
+  diagram.relationships.forEach(relationship => { relationship.source = replacedIds.get(relationship.source) || relationship.source; relationship.target = replacedIds.get(relationship.target) || relationship.target; if (relationship.parentId) relationship.parentId = replacedIds.get(relationship.parentId) || relationship.parentId; });
   diagram.modelElementIds = diagram.elements.map(element => element.id);
   const edgeDirectives = directives.filter(item => item.scope === "edge");
   edgeDirectives.forEach((item, index) => {
@@ -107,6 +131,9 @@ function applyAsasBitsDirectives(diagram, source: string) {
     if (item.value.route && typeof item.value.route === "object") relationship.route = { ...relationship.route, ...structuredClone(item.value.route) };
     if (item.value.style && typeof item.value.style === "object") relationship.style = { ...(relationship.style || {}), ...structuredClone(item.value.style) };
     if (typeof item.value.layerId === "string") relationship.layerId = item.value.layerId;
+    if (Number.isFinite(item.value.z)) relationship.z = Number(item.value.z);
+    if (!plantUmlContainmentIsCanonical && typeof item.value.parentId === "string") relationship.parentId = item.value.parentId;
+    if (Number.isInteger(item.value.concurrentRegion)) relationship.concurrentRegion = item.value.concurrentRegion;
   });
   return diagram;
 }
@@ -115,8 +142,8 @@ function withAsasBitsDirectives(source: string, diagram) {
   const aliasById = new Map(diagram.elements.map((element, index) => [element.id, String(element.taggedValues?.alias || `E${index + 1}`)]));
   const directives = [
     `' @asasbits.diagram ${JSON.stringify({ id: diagram.id, type: diagram.type, primary: Boolean(diagram.primary), view: diagram.view, layers: diagram.layers || [], groups: diagram.groups || [], activeLayerId: diagram.activeLayerId || "" })}`,
-    ...diagram.elements.map(element => `' @asasbits.element ${aliasById.get(element.id)} ${JSON.stringify({ id: element.id, kind: element.kind, view: element.view, layerId: element.layerId || "", parentId: element.parentId || "" })}`),
-    ...diagram.relationships.map(relationship => `' @asasbits.edge ${relationship.id} ${JSON.stringify({ id: relationship.id, kind: relationship.kind, route: relationship.route, style: relationship.style || {}, layerId: relationship.layerId || "" })}`)
+    ...diagram.elements.map(element => `' @asasbits.element ${aliasById.get(element.id)} ${JSON.stringify({ id: element.id, kind: element.kind, name: element.name, view: element.view, layerId: element.layerId || "", parentId: element.parentId || "" })}`),
+    ...diagram.relationships.map(relationship => `' @asasbits.edge ${relationship.id} ${JSON.stringify({ id: relationship.id, kind: relationship.kind, route: relationship.route, style: relationship.style || {}, z: Number(relationship.z || 0), layerId: relationship.layerId || "", parentId: relationship.parentId || "", concurrentRegion: Number.isInteger(relationship.concurrentRegion) ? relationship.concurrentRegion : -1 })}`)
   ];
   const lines = source.split(/\r?\n/);
   let end = lines.length - 1;
@@ -140,7 +167,7 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
   const match = simple || legacy;
   if (!match) return null;
   const kind = normalizeElementKind(match[1]);
-  if (!kind || kind === "interfaceConnector") return null;
+  if (!kind) return null;
   const alias = simple ? match[3] : match[2];
   const name = simple ? match[2] : match[3];
   const hasBlock = simple ? match[4] : match[8];
@@ -165,7 +192,7 @@ function parseElement(lines: string[], start: number, existingDiagram, placement
     const property = line.match(/^(stereotype|attribute|operation|documentation|doc|body)\s+("(?:\\.|[^"\\])*")$/i);
     const constraint = line.match(/^constraint\s+("(?:\\.|[^"\\])*")\s*\{$/i);
     const textScale = line.match(/^textScale\s+(\d+(?:\.\d+)?)$/i);
-    const behaviorProperty = line.match(/^(entry|exit)\s+.+$/i);
+    const behaviorProperty = line.match(/^(entry|exit|do)\s+.+$/i);
     const stereotype = line.match(/^<<(.+)>>$/);
     const member = line.match(/^([+\-#~]?\s*[A-Za-z_][^{}]*)$/);
     if (property) {
@@ -434,6 +461,26 @@ function expandCompactPlantUml(source: string) {
   return statements.join("\n");
 }
 
+function plantBlockContainsNestedElement(lines: string[], start: number, last: number) {
+  let depth = 1;
+  for (let index = start + 1; index < last && depth > 0; index++) {
+    const text = lines[index].trim();
+    if (!text || isComment(text)) continue;
+    if (depth === 1 && (plantElementDeclarationPattern.test(text) || plantBracketComponentPattern.test(text))) return true;
+    depth += (text.match(/\{/g) || []).length;
+    depth -= (text.match(/\}/g) || []).length;
+  }
+  return false;
+}
+
+function isPlantElementDetail(text: string) {
+  return /^(?:stereotype|attribute|operation|documentation|doc|body)\s+"(?:\\.|[^"\\])*"$/i.test(text)
+    || /^textScale\s+\d+(?:\.\d+)?$/i.test(text)
+    || /^(?:entry|exit|do)\s+.+$/i.test(text)
+    || /^<<.+>>$/.test(text)
+    || /^[+\-#~]?\s*[A-Za-z_][^{}]*$/.test(text);
+}
+
 function parsePlantUmlDsl(source: string, existingDiagram = null) {
   const rawLines = expandCompactPlantUml(String(source || "")).split(/\r?\n/);
   const first = rawLines.findIndex(line => line.trim() && !isComment(line));
@@ -445,6 +492,8 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
 
   let name = "UML diagram";
   const declarations: string[] = [];
+  const declarationAliases: string[] = [];
+  const declarationDetails = new Map<string, string[]>();
   const relationships: PlantRelationship[] = [];
   const simulation: string[] = [];
   const elementAliases = new Set<string>();
@@ -455,6 +504,9 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
   let noteIndex = 0;
   const containerStack: string[] = [];
   const parentByAlias = new Map<string, string>();
+  const regionIndexByContainer = new Map<string, number>();
+  const regionByAlias = new Map<string, { containerAlias: string; index: number }>();
+  const regionContentCount = new Map<string, number>();
   const behaviorByKey = new Map<string, { id: string; lines: string[] }[]>();
   let activityCurrent = "";
   let activityIndex = 0;
@@ -463,11 +515,28 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
     if (elementAliases.has(alias.toLowerCase())) return;
     elementAliases.add(alias.toLowerCase());
     declarations.push(`${kind} ${quote(display)} as ${alias}`);
+    declarationAliases.push(alias.toLowerCase());
     const parentAlias = containerStack.at(-1);
-    if (parentAlias) parentByAlias.set(alias.toLowerCase(), parentAlias);
+    if (parentAlias) {
+      parentByAlias.set(alias.toLowerCase(), parentAlias);
+      const index = regionIndexByContainer.get(parentAlias.toLowerCase()) || 0;
+      regionByAlias.set(alias.toLowerCase(), { containerAlias: parentAlias, index });
+      const regionKey = `${parentAlias.toLowerCase()}:${index}`;
+      regionContentCount.set(regionKey, (regionContentCount.get(regionKey) || 0) + 1);
+    }
+  };
+  const addElementDetails = (alias: string, details: string[]) => {
+    if (!details.length) return;
+    const key = alias.toLowerCase();
+    declarationDetails.set(key, [...(declarationDetails.get(key) || []), ...details]);
   };
   const addFlow = (sourceAlias: string, targetAlias: string, label = "", kind = "controlFlow", operator = "-->") => {
-    relationships.push({ source: sourceAlias, target: targetAlias, operator, label, kind });
+    const containerAlias = containerStack.at(-1) || "";
+    relationships.push({ source: sourceAlias, target: targetAlias, operator, label, kind, parentAlias: containerAlias, regionIndex: containerAlias ? regionIndexByContainer.get(containerAlias.toLowerCase()) || 0 : -1 } as any);
+    if (containerAlias) {
+      const regionKey = `${containerAlias.toLowerCase()}:${regionIndexByContainer.get(containerAlias.toLowerCase()) || 0}`;
+      regionContentCount.set(regionKey, (regionContentCount.get(regionKey) || 0) + 1);
+    }
   };
   const ensureEndpoint = (token: string, role: "source" | "target") => {
     if (token !== "[*]") return token;
@@ -498,8 +567,19 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
     if (!text || isComment(text)) continue;
     if (rendering.skip.has(index)) continue;
     if (text === "}") {
-      if (!containerStack.length) throw new ArchitectureDslError("Unexpected closing package brace", index + 1);
+      if (!containerStack.length) throw new ArchitectureDslError("Unexpected closing shape brace", index + 1);
+      const closingAlias = containerStack.at(-1)!; const closingKey = closingAlias.toLowerCase(); const closingRegion = regionIndexByContainer.get(closingKey) || 0;
+      if (closingRegion > 0 && !regionContentCount.get(`${closingKey}:${closingRegion}`)) throw new ArchitectureDslError("Concurrent state region cannot be empty", index + 1);
       containerStack.pop(); continue;
+    }
+    if (text === "--") {
+      const containerAlias = containerStack.at(-1);
+      if (!containerAlias) throw new ArchitectureDslError("Concurrent-state separator must be inside a composite state", index + 1);
+      const key = containerAlias.toLowerCase();
+      const currentRegion = regionIndexByContainer.get(key) || 0;
+      if (!regionContentCount.get(`${key}:${currentRegion}`)) throw new ArchitectureDslError("Concurrent state region cannot be empty", index + 1);
+      regionIndexByContainer.set(key, currentRegion + 1);
+      continue;
     }
     const title = text.match(/^title\s+(.+)$/i);
     if (title) { name = title[1].trim().replace(/^"|"$/g, ""); continue; }
@@ -508,13 +588,17 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
       simulation.push(...block.content.map(line => line.replace(/^architecture\s*\{$/i, "architectureLimits {")));
       index = block.end; continue;
     }
-    const behaviorHeader = text.match(/^behavior\s+"([^"]+)"\s+for\s+([A-Za-z][A-Za-z0-9_.-]*)\s+(?:-->|->|\.\.>)\s+([A-Za-z][A-Za-z0-9_.-]*)\s*\{$/i);
+    const behaviorHeader = text.match(/^behavior\s+"([^"]+)"\s+for\s+(\[\*\]|[A-Za-z][A-Za-z0-9_.-]*)\s+(?:-->|->|\.\.>)\s+(\[\*\]|[A-Za-z][A-Za-z0-9_.-]*)\s*\{$/i);
     if (behaviorHeader) {
-      const block = readBlock(index); const key = `${behaviorHeader[2].toLowerCase()}->${behaviorHeader[3].toLowerCase()}`;
+      const block = readBlock(index);
+      const preceding = relationships.at(-1);
+      const source = behaviorHeader[2] === "[*]" ? preceding?.source || behaviorHeader[2] : behaviorHeader[2];
+      const target = behaviorHeader[3] === "[*]" ? preceding?.target || behaviorHeader[3] : behaviorHeader[3];
+      const key = `${source.toLowerCase()}->${target.toLowerCase()}`;
       const list = behaviorByKey.get(key) || []; list.push({ id: behaviorHeader[1], lines: block.content }); behaviorByKey.set(key, list);
       index = block.end; continue;
     }
-    const participant = text.match(/^(participant|boundary|control|entity|database|collections|queue)\s+(?:"([^"]+)"|([A-Za-z][A-Za-z0-9_.-]*))(?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?/i);
+    const participant = text.match(/^(participant|boundary|control|entity|database|collections|queue)\s+(?:"([^"]+)"|([A-Za-z][A-Za-z0-9_.-]*))(?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?$/i);
     if (participant) {
       const display = participant[2] || participant[3]; const alias = participant[4] || plantAlias(display);
       participants.add(alias.toLowerCase()); addElement("lifeline", display, alias); continue;
@@ -530,7 +614,7 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
       }
       if (!closed) throw new ArchitectureDslError("Attached note is missing end note", index + 1);
       const alias = `ASASBITS_NOTE_${++noteIndex}`; addElement("note", body.join("\n").trim() || "Note", alias);
-      declarations[declarations.length - 1] += ` {\n  body ${quote(body.join("\n").trim())}\n}`;
+      addElementDetails(alias, [`body ${quote(body.join("\n").trim())}`]);
       noteTargets.set(alias.toLowerCase(), { targetAlias: attachedNote[2], placement: attachedNote[1].toLowerCase() });
       continue;
     }
@@ -538,20 +622,33 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
     if (bracketComponent) {
       const display = bracketComponent[1]; addElement("component", display, bracketComponent[2] || plantAlias(display)); continue;
     }
-    const standardElement = text.match(/^(component|node|artifact|package|class|abstract\s+class|enum|interface|actor|usecase|state|compositeState|choice|junction|historyShallow|historyDeep|entryPoint|exitPoint|terminate|activity|decision|merge|forkJoin|initialState|finalState|flowFinal|lifeline|actorLifeline|activation|combinedFragment|gate|partition|swimlane|expansionRegion|rectangle|roundedRectangle|ellipse|circle|diamond|triangle|hexagon|parallelogram|cylinder|document|cloud|container|text|waypoint|note)\s+(?:"([^"]+)"|\[([^\]]+)\]|([A-Za-z][A-Za-z0-9_.-]*))(?:\s+as\s+([A-Za-z][A-Za-z0-9_.-]*))?(?:\s+<<([^>]+)>>)?\s*(\{)?$/i);
+    const standardElement = text.match(plantElementDeclarationPattern);
     if (standardElement) {
       const keyword = standardElement[1].toLowerCase().replace(/\s+/g, "");
       const display = standardElement[2] || standardElement[3] || standardElement[4];
       const alias = standardElement[5] || plantAlias(display);
-      const kind = ({ abstractclass: "abstractClass", enum: "enumeration", usecase: "useCase", interface: "port" } as any)[keyword] || keyword;
+      if (elementAliases.has(alias.toLowerCase())) throw new ArchitectureDslError(`Duplicate element alias ${alias}`, index + 1);
+      const kind = ({ abstractclass: "abstractClass", enum: "enumeration", usecase: "useCase", interface: "port", participant: "lifeline" } as any)[keyword] || normalizeElementKind(keyword) || keyword;
       addElement(kind, display, alias);
       const properties = standardElement[6] ? [`<<${standardElement[6]}>>`] : [];
-      if (standardElement[7] && kind === "package") {
+      if (standardElement[7] && (kind === "package" || kind === "state" || kind === "compositeState" || plantBlockContainsNestedElement(rawLines, index, last))) {
         containerStack.push(alias);
+        regionIndexByContainer.set(alias.toLowerCase(), 0);
       } else if (standardElement[7]) {
         const block = readBlock(index); properties.push(...block.content); index = block.end;
       }
-      if (properties.length) declarations[declarations.length - 1] += ` {\n${properties.map(value => `  ${value}`).join("\n")}\n}`;
+      addElementDetails(alias, properties);
+      continue;
+    }
+    // PlantUML state descriptions and entry/do/exit actions are authored on
+    // separate `STATE : text` lines, rather than inside an AsasBits block.
+    const stateDescription = text.match(/^([A-Za-z][A-Za-z0-9_.-]*)\s*:\s*(.+)$/);
+    if (stateDescription && elementAliases.has(stateDescription[1].toLowerCase())) {
+      const details = declarationDetails.get(stateDescription[1].toLowerCase()) || [];
+      const value = stateDescription[2].trim();
+      if (/^(?:entry|exit|do)\b/i.test(value)) details.push(value);
+      else details.push(`body ${quote(value)}`);
+      declarationDetails.set(stateDescription[1].toLowerCase(), details);
       continue;
     }
     if (/^start$/i.test(text)) {
@@ -597,10 +694,24 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
       addFlow(sourceAlias, targetAlias, (relationship[5] || "").trim(), explicitKind || (participants.size ? "message" : isBehavioral ? "controlFlow" : ""), operator);
       continue;
     }
+    const activeContainer = containerStack.at(-1);
+    if (activeContainer) {
+      const constraint = text.match(/^constraint\s+"(?:\\.|[^"\\])*"\s*\{$/i);
+      if (constraint) {
+        const block = readBlock(index);
+        addElementDetails(activeContainer, [text, ...block.content, "}"]);
+        index = block.end;
+        continue;
+      }
+      if (isPlantElementDetail(text)) {
+        addElementDetails(activeContainer, [text]);
+        continue;
+      }
+    }
     throw new ArchitectureDslError(`Unsupported PlantUML statement: ${text}`, index + 1);
   }
 
-  if (containerStack.length) throw new ArchitectureDslError(`Package ${containerStack.at(-1)} is missing a closing brace`, last);
+  if (containerStack.length) throw new ArchitectureDslError(`Shape ${containerStack.at(-1)} is missing a closing brace`, last);
 
   for (const relationship of relationships) {
     const key = `${relationship.source.toLowerCase()}->${relationship.target.toLowerCase()}`;
@@ -610,9 +721,13 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
   const unresolved = [...behaviorByKey.values()].flat();
   if (unresolved.length) throw new ArchitectureDslError(`Behavior "${unresolved[0].id}" does not match a PlantUML transition`, 1);
   const inferredType = participants.size ? "sequence" : declarations.some(line => /^(?:start|end|activity|decision|merge)\b/.test(line)) ? "activity" : declarations.some(line => /^(?:state|initialState|finalState)\b/.test(line)) ? "state" : "";
+  const detailedDeclarations = declarations.map((declaration, index) => {
+    const details = declarationDetails.get(declarationAliases[index]) || [];
+    return details.length ? `${declaration} {\n${details.map(value => `  ${value}`).join("\n")}\n}` : declaration;
+  });
   const legacy = [`diagram${inferredType ? ` ${inferredType}` : ""} ${quote(name)} {`,
     ...simulation.map(line => `  ${line}`),
-    ...declarations.flatMap(line => line.split("\n").map(part => `  ${part}`)),
+    ...detailedDeclarations.flatMap(line => line.split("\n").map(part => `  ${part}`)),
     ...relationships.map(relationship => {
       const prefix = relationship.kind ? `${relationship.kind} ` : "";
       const label = relationship.label ? ` : ${quote(relationship.label.replace(/^"|"$/g, ""))}` : "";
@@ -647,7 +762,12 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
   const elementsByAlias = new Map(diagram.elements.map(element => [String(element.taggedValues?.alias || "").toLowerCase(), element]));
   parentByAlias.forEach((parentAlias, childAlias) => {
     const child = elementsByAlias.get(childAlias); const parent = elementsByAlias.get(parentAlias.toLowerCase());
-    if (child && parent && child.id !== parent.id) child.parentId = parent.id;
+    if (child && parent && child.id !== parent.id) {
+      child.parentId = parent.id;
+      const region = regionByAlias.get(childAlias);
+      child.properties ||= {};
+      child.properties.concurrentRegion = region?.containerAlias.toLowerCase() === parentAlias.toLowerCase() ? region.index : 0;
+    }
   });
   layoutNestedPlantUmlElements(diagram, existingDiagram);
   noteTargets.forEach((noteTarget, noteAlias) => {
@@ -659,7 +779,25 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
     else { note.view.x = target.view.x + target.view.width + 40; note.view.y = target.view.y; }
   });
   relationships.forEach((relationship, index) => {
-    if (relationship.behaviorId && diagram.relationships[index]) diagram.relationships[index].taggedValues.alias = relationship.behaviorId;
+    const parsedRelationship: any = diagram.relationships[index];
+    if (!parsedRelationship) return;
+    if (relationship.behaviorId) parsedRelationship.taggedValues.alias = relationship.behaviorId;
+    const parent = elementsByAlias.get(String((relationship as any).parentAlias || "").toLowerCase());
+    parsedRelationship.parentId = parent?.id || "";
+    parsedRelationship.concurrentRegion = Number((relationship as any).regionIndex ?? -1);
+  });
+  regionIndexByContainer.forEach((lastRegionIndex, containerAlias) => {
+    if (lastRegionIndex < 1) return;
+    const container = elementsByAlias.get(containerAlias); if (!container) return;
+    container.properties ||= {};
+    container.properties.concurrentRegions = Array.from({ length: lastRegionIndex + 1 }, (_, index) => ({
+      index,
+      memberIds: diagram.elements.filter(element => {
+        const region = regionByAlias.get(String(element.taggedValues?.alias || "").toLowerCase());
+        return region?.containerAlias.toLowerCase() === containerAlias && region.index === index;
+      }).map(element => element.id),
+      relationshipIds: diagram.relationships.filter(relationship => relationship.parentId === container.id && relationship.concurrentRegion === index).map(relationship => relationship.id)
+    }));
   });
   diagram.source = source;
   (diagram as any).sourceFormat = "plantuml-asasbits-v1";
@@ -667,6 +805,10 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
 }
 
 function layoutNestedPlantUmlElements(diagram, existingDiagram = null) {
+  diagram.elements.forEach(element => {
+    if (["initialState", "start"].includes(element.kind)) { element.view.width = 24; element.view.height = 24; }
+    if (["finalState", "end"].includes(element.kind)) { element.view.width = 30; element.view.height = 30; }
+  });
   const byId = new Map(diagram.elements.map(element => [element.id, element]));
   const children = new Map<string, any[]>();
   diagram.elements.forEach(element => {
@@ -680,15 +822,36 @@ function layoutNestedPlantUmlElements(diagram, existingDiagram = null) {
     visited.add(parent.id);
     const nested = children.get(parent.id) || [];
     parent.properties ||= {}; parent.properties.containsElements = nested.length > 0;
-    nested.forEach((child, index) => {
+    const positionChild = (child, index, originY = parent.view.y + 58) => {
       const prior = priorByAlias.get(String(child.taggedValues?.alias || "").toLowerCase());
-      if (!prior?.parentId) {
+      const priorParentMatches = Boolean(prior?.parentId && prior.parentId === child.parentId);
+      const startsWithinParent = child.view.x >= parent.view.x && child.view.y >= parent.view.y
+        && child.view.x < parent.view.x + parent.view.width && child.view.y < parent.view.y + parent.view.height;
+      if (!priorParentMatches || !startsWithinParent) {
         child.view.x = parent.view.x + 30 + index % 2 * 230;
-        child.view.y = parent.view.y + 58 + Math.floor(index / 2) * 140;
+        child.view.y = originY + Math.floor(index / 2) * 140;
       }
       child.view.z = Math.max(Number(parent.view.z) + 1, Number(child.view.z) || 1);
       arrange(child);
-    });
+    };
+    const regions = Array.isArray(parent.properties.concurrentRegions) ? parent.properties.concurrentRegions : [];
+    if (regions.length > 1) {
+      let regionTop = parent.view.y + 58;
+      const separatorOffsets: number[] = [];
+      const positioned = new Set<string>();
+      regions.forEach((region, regionIndex) => {
+        const members = (region.memberIds || []).map(id => byId.get(id)).filter(child => child?.parentId === parent.id);
+        members.forEach((child, index) => { positioned.add(child.id); positionChild(child, index, regionTop); });
+        const bottom = members.length ? Math.max(...members.map(child => child.view.y + child.view.height)) : regionTop + 80;
+        regionTop = bottom + 30;
+        if (regionIndex < regions.length - 1) separatorOffsets.push(regionTop - parent.view.y - 15);
+      });
+      nested.filter(child => !positioned.has(child.id)).forEach((child, index) => positionChild(child, index, regionTop));
+      parent.properties.concurrentSeparatorOffsets = separatorOffsets;
+    } else {
+      delete parent.properties.concurrentSeparatorOffsets;
+      nested.forEach((child, index) => positionChild(child, index));
+    }
     if (nested.length) {
       const right = Math.max(...nested.map(child => child.view.x + child.view.width), parent.view.x + 460);
       const bottom = Math.max(...nested.map(child => child.view.y + child.view.height), parent.view.y + 190);
@@ -702,7 +865,11 @@ function layoutNestedPlantUmlElements(diagram, existingDiagram = null) {
 export function parseArchitectureDsl(source: string, existingDiagram = null) {
   const first = String(source || "").split(/\r?\n/).find(line => line.trim() && !isComment(line))?.trim() || "";
   const diagram = /^@startuml\b/i.test(first) ? parsePlantUmlDsl(source, existingDiagram) : parseLegacyArchitectureDsl(source, existingDiagram);
-  return applyAsasBitsDirectives(diagram, source);
+  const hydrated = applyAsasBitsDirectives(diagram, source);
+  // Metadata is applied after parsing so stable IDs and exact styles survive.
+  // Reflow once more so a DSL containment edit also wins over stale geometry.
+  if (hydrated.sourceFormat === "plantuml-asasbits-v1") layoutNestedPlantUmlElements(hydrated, existingDiagram);
+  return hydrated;
 }
 
 function serializeLegacyArchitectureDsl(diagram) {
@@ -784,25 +951,55 @@ function serializePlantUmlDsl(diagram) {
   const childrenByParent = new Map<string, any[]>();
   (diagram.elements || []).forEach(element => {
     const parent = elementById.get(element.parentId);
-    if (!parent || parent.kind !== "package") return;
+    if (!parent) return;
     const children = childrenByParent.get(parent.id) || []; children.push(element); childrenByParent.set(parent.id, children);
   });
   const emitted = new Set<string>();
+  const emittedRelationships = new Set<string>();
+  const emitRelationship = (relationship, indent = "") => {
+    if (emittedRelationships.has(relationship.id)) return;
+    const sourceElement = elementById.get(relationship.source);
+    const targetElement = elementById.get(relationship.target);
+    if (!sourceElement || !targetElement) return;
+    const source = ["initialState", "start"].includes(sourceElement.kind) && !childrenByParent.has(sourceElement.id) ? "[*]" : aliasById.get(sourceElement.id);
+    const target = ["finalState", "end"].includes(targetElement.kind) && !childrenByParent.has(targetElement.id) ? "[*]" : aliasById.get(targetElement.id);
+    if (!source || !target) return;
+    emittedRelationships.add(relationship.id);
+    const behavioral = ["controlFlow", "objectFlow", "interruptFlow", "message"].includes(relationship.kind);
+    const operator = behavioral ? "-->" : ({ association: "--", directionalAssociation: "-->", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--", line: "--", arrow: "-->", doubleArrow: "<-->" } as any)[relationship.kind] || "-->";
+    const customPrefix = !behavioral && !["association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation", "composition", "line", "arrow", "doubleArrow"].includes(relationship.kind) ? `${sourceRelationshipKind(relationship.kind)} ` : "";
+    lines.push("", `${indent}${customPrefix}${source} ${operator} ${target}${relationship.label ? ` : ${relationship.label}` : ""}`);
+    const behavior = relationship.taggedValues?.behavior || [];
+    if (behavior.length) {
+      const behaviorId = relationship.taggedValues?.alias || relationship.id;
+      lines.push(`${indent}behavior ${quote(behaviorId)} for ${source} --> ${target} {`, ...behavior.map(value => `${indent}  ${value}`), `${indent}}`);
+    }
+  };
   const emitElement = (element, indent = "") => {
     if (element.kind === "note" && element.properties?.noteTargetId) return;
-    if (emitted.has(element.id) || hiddenKinds.has(element.kind)) return;
+    const children = childrenByParent.get(element.id) || [];
+    // A nested pseudostate cannot be emitted later as a global [*] transition
+    // without losing its composite-state scope, so retain its named shape.
+    const hiddenEndpoint = hiddenKinds.has(element.kind) && !children.length && diagram.relationships.some(relationship => relationship.source === element.id || relationship.target === element.id);
+    if (emitted.has(element.id) || hiddenEndpoint) return;
     emitted.add(element.id);
     const index = indexById.get(element.id) ?? 0;
-    if (hiddenKinds.has(element.kind)) return;
     const alias = aliases[index];
     const keyword = ({ abstractClass: "abstract class", enumeration: "enum", useCase: "usecase", deploymentNode: "node", lifeline: "participant", executableSoftware: "artifact" } as any)[element.kind] || element.kind;
     let declaration = `${keyword} ${quote(element.name)} as ${alias}`;
     if (element.stereotype && element.stereotype !== element.kind) declaration += ` <<${element.stereotype}>>`;
     const properties = element.properties || {};
     const detailLines = [...(properties.attributes || []), ...(properties.operations || [])];
-    if (properties.documentation) detailLines.push(`doc ${quote(properties.documentation)}`);
-    if (properties.body && properties.body !== properties.documentation) detailLines.push(`body ${quote(properties.body)}`);
-    (properties.behavior || []).forEach(value => detailLines.push(value));
+    const stateDescriptionLines: string[] = [];
+    if (element.kind === "state") {
+      if (properties.documentation) stateDescriptionLines.push(properties.documentation);
+      if (properties.body && properties.body !== properties.documentation) stateDescriptionLines.push(properties.body);
+      (properties.behavior || []).forEach(value => stateDescriptionLines.push(value));
+    } else {
+      if (properties.documentation) detailLines.push(`doc ${quote(properties.documentation)}`);
+      if (properties.body && properties.body !== properties.documentation) detailLines.push(`body ${quote(properties.body)}`);
+      (properties.behavior || []).forEach(value => detailLines.push(value));
+    }
     (properties.constraints || []).forEach(constraint => {
       detailLines.push(`constraint ${quote(constraint.name || "Constraint")} {`);
       if (constraint.assertion) detailLines.push(`  assert ${quote(constraint.assertion)}`);
@@ -810,13 +1007,26 @@ function serializePlantUmlDsl(diagram) {
       if (constraint.message) detailLines.push(`  message ${quote(constraint.message)}`);
       detailLines.push("}");
     });
-    const children = childrenByParent.get(element.id) || [];
-    if (element.kind === "package" && children.length) {
+    if (children.length) {
       lines.push("", `${indent}${declaration} {`);
-      children.forEach(child => emitElement(child, `${indent}  `));
+      detailLines.forEach(member => lines.push(`${indent}  ${member}`));
+      const regions = Array.isArray(properties.concurrentRegions) ? properties.concurrentRegions : [];
+      if (regions.length > 1) {
+        const emittedChildren = new Set<string>();
+        regions.forEach((region, regionIndex) => {
+          if (regionIndex) lines.push("", `${indent}  --`);
+          (region.memberIds || []).map(id => elementById.get(id)).filter(Boolean).forEach(child => { emittedChildren.add(child.id); emitElement(child, `${indent}  `); });
+          (region.relationshipIds || []).map(id => diagram.relationships.find(relationship => relationship.id === id)).filter(Boolean).forEach(relationship => emitRelationship(relationship, `${indent}  `));
+        });
+        children.filter(child => !emittedChildren.has(child.id)).forEach(child => emitElement(child, `${indent}  `));
+      } else {
+        children.forEach(child => emitElement(child, `${indent}  `));
+        diagram.relationships.filter(relationship => relationship.parentId === element.id).forEach(relationship => emitRelationship(relationship, `${indent}  `));
+      }
       lines.push(`${indent}}`);
     } else if (detailLines.length) lines.push("", `${indent}${declaration} {`, ...detailLines.map(member => `${indent}  ${member}`), `${indent}}`);
     else lines.push("", `${indent}${declaration}`);
+    stateDescriptionLines.forEach(value => lines.push(`${indent}${alias} : ${value}`));
   };
   (diagram.elements || []).filter(element => !element.parentId || !elementById.has(element.parentId)).forEach(element => emitElement(element));
   (diagram.elements || []).forEach(element => emitElement(element));
@@ -826,28 +1036,13 @@ function serializePlantUmlDsl(diagram) {
     const body = String(element.properties.body || element.name || "Note").split(/\r?\n/);
     lines.push("", `note ${placement} of ${targetAlias}`, ...body, "end note");
   });
-  (diagram.relationships || []).forEach(relationship => {
-    const sourceElement = diagram.elements.find(element => element.id === relationship.source);
-    const targetElement = diagram.elements.find(element => element.id === relationship.target);
-    if (!sourceElement || !targetElement) return;
-    const source = ["initialState", "start"].includes(sourceElement.kind) ? "[*]" : aliasById.get(sourceElement.id);
-    const target = ["finalState", "end"].includes(targetElement.kind) ? "[*]" : aliasById.get(targetElement.id);
-    if (!source || !target) return;
-    const behavioral = ["controlFlow", "objectFlow", "interruptFlow", "message"].includes(relationship.kind);
-    const operator = behavioral ? "-->" : ({ association: "--", directionalAssociation: "-->", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--", line: "--", arrow: "-->", doubleArrow: "<-->" } as any)[relationship.kind] || "-->";
-    const customPrefix = !behavioral && !["association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation", "composition", "line", "arrow", "doubleArrow"].includes(relationship.kind) ? `${sourceRelationshipKind(relationship.kind)} ` : "";
-    lines.push("", `${customPrefix}${source} ${operator} ${target}${relationship.label ? ` : ${relationship.label}` : ""}`);
-    const behavior = relationship.taggedValues?.behavior || [];
-    if (behavior.length) {
-      const behaviorId = relationship.taggedValues?.alias || relationship.id;
-      lines.push(`behavior ${quote(behaviorId)} for ${source} --> ${target} {`, ...behavior.map(value => `  ${value}`), "}");
-    }
-  });
+  (diagram.relationships || []).filter(relationship => !relationship.parentId || !elementById.has(relationship.parentId)).forEach(relationship => emitRelationship(relationship));
+  (diagram.relationships || []).forEach(relationship => emitRelationship(relationship));
   lines.push("@enduml");
   return lines.join("\n");
 }
 
-export function serializeArchitectureDsl(diagram) {
-  const source = diagram?.sourceFormat === "plantuml-asasbits-v1" ? serializePlantUmlDsl(diagram) : serializeLegacyArchitectureDsl(diagram);
-  return withAsasBitsDirectives(source, diagram);
+export function serializeArchitectureDsl(diagram, options: { includeMetadata?: boolean } = {}) {
+  const source = diagram?.sourceFormat === "plantuml-asasbits-v1" || diagram?.type === "state" ? serializePlantUmlDsl(diagram) : serializeLegacyArchitectureDsl(diagram);
+  return options.includeMetadata === false ? source : withAsasBitsDirectives(source, diagram);
 }

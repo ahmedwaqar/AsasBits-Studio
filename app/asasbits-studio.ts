@@ -3,18 +3,22 @@ import { parseArchitectureDsl, serializeArchitectureDsl } from "./architecture-d
 import { verifyArchitecture, type VerificationReport } from "./architecture-verifier";
 import { compileBehaviorModel, createInitialSimulationState, simulationBranches, stepSimulation, type BehaviorModel, type SimulationState } from "./behavior-analysis";
 import { UML_PALETTE_GROUPS, applyAutoLayout, createElement, createRelationship, elementSidePoint, relationshipStylePreset, renderSvg, validateDiagram } from "./uml-core.js";
-import { DIAGRAM_TYPES, alignDiagramElements, createDiagramTemplate, distributeDiagramElements, groupElements, groupedElementIds, normalizeArchitectureWorkspace, normalizeDiagram, packageMemberIds, sanitizeDiagramRichText, snapCoordinate, ungroupElements, uniqueDiagramName } from "./diagram-workspace";
+import { DIAGRAM_TYPES, alignDiagramElements, containedElementIds, createDiagramTemplate, diagramElementNestingTarget, distributeDiagramElements, groupElements, groupedElementIds, normalizeArchitectureWorkspace, normalizeDiagram, nudgeRelationshipHandle, nudgeShapeGeometry, orderDiagramSelection, sanitizeDiagramRichText, setDiagramElementParent, snapCoordinate, ungroupContainerContents, ungroupElements, uniqueDiagramName, type DiagramRelationshipHandle } from "./diagram-workspace";
+import { EngineeringNotesEditor, NOTE_HIGHLIGHT_COLORS, NOTE_TEXT_COLORS, normalizeEngineeringNotepad, type NotePageSetup } from "./engineering-notes";
+import { ProjectRepository, type ProjectRepositoryEvent, type StoredProject } from "./project-repository";
 
 // Application configuration and persisted project formats.
 
 const STORAGE_KEY = "safeguard-cobot-workspace-v1";
 const WORKSPACES_KEY = "safeguard-workspaces-v1";
+const WORKSPACES_RECOVERY_KEY = "safeguard-workspaces-recovery-v1";
+const SERVER_SYNC_STATE_KEY = "asasbits-server-sync-state-v1";
 const ACTIVE_WORKSPACE_KEY = "safeguard-active-workspace-v1";
 const TAB_WORKSPACES_KEY = "asasbits-open-workspaces-v1";
 const LEGACY_TAB_WORKSPACES_KEY = "praxis-open-workspaces-v1";
 const PROJECT_FORMAT = "asasbits-studio-workspace";
 const LEGACY_PROJECT_FORMATS = ["praxis-studio-workspace", "safeguard-safety-workspace"];
-const PROJECT_VERSION = 2;
+const PROJECT_VERSION = 3;
 const DIRECTORY_HANDLE_DB = "asasbits-directory-handles";
 const DIRECTORY_HANDLE_STORE = "project-directories";
 const NAV_COLLAPSED_KEY = "asasbits-navigation-collapsed-v1";
@@ -265,20 +269,59 @@ function blankWorkspace() {
   return {
     plantuml: "@startuml\n@enduml", architecture: architectureWorkspaceFromPlantUml("@startuml\n@enduml"), simulator: { seed: 1, scenarios: [], bounds: {} }, components: [], hazards: [], situations: [], requirements: [], safetyGoals: [], hara: [], silAssessments: [],
     quantitative: { safetyFunction: "", targetSil: "SIL 1", mode: "continuous", architecture: "1oo1", components: [] },
-    fmeda: { constants: [], rows: [] }, faultTree: { dsl: defaultFaultTreeDsl(), activeLayer: "All", layerCount: 3 }, notepad: { html: "", brainstormType: "fmea", brainstormRows: [] }, workflow: engineeringWorkflowTemplate(), featureInstances: [], customColumns: [], fmea: [],
+    fmeda: { constants: [], rows: [] }, faultTree: { dsl: defaultFaultTreeDsl(), activeLayer: "All", layerCount: 3 }, notepad: normalizeEngineeringNotepad({ html: "", brainstormType: "fmea", brainstormRows: [] }), workflow: engineeringWorkflowTemplate(), featureInstances: [], customColumns: [], fmea: [],
     assurance: { tests: [], testCaseFields: [], testResultFields: [], evidence: [], deviations: [], changes: [], baselines: [], reviews: [], interfaces: [], ram: [], claims: [], audit: [] }
   };
 }
 
 // Shared application context. Feature code reads the active state and commits
 // changes through save() so storage and rendering stay outside feature logic.
+type ProjectCollection = "workspaces" | "closedWorkspaces" | "archivedWorkspaces";
+type RepositoryProjectPayload = { format: typeof PROJECT_FORMAT; version: number; workspace: FeatureRecord; collection: ProjectCollection };
+type PendingProjectConflict = { projectId: string; local: RepositoryProjectPayload; current: RepositoryProjectPayload; currentRevision: number; source: "browser" | "server"; remoteAssets?: FeatureRecord[] };
+type PendingServerDelete = { id: string; baseRevision: number; queuedAt: string };
+type ServerSyncBaseline = { id: string; revision: number; hash: string | null; deleted: boolean };
+type ServerSyncState = { version: 1; pendingDeletes: PendingServerDelete[]; baselines: ServerSyncBaseline[] };
+type RecoveryRevisionAncestry = { version: 1; projects: Array<{ id: string; baseRevision: number | null }> };
 let workspaceRegistry;
-let state = load();
 let serverSyncReady = false;
+let legacyRecoveryAvailable = false;
+let projectRepository: ProjectRepository | null = null;
+let repositoryHydrated = false;
+let repositorySuppressScheduling = false;
+let legacyRecoveryWriteFailed = false;
+const repositoryRevisions = new Map<string, number>();
+const repositoryCommittedHashes = new Map<string, string>();
+const repositoryPendingSnapshots = new Map<string, { payload: RepositoryProjectPayload; hash: string }>();
+const repositoryCommitQueues = new Map<string, Promise<void>>();
+const repositoryCommitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const repositoryRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const repositoryRetryAttempts = new Map<string, number>();
+const repositoryDirtyProjects = new Set<string>();
+const projectsImporting = new Set<string>();
+const serverRevisions = new Map<string, number>();
+const serverSyncedHashes = new Map<string, string>();
+const serverPendingSnapshots = new Map<string, RepositoryProjectPayload>();
+const serverSyncQueues = new Map<string, Promise<void>>();
+const pendingServerDeletes = new Map<string, PendingServerDelete>();
+const serverSyncBaselines = new Map<string, ServerSyncBaseline>();
+const serverDeletedProjects = new Set<string>();
+const serverSyncPaused = new Set<string>();
+let serverSyncStateWriteQueue: Promise<void> = Promise.resolve();
+const folderPendingSnapshots = new Map<string, RepositoryProjectPayload>();
+const folderSyncQueues = new Map<string, Promise<void>>();
+const directoryWriteQueues = new Map<string, Promise<void>>();
+let pendingProjectConflict: PendingProjectConflict | null = null;
+restoreServerSyncRecovery();
+let state = load();
 let activeNotepadCell: HTMLTableCellElement | null = null;
 let notepadSaveTimer: ReturnType<typeof setTimeout>;
 let notepadStatusTimer: ReturnType<typeof setTimeout>;
 let notepadDirty = false;
+let engineeringNotesEditor: EngineeringNotesEditor | null = null;
+let activeNotesInstanceId = "";
+let suppressNotesEditorChange = false;
+let pendingNoteFigureFile: File | null = null;
 let activeTestTab = "cases";
 let editedTestSteps: FeatureRecord[] = [];
 let activeTestFieldScope = "case";
@@ -293,6 +336,10 @@ let faultTreeCutSetLimit = 25;
 let faultTreeEditorLayer = "All";
 let architectureSelectedId = "";
 let architectureSelectedIds = new Set<string>();
+let architectureActiveHandle: DiagramRelationshipHandle | null = null;
+let architectureActiveHandleRelationshipId = "";
+let architectureKeyboardNudgeTimer: ReturnType<typeof setTimeout> | null = null;
+let architectureKeyboardNudgeTarget = "";
 let architectureSelectedConstraintId = "";
 let architectureZoom = 1;
 let detachedArchitectureZoom = 1;
@@ -318,6 +365,7 @@ let architectureClipboard: FeatureRecord | null = null;
 let architectureSuppressClick = false;
 let architectureSelectionHandledByPointer = false;
 let architecturePointerSelectionWasGroup = false;
+let architectureLastCanvasActivation = { token: "", at: 0 };
 let architectureVerification: VerificationReport | null = null;
 let simulationModel: BehaviorModel | null = null;
 let simulationState: SimulationState | null = null;
@@ -394,9 +442,12 @@ function syncActiveFeatureInstances(workspace = state) {
 function activateFeatureInstance(instanceId) {
   const instance = featureInstanceById(instanceId);
   if (!instance) return null;
+  flushActiveEditors();
+  if (instance.featureId === "notepad") { clearTimeout(notepadSaveTimer); notepadDirty = false; }
   syncActiveFeatureInstances();
   state.workflow.activeFeatureInstanceIds[instance.featureId] = instance.id;
   if (instance.storageMode === "owned") applyOwnedFeatureData(state, instance.featureId, instance.data);
+  if (instance.featureId === "notepad") { state.notepad = normalizeEngineeringNotepad(state.notepad); activeNotesInstanceId = ""; }
   return instance;
 }
 function phaseForFeatureInstance(instanceId, preferredPhaseId = "") {
@@ -449,8 +500,8 @@ function migrateWorkspace(workspace: any, defaults: any = blankWorkspace()) {
       diagram.elements = diagram.elements.filter(element => !removed.has(element.id));
       diagram.modelElementIds = (diagram.modelElementIds || []).filter(id => !removed.has(id));
       diagram.relationships = (diagram.relationships || []).filter(rel => !removed.has(rel.source) && !removed.has(rel.target));
-      diagram.source = serializeArchitectureDsl(diagram);
-    } else diagram.source ||= serializeArchitectureDsl(diagram);
+      diagram.source = serializeArchitectureDsl(diagram, { includeMetadata: false });
+    } else diagram.source ||= serializeArchitectureDsl(diagram, { includeMetadata: false });
   });
   normalizeArchitectureWorkspace(workspace.architecture);
   const primaryDiagram = workspace.architecture.diagrams.find(diagram => diagram.id === workspace.architecture.primaryDiagramId);
@@ -469,6 +520,10 @@ function migrateWorkspace(workspace: any, defaults: any = blankWorkspace()) {
       workspace.featureInstances.push({ id: crypto.randomUUID(), featureId, name: FEATURE_DEFAULT_NAMES[featureId], storageMode: OWNED_FEATURE_IDS.has(featureId) ? "owned" : "shared", ...(OWNED_FEATURE_IDS.has(featureId) ? { data: ownedFeatureData(workspace, featureId) } : {}) });
     }
   }
+  workspace.notepad = normalizeEngineeringNotepad(workspace.notepad);
+  workspace.featureInstances.filter(instance => instance.featureId === "notepad" && instance.storageMode === "owned").forEach(instance => {
+    instance.data = normalizeEngineeringNotepad(instance.data);
+  });
   workspace.workflow.activeFeatureInstanceIds ||= {};
   for (const featureId of ASSIGNABLE_FEATURE_IDS) workspace.workflow.activeFeatureInstanceIds[featureId] ||= workspace.featureInstances.find(instance => instance.featureId === featureId)?.id;
   const assignedTools = new Set();
@@ -686,8 +741,20 @@ function tabWorkspaces() {
   return workspaceRegistry.workspaces.filter(workspace => openIds.has(workspace.id));
 }
 function refreshWorkspaceRegistry() {
-  const stored = localStorage.getItem(WORKSPACES_KEY);
-  if (stored) workspaceRegistry = JSON.parse(stored);
+  // Once IndexedDB is hydrated, BroadcastChannel events carry both project data
+  // and its CAS revision. Re-reading the shared recovery journal here could make
+  // another tab's project visible before its matching revision ancestry arrives.
+  if (!repositoryHydrated) {
+    const stored = localStorage.getItem(WORKSPACES_KEY);
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored);
+        if (parsed && Array.isArray(parsed.workspaces)) workspaceRegistry = parsed;
+      } catch {
+        try { localStorage.setItem(WORKSPACES_RECOVERY_KEY, stored); } catch { /* Preserve the in-memory registry if recovery storage is also unavailable. */ }
+      }
+    }
+  }
   workspaceRegistry.closedWorkspaces ??= [];
   workspaceRegistry.version = PROJECT_VERSION;
   workspaceRegistry.archivedWorkspaces ??= [];
@@ -696,14 +763,24 @@ function refreshWorkspaceRegistry() {
 }
 function load() {
   const storedRegistry = localStorage.getItem(WORKSPACES_KEY);
-  workspaceRegistry = storedRegistry ? JSON.parse(storedRegistry) : { version: PROJECT_VERSION, workspaces: [], closedWorkspaces: [], archivedWorkspaces: [] };
+  let validStoredRegistry = false;
+  try {
+    workspaceRegistry = storedRegistry ? JSON.parse(storedRegistry) : { version: PROJECT_VERSION, workspaces: [], closedWorkspaces: [], archivedWorkspaces: [] };
+    validStoredRegistry = Boolean(storedRegistry && workspaceRegistry && Array.isArray(workspaceRegistry.workspaces));
+    if (!workspaceRegistry || !Array.isArray(workspaceRegistry.workspaces)) throw new Error("The legacy project registry is invalid.");
+  }
+  catch {
+    if (storedRegistry) try { localStorage.setItem(WORKSPACES_RECOVERY_KEY, storedRegistry); } catch { /* Recovery remains best effort. */ }
+    workspaceRegistry = { version: PROJECT_VERSION, workspaces: [], closedWorkspaces: [], archivedWorkspaces: [] };
+  }
   workspaceRegistry.closedWorkspaces ??= [];
   workspaceRegistry.version = PROJECT_VERSION;
   workspaceRegistry.archivedWorkspaces ??= [];
   workspaceRegistry.workspaces = workspaceRegistry.workspaces.map(normalizeWorkspaceRecord);
   workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.map(normalizeWorkspaceRecord);
+  const legacy = localStorage.getItem(STORAGE_KEY);
+  legacyRecoveryAvailable = validStoredRegistry || Boolean(legacy);
   if (!workspaceRegistry.workspaces.length) {
-    const legacy = localStorage.getItem(STORAGE_KEY);
     workspaceRegistry.workspaces.push(normalizeWorkspaceRecord({ id: workspaceId(), name: "Untitled safety project", templateId: legacy ? "legacy" : "cobot", data: migrateWorkspace(legacy ? JSON.parse(legacy) : structuredClone(seed), seed) }));
   }
   let activeId = requestedWorkspaceId() || activeWorkspaceId();
@@ -717,9 +794,578 @@ function activeWorkspace() {
   const activeId = activeWorkspaceId();
   return workspaceRegistry.workspaces.find(workspace => workspace.id === activeId) || workspaceRegistry.workspaces[0];
 }
+const projectCollections: ProjectCollection[] = ["workspaces", "closedWorkspaces", "archivedWorkspaces"];
+function workspaceWithCollection(id: string): { workspace: FeatureRecord; collection: ProjectCollection } | null {
+  for (const collection of projectCollections) {
+    const workspace = workspaceRegistry[collection]?.find(item => item.id === id);
+    if (workspace) return { workspace, collection };
+  }
+  return null;
+}
+function repositoryPayload(workspace: FeatureRecord, collection: ProjectCollection): RepositoryProjectPayload {
+  return { format: PROJECT_FORMAT, version: PROJECT_VERSION, workspace: structuredClone(workspace), collection };
+}
+function payloadFromStored(project: StoredProject<any>): RepositoryProjectPayload {
+  const value = project.data;
+  if (value?.format === PROJECT_FORMAT && value?.workspace) {
+    return { format: PROJECT_FORMAT, version: PROJECT_VERSION, workspace: normalizeWorkspaceRecord(structuredClone(value.workspace)), collection: projectCollections.includes(value.collection) ? value.collection : "workspaces" };
+  }
+  return { format: PROJECT_FORMAT, version: PROJECT_VERSION, workspace: normalizeWorkspaceRecord(structuredClone(value?.workspace || value)), collection: "workspaces" };
+}
+function payloadHash(payload: RepositoryProjectPayload) { return JSON.stringify(payload); }
+function recoveryRevisionAncestry(value: unknown) {
+  const revisions = new Map<string, number | null>();
+  if (!value || typeof value !== "object") return revisions;
+  const candidate = value as Partial<RecoveryRevisionAncestry>;
+  if (candidate.version !== 1 || !Array.isArray(candidate.projects)) return revisions;
+  for (const project of candidate.projects) {
+    if (!project || typeof project.id !== "string" || !project.id.trim()) continue;
+    if (project.baseRevision !== null && (!Number.isSafeInteger(project.baseRevision) || project.baseRevision < 1)) continue;
+    revisions.set(project.id, project.baseRevision);
+  }
+  return revisions;
+}
+function updateRecoveryRevisionAncestry() {
+  if (!repositoryHydrated) return;
+  workspaceRegistry.recoveryRevisionAncestry = {
+    version: 1,
+    projects: allRepositoryPayloads().map(payload => ({
+      id: payload.workspace.id,
+      baseRevision: repositoryRevisions.get(payload.workspace.id) ?? null
+    }))
+  } satisfies RecoveryRevisionAncestry;
+}
+async function payloadDigest(payload: RepositoryProjectPayload) {
+  const source = new TextEncoder().encode(payloadHash(payload));
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", source);
+  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
+}
+function mergeServerSyncState(value: unknown) {
+  if (!value || typeof value !== "object") return;
+  const candidate = value as Partial<ServerSyncState>;
+  for (const raw of Array.isArray(candidate.pendingDeletes) ? candidate.pendingDeletes : []) {
+    if (!raw || typeof raw.id !== "string" || !raw.id.trim() || !Number.isInteger(raw.baseRevision) || raw.baseRevision < 0) continue;
+    const intent = { id: raw.id, baseRevision: raw.baseRevision, queuedAt: typeof raw.queuedAt === "string" && raw.queuedAt ? raw.queuedAt : new Date().toISOString() };
+    const existing = pendingServerDeletes.get(intent.id);
+    if (!existing || intent.baseRevision >= existing.baseRevision) pendingServerDeletes.set(intent.id, intent);
+  }
+  for (const raw of Array.isArray(candidate.baselines) ? candidate.baselines : []) {
+    if (!raw || typeof raw.id !== "string" || !raw.id.trim() || !Number.isInteger(raw.revision) || raw.revision < 0 || (raw.hash !== null && typeof raw.hash !== "string")) continue;
+    const baseline = { id: raw.id, revision: raw.revision, hash: raw.hash, deleted: Boolean(raw.deleted) };
+    const existing = serverSyncBaselines.get(baseline.id);
+    if (!existing || baseline.revision >= existing.revision) {
+      serverSyncBaselines.set(baseline.id, baseline);
+      if (baseline.deleted) serverDeletedProjects.add(baseline.id); else serverDeletedProjects.delete(baseline.id);
+    }
+  }
+}
+function serverSyncStateSnapshot(): ServerSyncState {
+  return { version: 1, pendingDeletes: [...pendingServerDeletes.values()].map(item => ({ ...item })), baselines: [...serverSyncBaselines.values()].map(item => ({ ...item })) };
+}
+function restoreServerSyncRecovery() {
+  try { mergeServerSyncState(JSON.parse(localStorage.getItem(SERVER_SYNC_STATE_KEY) || "null")); }
+  catch { /* IndexedDB remains the authoritative synchronization-state store. */ }
+}
+async function loadServerSyncState() {
+  if (!projectRepository) return;
+  mergeServerSyncState(await projectRepository.getSetting<ServerSyncState>(SERVER_SYNC_STATE_KEY));
+  await persistServerSyncState();
+}
+function persistServerSyncState() {
+  const snapshot = serverSyncStateSnapshot();
+  try { localStorage.setItem(SERVER_SYNC_STATE_KEY, JSON.stringify(snapshot)); }
+  catch { /* The IndexedDB setting remains authoritative when recovery storage is full. */ }
+  if (!projectRepository) return Promise.resolve();
+  const repository = projectRepository;
+  const result = serverSyncStateWriteQueue.then(async () => { await repository.setSetting(SERVER_SYNC_STATE_KEY, snapshot); });
+  serverSyncStateWriteQueue = result.catch(error => { console.error("Server synchronization state could not be stored", error); });
+  return result;
+}
+function acknowledgedServerRevision(id: string) {
+  return serverRevisions.get(id) ?? serverSyncBaselines.get(id)?.revision ?? 0;
+}
+async function updateServerBaseline(id: string, revision: number, payload: RepositoryProjectPayload | null, deleted = false, acknowledgedHash?: string) {
+  const baseline = { id, revision, hash: payload ? acknowledgedHash ?? await payloadDigest(payload) : null, deleted };
+  serverSyncBaselines.set(id, baseline);
+  if (deleted) serverDeletedProjects.add(id); else serverDeletedProjects.delete(id);
+  await persistServerSyncState();
+}
+async function rememberPendingServerDelete(id: string) {
+  const intent = { id, baseRevision: acknowledgedServerRevision(id), queuedAt: new Date().toISOString() };
+  pendingServerDeletes.set(id, intent); serverPendingSnapshots.delete(id); serverSyncPaused.delete(id);
+  await persistServerSyncState();
+  return intent;
+}
+function allRepositoryPayloads() {
+  return projectCollections.flatMap(collection => (workspaceRegistry[collection] || []).map(workspace => repositoryPayload(workspace, collection)));
+}
+function setProjectSaveStatus(message: string, kind = "") {
+  const target = $("#project-save-status");
+  if (target) { target.textContent = message; target.dataset.kind = kind; }
+  if (activeView() === "notepad" && message) setNotepadPersistenceStatus(message, kind);
+}
+function requestPersistentBrowserStorage() {
+  if (navigator.storage?.persist) void navigator.storage.persist().catch(() => false);
+}
+function showProjectConflict(conflict: PendingProjectConflict) {
+  pendingProjectConflict = conflict;
+  setProjectSaveStatus("Conflict", "conflict");
+  const dialog = $<HTMLDialogElement>("#project-conflict-dialog");
+  if (!dialog) return;
+  $("#project-conflict-copy").textContent = `“${conflict.local.workspace.name}” changed in another ${conflict.source === "browser" ? "tab" : "synchronization target"}. Keep this tab as a copy or discard it and load revision ${conflict.currentRevision}.`;
+  if (!dialog.open) dialog.showModal();
+}
+async function resolveProjectConflict(keepLocalCopy: boolean) {
+  const conflict = pendingProjectConflict; if (!conflict) return;
+  const id = conflict.projectId;
+  if (id === activeWorkspaceId()) { clearTimeout(notepadSaveTimer); notepadDirty = false; }
+  clearTimeout(repositoryCommitTimers.get(id)); clearTimeout(repositoryRetryTimers.get(id));
+  repositoryCommitTimers.delete(id); repositoryRetryTimers.delete(id); repositoryRetryAttempts.delete(id); repositoryPendingSnapshots.delete(id); repositoryDirtyProjects.delete(id);
+  pendingProjectConflict = null;
+  if (conflict.source === "browser") {
+    repositoryRevisions.set(id, conflict.currentRevision); repositoryCommittedHashes.set(id, payloadHash(conflict.current));
+  } else {
+    serverRevisions.set(id, conflict.currentRevision); serverSyncedHashes.set(id, payloadHash(conflict.current)); serverSyncPaused.delete(id);
+    await updateServerBaseline(id, conflict.currentRevision, conflict.current);
+  }
+  applyRepositoryPayload(conflict.current);
+  let copy: FeatureRecord | null = null;
+  if (keepLocalCopy) {
+    const timestamp = new Date().toISOString().replace("T", " ").slice(0, 16);
+    const base = `${conflict.local.workspace.name} conflict copy ${timestamp}`;
+    let name = base;
+    for (let index = 2; allWorkspaceRecords().some(item => sameIdentifier(item.name, name)); index++) name = `${base} ${index}`;
+    const now = new Date().toISOString();
+    copy = normalizeWorkspaceRecord({ ...structuredClone(conflict.local.workspace), id: workspaceId(), name, createdAt: now, updatedAt: now });
+    workspaceRegistry.workspaces.push(copy);
+    await copyProjectAssets(id, copy.id, copy.data);
+  }
+  if (conflict.source === "server" && conflict.remoteAssets?.length) {
+    const identifiers = await storePortableProjectAssets(conflict.remoteAssets, id);
+    remapEngineeringNoteAssets(conflict.current.workspace.data, identifiers);
+    const applied = workspaceWithCollection(id)?.workspace;
+    if (applied) remapEngineeringNoteAssets(applied.data, identifiers);
+  }
+  repositorySuppressScheduling = true; persistRegistry(); repositorySuppressScheduling = false;
+  if (conflict.source === "server") scheduleRepositoryCommit(conflict.current, true);
+  if (copy) scheduleRepositoryCommit(repositoryPayload(copy, "workspaces"), true);
+  $<HTMLDialogElement>("#project-conflict-dialog")?.close();
+  if (copy) {
+    if (id === activeWorkspaceId()) {
+      clearTimeout(notepadSaveTimer); notepadDirty = false; activeNotesInstanceId = "";
+      state = migrateWorkspace(structuredClone(conflict.current.workspace.data));
+    }
+    switchWorkspace(copy.id, "replace", { skipCurrentPersist: true });
+  }
+  else if (id === activeWorkspaceId()) { state = migrateWorkspace(structuredClone(conflict.current.workspace.data)); activeNotesInstanceId = ""; renderAll(); showView(activeView(), false); }
+  else renderWorkspaceControls();
+  setProjectSaveStatus("Saved locally", "saved");
+  if (pendingServerDeletes.has(id)) queueServerProjectDelete(id);
+  else {
+    const resolved = workspaceWithCollection(id);
+    if (resolved) queueServerProjectSync(repositoryPayload(resolved.workspace, resolved.collection));
+  }
+  await flushProjectRepository(copy?.id || id);
+}
+function applyRepositoryPayload(payload: RepositoryProjectPayload) {
+  for (const collection of projectCollections) workspaceRegistry[collection] = (workspaceRegistry[collection] || []).filter(item => item.id !== payload.workspace.id);
+  workspaceRegistry[payload.collection].push(normalizeWorkspaceRecord(structuredClone(payload.workspace)));
+}
+function activeRepositoryPayloadSnapshot(projectId: string) {
+  if (projectId !== activeWorkspaceId()) return null;
+  flushActiveEditors();
+  syncActiveFeatureInstances();
+  const found = workspaceWithCollection(projectId);
+  if (!found) return null;
+  const workspace = structuredClone(found.workspace);
+  workspace.data = structuredClone(state);
+  return repositoryPayload(workspace, found.collection);
+}
+async function recoverDirtyNotesAfterRepositoryDeletion(projectId: string, local: RepositoryProjectPayload) {
+  const view = activeView();
+  const timestamp = new Date().toISOString().replace("T", " ").slice(0, 16);
+  const base = `${local.workspace.name} recovered after tab deletion ${timestamp}`;
+  let name = base;
+  for (let index = 2; allWorkspaceRecords().some(item => sameIdentifier(item.name, name)); index++) name = `${base} ${index}`;
+  const now = new Date().toISOString();
+  const copy = normalizeWorkspaceRecord({ ...structuredClone(local.workspace), id: workspaceId(), name, createdAt: now, updatedAt: now });
+
+  clearTimeout(notepadSaveTimer); notepadDirty = false; activeNotesInstanceId = "";
+  clearTimeout(repositoryCommitTimers.get(projectId)); clearTimeout(repositoryRetryTimers.get(projectId));
+  repositoryCommitTimers.delete(projectId); repositoryRetryTimers.delete(projectId); repositoryRetryAttempts.delete(projectId); repositoryPendingSnapshots.delete(projectId); repositoryDirtyProjects.delete(projectId);
+  for (const collection of projectCollections) workspaceRegistry[collection] = (workspaceRegistry[collection] || []).filter(item => item.id !== projectId);
+  workspaceRegistry.workspaces.push(copy);
+  setTabWorkspaceIds([...tabWorkspaceIds().filter(id => id !== projectId), copy.id]);
+  setActiveWorkspaceId(copy.id, "replace");
+  state = migrateWorkspace(structuredClone(copy.data));
+  repositoryRevisions.delete(projectId); repositoryCommittedHashes.delete(projectId);
+  if (pendingProjectConflict?.projectId === projectId) { pendingProjectConflict = null; $<HTMLDialogElement>("#project-conflict-dialog")?.close(); }
+  repositorySuppressScheduling = true;
+  try { persistRegistry(); }
+  finally { repositorySuppressScheduling = false; }
+  scheduleRepositoryCommit(repositoryPayload(copy, "workspaces"), true);
+  renderAll(); showView(view, false);
+  await flushProjectRepository(copy.id);
+}
+async function applyServerTombstone(raw: any) {
+  const id = typeof raw?.id === "string" ? raw.id : "";
+  const revision = Number(raw?.revision);
+  if (!id.trim() || !Number.isInteger(revision) || revision < 1) return false;
+  const existing = workspaceWithCollection(id);
+  const pendingPayload = repositoryPendingSnapshots.get(id)?.payload;
+  const activeSnapshot = notepadDirty ? activeRepositoryPayloadSnapshot(id) : null;
+  if (activeSnapshot) clearTimeout(notepadSaveTimer);
+  const localPayload = activeSnapshot || pendingPayload || (existing ? repositoryPayload(existing.workspace, existing.collection) : null);
+  const baseline = serverSyncBaselines.get(id);
+  let copy: FeatureRecord | null = null;
+  if (localPayload) {
+    const unchanged = Boolean(baseline && !baseline.deleted && baseline.hash === await payloadDigest(localPayload));
+    if (!unchanged) {
+      const timestamp = new Date().toISOString().replace("T", " ").slice(0, 16);
+      const base = `${localPayload.workspace.name} recovered after remote deletion ${timestamp}`;
+      let name = base;
+      for (let index = 2; allWorkspaceRecords().some(item => sameIdentifier(item.name, name)); index++) name = `${base} ${index}`;
+      const now = new Date().toISOString();
+      copy = normalizeWorkspaceRecord({ ...structuredClone(localPayload.workspace), id: workspaceId(), name, createdAt: now, updatedAt: now });
+      workspaceRegistry.workspaces.push(copy);
+      await copyProjectAssets(id, copy.id, copy.data);
+    }
+  }
+
+  clearTimeout(repositoryCommitTimers.get(id)); clearTimeout(repositoryRetryTimers.get(id));
+  repositoryCommitTimers.delete(id); repositoryRetryTimers.delete(id); repositoryRetryAttempts.delete(id); repositoryPendingSnapshots.delete(id); repositoryDirtyProjects.delete(id);
+  for (const collection of projectCollections) workspaceRegistry[collection] = (workspaceRegistry[collection] || []).filter(item => item.id !== id);
+  let fallback: FeatureRecord | null = null;
+  if (!workspaceRegistry.workspaces.length) { fallback = copy || blankWorkspaceRecord(); if (!copy) workspaceRegistry.workspaces.push(fallback); }
+  const nextActive = copy || workspaceRegistry.workspaces[0];
+  const activeChanged = id === activeWorkspaceId();
+  if (activeChanged) {
+    notepadDirty = false;
+    setActiveWorkspaceId(nextActive.id, "replace");
+    state = migrateWorkspace(structuredClone(nextActive.data)); activeNotesInstanceId = "";
+  }
+  repositorySuppressScheduling = true; persistRegistry(); repositorySuppressScheduling = false;
+
+  if (projectRepository) {
+    try {
+      await repositoryCommitQueues.get(id);
+      const stored = await projectRepository.getProject(id);
+      if (stored) await projectRepository.deleteProject(id, stored.revision);
+    } catch (error) { console.error("A remotely deleted local project remains queued for cleanup", error); }
+  }
+  repositoryRevisions.delete(id); repositoryCommittedHashes.delete(id); serverSyncedHashes.delete(id); serverPendingSnapshots.delete(id);
+  pendingServerDeletes.delete(id); serverRevisions.set(id, revision);
+  await updateServerBaseline(id, revision, null, true);
+  if (copy) scheduleRepositoryCommit(repositoryPayload(copy, "workspaces"), true);
+  else if (fallback) scheduleRepositoryCommit(repositoryPayload(fallback, "workspaces"), true);
+  return activeChanged;
+}
+async function handleRepositoryEvent(event: ProjectRepositoryEvent) {
+  if (!projectRepository || event.sourceId === projectRepository.sourceId || !("projectId" in event)) return;
+  if (event.type !== "project-deleted" && event.type !== "project-committed" && event.type !== "project-imported") return;
+  if (event.type === "project-deleted") {
+    const activeSnapshot = activeRepositoryPayloadSnapshot(event.projectId);
+    const hasLiveNoteChanges = Boolean(activeSnapshot && notepadDirty);
+    if (hasLiveNoteChanges && activeSnapshot) {
+      await recoverDirtyNotesAfterRepositoryDeletion(event.projectId, activeSnapshot);
+      return;
+    }
+    if (repositoryDirtyProjects.has(event.projectId)) return;
+    for (const collection of projectCollections) workspaceRegistry[collection] = (workspaceRegistry[collection] || []).filter(item => item.id !== event.projectId);
+    repositoryRevisions.delete(event.projectId); repositoryCommittedHashes.delete(event.projectId);
+    repositorySuppressScheduling = true; persistRegistry(); repositorySuppressScheduling = false;
+    if (event.projectId === activeWorkspaceId() && workspaceRegistry.workspaces[0]) switchWorkspace(workspaceRegistry.workspaces[0].id, "replace");
+    else renderWorkspaceControls();
+    return;
+  }
+  const current = await projectRepository.getProject<RepositoryProjectPayload>(event.projectId);
+  if (!current || current.revision <= (repositoryRevisions.get(event.projectId) || 0)) return;
+  const incoming = payloadFromStored(current);
+  // Snapshot after the asynchronous read so no editor transaction can land
+  // between the dirty check and applying the incoming revision.
+  const activeSnapshot = activeRepositoryPayloadSnapshot(event.projectId);
+  const hasLiveNoteChanges = Boolean(activeSnapshot && notepadDirty);
+  if (hasLiveNoteChanges || repositoryDirtyProjects.has(event.projectId) || repositoryPendingSnapshots.has(event.projectId) || repositoryCommitQueues.has(event.projectId)) {
+    if (hasLiveNoteChanges) clearTimeout(notepadSaveTimer);
+    const local = (hasLiveNoteChanges ? activeSnapshot : null) || repositoryPendingSnapshots.get(event.projectId)?.payload || (() => { const found = workspaceWithCollection(event.projectId); return found ? repositoryPayload(found.workspace, found.collection) : incoming; })();
+    showProjectConflict({ projectId: event.projectId, local, current: incoming, currentRevision: current.revision, source: "browser" });
+    return;
+  }
+  applyRepositoryPayload(incoming); repositoryRevisions.set(event.projectId, current.revision); repositoryCommittedHashes.set(event.projectId, payloadHash(incoming));
+  repositorySuppressScheduling = true; persistRegistry(); repositorySuppressScheduling = false;
+  if (event.projectId === activeWorkspaceId()) {
+    state = migrateWorkspace(structuredClone(incoming.workspace.data)); activeNotesInstanceId = ""; renderAll(); showView(activeView(), false);
+  } else renderWorkspaceControls();
+}
+function scheduleRepositoryCommit(payload: RepositoryProjectPayload, immediate = false) {
+  if (!projectRepository || !repositoryHydrated || repositorySuppressScheduling || projectsImporting.has(payload.workspace.id) || pendingProjectConflict?.projectId === payload.workspace.id) return;
+  const id = payload.workspace.id; const hash = payloadHash(payload);
+  if (repositoryCommittedHashes.get(id) === hash && !repositoryPendingSnapshots.has(id)) return;
+  repositoryPendingSnapshots.set(id, { payload: structuredClone(payload), hash }); repositoryDirtyProjects.add(id);
+  setProjectSaveStatus("Saving…", "saving"); clearTimeout(repositoryCommitTimers.get(id)); clearTimeout(repositoryRetryTimers.get(id)); repositoryRetryTimers.delete(id);
+  if (immediate) void queueRepositoryCommit(id);
+  else repositoryCommitTimers.set(id, setTimeout(() => { repositoryCommitTimers.delete(id); void queueRepositoryCommit(id); }, 250));
+}
+function queueRepositoryCommit(id: string) {
+  const prior = repositoryCommitQueues.get(id) || Promise.resolve();
+  const next = prior.then(async () => {
+    if (!projectRepository) return;
+    const snapshot = repositoryPendingSnapshots.get(id); if (!snapshot) return;
+    repositoryPendingSnapshots.delete(id);
+    try {
+      const result = await projectRepository.tryCommitProject({ id, data: snapshot.payload, baseRevision: repositoryRevisions.get(id) || null, createdAt: snapshot.payload.workspace.createdAt, updatedAt: snapshot.payload.workspace.updatedAt });
+      if ("reason" in result) {
+        const current = result.current;
+        const incoming = current ? payloadFromStored(current) : snapshot.payload;
+        showProjectConflict({ projectId: id, local: repositoryPendingSnapshots.get(id)?.payload || snapshot.payload, current: incoming, currentRevision: current?.revision || 0, source: "browser" });
+        return;
+      }
+      repositoryRevisions.set(id, result.project.revision); repositoryCommittedHashes.set(id, snapshot.hash);
+      repositoryRetryAttempts.delete(id); clearTimeout(repositoryRetryTimers.get(id)); repositoryRetryTimers.delete(id);
+      if (!repositoryPendingSnapshots.has(id)) {
+        repositoryDirtyProjects.delete(id); setProjectSaveStatus("Saved locally", "saved");
+        if (id === activeWorkspaceId() && activeView() === "notepad") setNotepadSaveState(false);
+      }
+      queueServerProjectSync(snapshot.payload);
+      queueFolderProjectSync(snapshot.payload);
+    } catch (error) {
+      repositoryPendingSnapshots.set(id, snapshot); repositoryDirtyProjects.add(id);
+      setProjectSaveStatus("Save failed", "error");
+      console.error("IndexedDB project commit failed", error);
+      const attempt = (repositoryRetryAttempts.get(id) || 0) + 1; repositoryRetryAttempts.set(id, attempt);
+      const delay = Math.min(30_000, 500 * 2 ** Math.min(attempt - 1, 6));
+      if (!repositoryRetryTimers.has(id)) repositoryRetryTimers.set(id, setTimeout(() => {
+        repositoryRetryTimers.delete(id); void queueRepositoryCommit(id);
+      }, delay));
+    }
+  });
+  repositoryCommitQueues.set(id, next);
+  void next.finally(() => {
+    if (repositoryCommitQueues.get(id) === next) repositoryCommitQueues.delete(id);
+    if (repositoryPendingSnapshots.has(id) && !pendingProjectConflict && !repositoryRetryTimers.has(id)) queueMicrotask(() => void queueRepositoryCommit(id));
+  });
+  return next;
+}
+async function flushProjectRepository(projectId?: string) {
+  const ids = projectId ? [projectId] : [...repositoryPendingSnapshots.keys()];
+  ids.forEach(id => {
+    clearTimeout(repositoryCommitTimers.get(id)); clearTimeout(repositoryRetryTimers.get(id)); repositoryCommitTimers.delete(id); repositoryRetryTimers.delete(id); void queueRepositoryCommit(id);
+  });
+  await Promise.all(ids.map(id => repositoryCommitQueues.get(id)).filter(Boolean));
+  await projectRepository?.flush(projectId);
+}
+async function flushServerProjectSync(projectId: string) {
+  // A server queue can replace itself from a completion microtask when a newer
+  // snapshot arrives. Keep draining until this project's current queue settles.
+  while (true) {
+    startServerSyncQueue(projectId);
+    const queued = serverSyncQueues.get(projectId);
+    if (!queued) return;
+    await queued;
+    await Promise.resolve();
+    if (serverSyncPaused.has(projectId)) return;
+    if (!serverSyncQueues.has(projectId) && !serverPendingSnapshots.has(projectId) && !pendingServerDeletes.has(projectId)) return;
+  }
+}
+function scheduleRepositoryRegistryDiff(immediate = false) {
+  if (!projectRepository || !repositoryHydrated || repositorySuppressScheduling) return;
+  const payloads = allRepositoryPayloads(); const present = new Set(payloads.map(payload => payload.workspace.id));
+  payloads.forEach(payload => scheduleRepositoryCommit(payload, immediate));
+  for (const [id, revision] of repositoryRevisions) {
+    if (present.has(id) || repositoryDirtyProjects.has(id)) continue;
+    void projectRepository.deleteProject(id, revision).then(() => { repositoryRevisions.delete(id); repositoryCommittedHashes.delete(id); }).catch(() => {});
+  }
+}
+async function extractLegacyNoteAssets(payload: RepositoryProjectPayload) {
+  if (!projectRepository) return false;
+  let changed = false;
+  const visit = async (node: any) => {
+    if (!node || typeof node !== "object") return;
+    const src = String(node.attrs?.src || "");
+    if (node.type === "image" && /^data:image\//i.test(src)) {
+      try {
+        const blob = await (await fetch(src)).blob();
+        const asset = await projectRepository!.putAsset({ projectId: payload.workspace.id, blob, name: String(node.attrs?.alt || "Engineering note image"), mimeType: blob.type }, { allowMissingProject: false });
+        node.attrs = { ...node.attrs, src: `asset:${asset.id}`, title: asset.id }; changed = true;
+      } catch { /* Keep a legacy image intact if the browser cannot decode it. */ }
+    }
+    for (const child of node.content || []) await visit(child);
+  };
+  const notebooks = [payload.workspace.data?.notepad, ...(payload.workspace.data?.featureInstances || []).filter(instance => instance.featureId === "notepad" && instance.storageMode === "owned").map(instance => instance.data)].filter(Boolean);
+  for (const notebook of notebooks) {
+    await visit(notebook.document);
+    if (changed && typeof notebook.html === "string" && /data:image\//i.test(notebook.html)) notebook.html = "";
+  }
+  return changed;
+}
+async function initializeProjectRepository() {
+  try {
+    setProjectSaveStatus("Saving…", "saving");
+    projectRepository = await ProjectRepository.open();
+    await loadServerSyncState();
+    const recoveryRevisions = recoveryRevisionAncestry(workspaceRegistry.recoveryRevisionAncestry);
+    let startupRecoveryConflict: PendingProjectConflict | null = null;
+    const recoveryPayloads = allRepositoryPayloads().map(payload => {
+      payload.workspace.data = migrateWorkspace(structuredClone(payload.workspace.data));
+      return payload;
+    });
+    let stored = await projectRepository.listProjects<RepositoryProjectPayload>();
+    const migration = await projectRepository.getSetting<{ verified: boolean }>("legacy-v3-migration");
+    if (!migration?.verified) {
+      const legacyPayloads = legacyRecoveryAvailable || !stored.length ? recoveryPayloads : [];
+      await projectRepository.importProjects(legacyPayloads.map(payload => ({ id: payload.workspace.id, data: payload, createdAt: payload.workspace.createdAt, updatedAt: payload.workspace.updatedAt })), { mode: "skip-existing" });
+      const verified = await projectRepository.listProjects<RepositoryProjectPayload>();
+      if (legacyPayloads.some(payload => !verified.some(project => project.id === payload.workspace.id))) throw new Error("Legacy project migration could not be verified.");
+      await projectRepository.setSetting("legacy-v3-migration", { verified: true, migratedAt: new Date().toISOString(), count: verified.length });
+      stored = verified;
+    }
+    // A synchronous recovery journal can be newer when the browser reloads or
+    // suspends before its final IndexedDB transaction completes. Promote only
+    // demonstrably newer records, preserving IndexedDB as the normal authority.
+    if (legacyRecoveryAvailable) {
+      const byId = new Map(stored.map(project => [project.id, project]));
+      for (const recovery of recoveryPayloads) {
+        const current = byId.get(recovery.workspace.id);
+        const currentPayload = current ? payloadFromStored(current) : null;
+        if (current && payloadHash(recovery) === payloadHash(currentPayload!)) continue;
+        const recoveryBaseRevision = recoveryRevisions.get(recovery.workspace.id);
+        const ancestryMatches = current ? recoveryBaseRevision === current.revision : recoveryBaseRevision === null || recoveryBaseRevision === undefined;
+        if (!ancestryMatches) {
+          if (current && !startupRecoveryConflict) {
+            startupRecoveryConflict = {
+              projectId: recovery.workspace.id,
+              local: recovery,
+              current: currentPayload!,
+              currentRevision: current.revision,
+              source: "browser"
+            };
+          }
+          continue;
+        }
+        const restored = current
+          ? await projectRepository.commitProject({ id: recovery.workspace.id, data: recovery, baseRevision: current.revision, createdAt: current.createdAt, updatedAt: recovery.workspace.updatedAt })
+          : await projectRepository.createProject(recovery.workspace.id, recovery);
+        byId.set(restored.id, restored);
+      }
+      stored = await projectRepository.listProjects<RepositoryProjectPayload>();
+    }
+    for (const intent of pendingServerDeletes.values()) {
+      const pending = stored.find(project => project.id === intent.id);
+      if (!pending) continue;
+      try { await projectRepository.deleteProject(pending.id, pending.revision); }
+      catch (error) { console.error("A locally deleted project remains queued for cleanup", error); }
+    }
+    stored = stored.filter(project => !pendingServerDeletes.has(project.id));
+    for (let index = 0; index < stored.length; index++) {
+      const project = stored[index]; const payload = payloadFromStored(project);
+      if (!await extractLegacyNoteAssets(payload)) continue;
+      stored[index] = await projectRepository.commitProject({ id: project.id, data: payload, baseRevision: project.revision, createdAt: project.createdAt, updatedAt: new Date().toISOString() });
+    }
+    const next = { version: PROJECT_VERSION, workspaces: [], closedWorkspaces: [], archivedWorkspaces: [] } as any;
+    for (const project of stored) {
+      const payload = payloadFromStored(project); next[payload.collection].push(payload.workspace);
+      repositoryRevisions.set(project.id, project.revision); repositoryCommittedHashes.set(project.id, payloadHash(payload));
+    }
+    if (next.workspaces.length) {
+      workspaceRegistry = next;
+      if (!workspaceRegistry.workspaces.some(item => item.id === activeWorkspaceId())) setActiveWorkspaceId(workspaceRegistry.workspaces[0].id);
+      state = migrateWorkspace(structuredClone(activeWorkspace().data)); activeNotesInstanceId = "";
+    }
+    projectRepository.subscribe(event => { void handleRepositoryEvent(event); });
+    repositoryHydrated = true; repositorySuppressScheduling = true; persistRegistry(); repositorySuppressScheduling = false;
+    setProjectSaveStatus("Saved locally", "saved");
+    if (startupRecoveryConflict) showProjectConflict(startupRecoveryConflict);
+  } catch (error) {
+    repositoryHydrated = false; setProjectSaveStatus("Save failed", "error");
+    console.error("IndexedDB project repository is unavailable; using legacy recovery storage", error);
+  }
+}
 function syncRegistryToServer() {
   if (!serverSyncReady || !["http:", "https:"].includes(location.protocol)) return;
-  fetch("/api/projects", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(workspaceRegistry) }).catch(() => {});
+  for (const payload of allRepositoryPayloads()) {
+    if (projectsImporting.has(payload.workspace.id) || pendingServerDeletes.has(payload.workspace.id) || serverDeletedProjects.has(payload.workspace.id) || pendingProjectConflict?.projectId === payload.workspace.id) continue;
+    const hash = payloadHash(payload);
+    if (projectRepository && repositoryHydrated && (repositoryDirtyProjects.has(payload.workspace.id) || repositoryCommittedHashes.get(payload.workspace.id) !== hash)) continue;
+    if (serverSyncedHashes.get(payload.workspace.id) !== hash) queueServerProjectSync(payload);
+  }
+}
+async function serverProjectRecord(payload: RepositoryProjectPayload) {
+  const record = structuredClone(payload.workspace);
+  const assets = await portableProjectAssets(payload.workspace.id);
+  if (assets.length) record.assets = assets;
+  return record;
+}
+function queueServerProjectSync(payload: RepositoryProjectPayload) {
+  const id = payload.workspace.id;
+  if (projectsImporting.has(id) || pendingServerDeletes.has(id) || serverDeletedProjects.has(id) || pendingProjectConflict?.projectId === id) return;
+  if (serverSyncedHashes.get(id) === payloadHash(payload)) return;
+  serverPendingSnapshots.set(id, structuredClone(payload)); serverSyncPaused.delete(id);
+  startServerSyncQueue(id);
+}
+function queueServerProjectDelete(id: string) {
+  if (pendingProjectConflict?.projectId === id) return;
+  serverPendingSnapshots.delete(id); serverSyncPaused.delete(id); startServerSyncQueue(id);
+}
+function startServerSyncQueue(id: string) {
+  if (!serverSyncReady || !["http:", "https:"].includes(location.protocol) || serverSyncQueues.has(id) || serverSyncPaused.has(id) || pendingProjectConflict?.projectId === id) return;
+  const run = async () => {
+    while ((pendingServerDeletes.has(id) || serverPendingSnapshots.has(id)) && pendingProjectConflict?.projectId !== id) {
+      const deletion = pendingServerDeletes.get(id);
+      if (deletion) {
+        try {
+          const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ baseRevision: deletion.baseRevision }) });
+          const body = await response.json().catch(() => ({}));
+          if (response.status === 409 && !body.deleted) {
+            serverSyncPaused.add(id); setProjectSaveStatus("Conflict", "conflict");
+            console.warn(`Project deletion conflict for ${id}; remote revision ${Number(body.currentRevision) || 0} was retained.`);
+            break;
+          }
+          if (!response.ok && !(response.status === 409 && body.deleted)) throw new Error(`Project deletion synchronization failed (${response.status}).`);
+          const revision = Number(body.revision || body.currentRevision) || deletion.baseRevision + 1;
+          pendingServerDeletes.delete(id); serverPendingSnapshots.delete(id); serverRevisions.set(id, revision); serverSyncedHashes.delete(id);
+          await updateServerBaseline(id, revision, null, true);
+          setProjectSaveStatus("Saved locally", "saved");
+          continue;
+        } catch {
+          serverSyncPaused.add(id); setProjectSaveStatus("Saved locally · Sync pending", "pending"); break;
+        }
+      }
+
+      const next = serverPendingSnapshots.get(id)!; serverPendingSnapshots.delete(id);
+      try {
+        const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ baseRevision: acknowledgedServerRevision(id), project: await serverProjectRecord(next), collection: next.collection }) });
+        const body = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+          if (body.deleted && body.tombstone) {
+            await applyServerTombstone(body.tombstone); serverSyncPaused.add(id); break;
+          }
+          const remoteRecord = body.project ? { ...body.project } : next.workspace;
+          const remoteAssets = Array.isArray(remoteRecord.assets) ? remoteRecord.assets : [];
+          delete remoteRecord.assets;
+          delete remoteRecord.revision;
+          const remoteWorkspace = normalizeWorkspaceRecord(remoteRecord);
+          showProjectConflict({ projectId: id, local: next, current: repositoryPayload(remoteWorkspace, body.collection || "workspaces"), currentRevision: Number(body.currentRevision) || 0, source: "server", remoteAssets });
+          serverSyncPaused.add(id);
+          break;
+        }
+        if (!response.ok) throw new Error(`Project synchronization failed (${response.status}).`);
+        const revision = Number(body.revision) || 0;
+        serverRevisions.set(id, revision); serverSyncedHashes.set(id, payloadHash(next));
+        await updateServerBaseline(id, revision, next);
+        const pendingDeletion = pendingServerDeletes.get(id);
+        if (pendingDeletion && pendingDeletion.baseRevision < revision) {
+          pendingDeletion.baseRevision = revision; await persistServerSyncState();
+        }
+      } catch {
+        serverPendingSnapshots.set(id, next); serverSyncPaused.add(id); setProjectSaveStatus("Saved locally · Sync pending", "pending"); break;
+      }
+    }
+  };
+  const queued = run(); serverSyncQueues.set(id, queued);
+  void queued.finally(() => {
+    serverSyncQueues.delete(id);
+    if (!serverSyncPaused.has(id) && pendingProjectConflict?.projectId !== id && (pendingServerDeletes.has(id) || serverPendingSnapshots.has(id))) queueMicrotask(() => startServerSyncQueue(id));
+  });
 }
 async function hydrateRegistryFromServer() {
   if (!["http:", "https:"].includes(location.protocol)) return;
@@ -727,65 +1373,134 @@ async function hydrateRegistryFromServer() {
     const response = await fetch("/api/projects");
     if (!response.ok) throw new Error("Project service is unavailable.");
     const remote = await response.json();
-    if (Array.isArray(remote.workspaces) && remote.workspaces.length) {
-      refreshWorkspaceRegistry();
-      const merged = new Map<string, FeatureRecord>(workspaceRegistry.workspaces.map(workspace => [workspace.id, workspace]));
-      for (const workspace of remote.workspaces as FeatureRecord[]) {
-        const local = merged.get(workspace.id);
-        if (!local || String(workspace.updatedAt) > String(local.updatedAt)) merged.set(workspace.id, normalizeWorkspaceRecord(workspace));
+    let activeChanged = false;
+    for (const tombstone of (Array.isArray(remote.tombstones) ? remote.tombstones : [])) {
+      if (pendingProjectConflict?.projectId === tombstone?.id) continue;
+      activeChanged = await applyServerTombstone(tombstone) || activeChanged;
+    }
+    for (const collection of projectCollections) for (const raw of (Array.isArray(remote[collection]) ? remote[collection] : [])) {
+      if (pendingProjectConflict?.projectId === raw?.id) continue;
+      const { revision, assets, ...record } = raw; const workspace = normalizeWorkspaceRecord(record); const remoteRevision = Number(revision) || 0;
+      const remoteAssets = Array.isArray(assets) ? assets : [];
+      if (pendingServerDeletes.has(workspace.id)) continue;
+      const remotePayload = repositoryPayload(workspace, collection); const local = workspaceWithCollection(workspace.id);
+      const remoteDigest = await payloadDigest(remotePayload);
+      if (!local) {
+        serverRevisions.set(workspace.id, remoteRevision); serverDeletedProjects.delete(workspace.id);
+        const remapped = await importServerProjectAssets(remoteAssets, remotePayload);
+        applyRepositoryPayload(remotePayload); activeChanged ||= workspace.id === activeWorkspaceId(); scheduleRepositoryCommit(remotePayload, true);
+        if (remapped) serverSyncedHashes.delete(workspace.id); else serverSyncedHashes.set(workspace.id, payloadHash(remotePayload));
+        await updateServerBaseline(workspace.id, remoteRevision, remotePayload, false, remoteDigest);
+        continue;
       }
-      workspaceRegistry.workspaces = [...merged.values()];
-      workspaceRegistry.closedWorkspaces = Array.isArray(remote.closedWorkspaces) ? remote.closedWorkspaces : workspaceRegistry.closedWorkspaces;
-      workspaceRegistry.archivedWorkspaces = Array.isArray(remote.archivedWorkspaces) ? remote.archivedWorkspaces : workspaceRegistry.archivedWorkspaces;
-      const activeId = activeWorkspaceId();
-      if (!workspaceRegistry.workspaces.some(workspace => workspace.id === activeId)) {
-        openWorkspaceInTab(workspaceRegistry.workspaces[0].id);
-        setActiveWorkspaceId(workspaceRegistry.workspaces[0].id);
-        state = migrateWorkspace(structuredClone(activeWorkspace().data));
+
+      const localPayload = repositoryPayload(local.workspace, local.collection);
+      const localDigest = await payloadDigest(localPayload);
+      const baseline = serverSyncBaselines.get(workspace.id);
+      if (localDigest === remoteDigest) {
+        serverRevisions.set(workspace.id, remoteRevision); serverDeletedProjects.delete(workspace.id);
+        const remapped = await importServerProjectAssets(remoteAssets, remotePayload);
+        if (remapped) {
+          applyRepositoryPayload(remotePayload); activeChanged ||= workspace.id === activeWorkspaceId(); scheduleRepositoryCommit(remotePayload, true); serverSyncedHashes.delete(workspace.id);
+        } else serverSyncedHashes.set(workspace.id, payloadHash(remotePayload));
+        await updateServerBaseline(workspace.id, remoteRevision, remotePayload, false, remoteDigest);
+      } else if (baseline && !baseline.deleted && baseline.hash === remoteDigest) {
+        // The synchronization target still contains the last acknowledged data;
+        // only the local project changed, so its next CAS write may use this revision.
+        serverRevisions.set(workspace.id, remoteRevision); serverDeletedProjects.delete(workspace.id);
+        await updateServerBaseline(workspace.id, remoteRevision, remotePayload, false, remoteDigest);
+      } else if (baseline && !baseline.deleted && baseline.hash === localDigest) {
+        // The local project is unchanged from the acknowledgement while the remote
+        // project advanced, so applying the remote value cannot discard local work.
+        serverRevisions.set(workspace.id, remoteRevision); serverDeletedProjects.delete(workspace.id);
+        const remapped = await importServerProjectAssets(remoteAssets, remotePayload);
+        applyRepositoryPayload(remotePayload); activeChanged ||= workspace.id === activeWorkspaceId(); scheduleRepositoryCommit(remotePayload, true);
+        if (remapped) serverSyncedHashes.delete(workspace.id); else serverSyncedHashes.set(workspace.id, payloadHash(remotePayload));
+        await updateServerBaseline(workspace.id, remoteRevision, remotePayload, false, remoteDigest);
+      } else {
+        showProjectConflict({ projectId: workspace.id, local: localPayload, current: remotePayload, currentRevision: remoteRevision, source: "server", remoteAssets });
+        serverSyncPaused.add(workspace.id);
       }
     }
-  } catch {
+    if (!workspaceRegistry.workspaces.some(workspace => workspace.id === activeWorkspaceId()) && workspaceRegistry.workspaces[0]) setActiveWorkspaceId(workspaceRegistry.workspaces[0].id);
+    if (activeChanged) { state = migrateWorkspace(structuredClone(activeWorkspace().data)); activeNotesInstanceId = ""; }
+  } catch (error) {
     // Browser storage remains the offline fallback when the project service is unavailable.
+    console.warn("Project service hydration was unavailable", error);
   } finally {
     serverSyncReady = true;
-    persistRegistry();
-    renderAll();
+    repositorySuppressScheduling = true; persistRegistry(); repositorySuppressScheduling = false;
+    for (const id of pendingServerDeletes.keys()) queueServerProjectDelete(id);
+    syncRegistryToServer();
+  }
+}
+function writeLegacyRecovery(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+    legacyRecoveryWriteFailed = false;
+  } catch (error) {
+    // IndexedDB is authoritative after bootstrap. A full or unavailable legacy
+    // recovery journal must never prevent the durable project commit.
+    if (!projectRepository || !repositoryHydrated) {
+      if ((error as DOMException)?.name === "QuotaExceededError") throw new Error("Browser storage is full. Export or archive projects before trying again.");
+      throw error;
+    }
+    if (!legacyRecoveryWriteFailed) console.warn("Legacy localStorage recovery could not be updated; the project remains saved in IndexedDB.", error);
+    legacyRecoveryWriteFailed = true;
   }
 }
 function persistRegistry() {
-  try { localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaceRegistry)); }
-  catch (error) {
-    if (error?.name === "QuotaExceededError") throw new Error("Browser storage is full. Export or archive projects and remove unneeded checkpoints before trying again.");
-    throw error;
+  updateRecoveryRevisionAncestry();
+  writeLegacyRecovery(WORKSPACES_KEY, JSON.stringify(workspaceRegistry));
+  scheduleRepositoryRegistryDiff();
+  if (!projectRepository || !repositoryHydrated) syncRegistryToServer();
+}
+function flushActiveEditors() {
+  const notesInstanceId = activeFeatureInstance("notepad")?.id || "shared-notes";
+  if (engineeringNotesEditor && state?.notepad && activeNotesInstanceId === notesInstanceId) {
+    const snapshot = engineeringNotesEditor.snapshot();
+    state.notepad.document = snapshot.document;
+    state.notepad.html = snapshot.html;
+    state.notepad.pageSetup = engineeringNotesEditor.getPageSetup();
+    renderNotepadDocumentStatus(snapshot);
   }
-  syncRegistryToServer();
 }
 function persistState() {
+  flushActiveEditors();
   syncActiveFeatureInstances();
   const activeId = activeWorkspaceId();
   refreshWorkspaceRegistry();
   const workspace = workspaceRegistry.workspaces.find(item => item.id === activeId);
   if (!workspace) return;
   workspace.data = structuredClone(state); workspace.updatedAt = new Date().toISOString();
-  persistRegistry(); localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  persistRegistry(); writeLegacyRecovery(STORAGE_KEY, JSON.stringify(state));
 }
 function save() { invalidateArchitectureVerification(); state = migrateWorkspace(state); persistState(); renderAll(); }
-function switchWorkspace(id, historyMode: string | false = "push") {
+function switchWorkspace(id, historyMode: string | false = "push", options: { skipCurrentPersist?: boolean } = {}) {
   const architectureEditor = $("#plantuml-source") as HTMLTextAreaElement;
   if (document.activeElement === architectureEditor) architectureEditor.blur();
   clearTimeout(architectureSourceTimer);
   architectureSourceDraft = "";
-  if (notepadDirty) saveNotepad();
+  flushActiveEditors();
+  if (!options.skipCurrentPersist && activeWorkspaceId() && workspaceRegistry?.workspaces?.some(workspace => workspace.id === activeWorkspaceId())) persistState();
+  clearTimeout(notepadSaveTimer); notepadDirty = false;
   refreshWorkspaceRegistry();
   if (!workspaceRegistry.workspaces.some(workspace => workspace.id === id)) return;
   openWorkspaceInTab(id);
-  setActiveWorkspaceId(id, historyMode); state = migrateWorkspace(structuredClone(activeWorkspace().data)); faultTreeEditorLayer = "All"; architectureVerification = null; localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); renderAll();
+  setActiveWorkspaceId(id, historyMode); state = migrateWorkspace(structuredClone(activeWorkspace().data)); faultTreeEditorLayer = "All"; architectureVerification = null; writeLegacyRecovery(STORAGE_KEY, JSON.stringify(state)); activeNotesInstanceId = ""; renderAll();
 }
 function createWorkspace(name, data = blankWorkspace(), storage: any = null, metadata: FeatureRecord = {}) {
+  // Finish the current project before introducing the new registry record. This
+  // keeps the two repository snapshots ordered and prevents a late save of the
+  // old project from racing the workspace switch.
+  const currentWorkspaceId = activeWorkspaceId();
+  persistState();
   refreshWorkspaceRegistry();
   const workspaceName = requireUniqueIdentifier(allWorkspaceRecords(), requireValue(name, "Project name"), "Project name", { field: "name" });
   const workspace = normalizeWorkspaceRecord({ id: workspaceId(), name: workspaceName, description: metadata.description || "", owner: metadata.owner || "", status: metadata.status || "Planning", templateId: metadata.templateId || "blank", data: validateWorkspaceData(structuredClone(data)), ...(storage ? { storage } : {}) });
-  workspaceRegistry.workspaces.push(workspace); persistRegistry(); switchWorkspace(workspace.id);
+  workspaceRegistry.workspaces.push(workspace);
+  setTabWorkspaceIds([...tabWorkspaceIds(), ...(currentWorkspaceId ? [currentWorkspaceId] : []), workspace.id]);
+  persistRegistry(); switchWorkspace(workspace.id, "push", { skipCurrentPersist: true });
   return workspace;
 }
 function projectFileName(name: string) {
@@ -802,6 +1517,10 @@ function directoryHandleDatabase(): Promise<IDBDatabase> {
 }
 async function storeDirectoryHandle(workspaceId: string, handle: any) {
   directoryHandles.set(workspaceId, handle);
+  if (projectRepository) {
+    try { await projectRepository.setDirectoryHandle(workspaceId, handle); }
+    catch { /* The legacy handle database remains available as a compatibility fallback. */ }
+  }
   const database = await directoryHandleDatabase();
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(DIRECTORY_HANDLE_STORE, "readwrite");
@@ -813,6 +1532,12 @@ async function storeDirectoryHandle(workspaceId: string, handle: any) {
 }
 async function loadDirectoryHandle(workspaceId: string) {
   if (directoryHandles.has(workspaceId)) return directoryHandles.get(workspaceId);
+  if (projectRepository) {
+    try {
+      const stored = await projectRepository.getDirectoryHandle(workspaceId);
+      if (stored) { directoryHandles.set(workspaceId, stored); return stored; }
+    } catch { /* Fall through to the legacy handle database. */ }
+  }
   const database = await directoryHandleDatabase();
   const handle = await new Promise<any>((resolve, reject) => {
     const request = database.transaction(DIRECTORY_HANDLE_STORE).objectStore(DIRECTORY_HANDLE_STORE).get(workspaceId);
@@ -828,6 +1553,14 @@ async function ensureDirectoryPermission(handle: any) {
   if (!handle.queryPermission || await handle.queryPermission({ mode: "readwrite" }) === "granted") return true;
   return await handle.requestPermission({ mode: "readwrite" }) === "granted";
 }
+function serializeDirectoryWrite(projectId: string, operation: () => Promise<void>) {
+  const prior = directoryWriteQueues.get(projectId) || Promise.resolve();
+  const next = prior.then(operation, operation);
+  directoryWriteQueues.set(projectId, next);
+  const cleanup = () => { if (directoryWriteQueues.get(projectId) === next) directoryWriteQueues.delete(projectId); };
+  void next.then(cleanup, cleanup);
+  return next;
+}
 async function saveWorkspaceToDirectory(workspace = activeWorkspace()) {
   let handle = await loadDirectoryHandle(workspace.id);
   if (!handle && typeof (window as any).showDirectoryPicker === "function") {
@@ -836,14 +1569,58 @@ async function saveWorkspaceToDirectory(workspace = activeWorkspace()) {
   }
   if (!handle || !await ensureDirectoryPermission(handle)) throw new Error("Access to the project directory was not granted. Use Save to choose the folder again.");
   const fileName = workspace.storage?.fileName || projectFileName(workspace.name);
-  const fileHandle = await handle.getFileHandle(fileName, { create: true });
-  const writable = await fileHandle.createWritable();
-  try { await writable.write(JSON.stringify(projectEnvelope(workspace), null, 2)); }
-  finally { await writable.close(); }
+  await serializeDirectoryWrite(workspace.id, async () => {
+    const fileHandle = await handle.getFileHandle(fileName, { create: true });
+    const writable = await fileHandle.createWritable();
+    try { await writable.write(JSON.stringify(await projectEnvelopeWithAssets(workspace), null, 2)); }
+    finally { await writable.close(); }
+  });
   workspace.storage = { kind: "directory", directoryName: handle.name || workspace.storage?.directoryName || "Selected folder", fileName };
   workspace.updatedAt = new Date().toISOString();
   persistRegistry();
   return fileName;
+}
+async function autosaveWorkspaceToDirectory(payload: RepositoryProjectPayload) {
+  const workspace = payload.workspace;
+  if (workspace.storage?.kind !== "directory") return;
+  setProjectSaveStatus("Folder sync pending", "pending");
+  try {
+    const handle = await loadDirectoryHandle(workspace.id);
+    if (!handle) { setProjectSaveStatus("Reconnect folder", "pending"); return; }
+    if (handle.queryPermission && await handle.queryPermission({ mode: "readwrite" }) !== "granted") {
+      setProjectSaveStatus("Reconnect folder", "pending"); return;
+    }
+    const fileName = workspace.storage?.fileName || projectFileName(workspace.name);
+    await serializeDirectoryWrite(workspace.id, async () => {
+      const fileHandle = await handle.getFileHandle(fileName, { create: true });
+      const writable = await fileHandle.createWritable();
+      try {
+        const envelope = await projectEnvelopeWithAssets(workspace, workspace.id, workspace.data);
+        await writable.write(JSON.stringify(envelope, null, 2));
+      } finally { await writable.close(); }
+    });
+    setProjectSaveStatus("Saved locally", "saved");
+  } catch {
+    setProjectSaveStatus("Reconnect folder", "pending");
+  }
+}
+function queueFolderProjectSync(payload: RepositoryProjectPayload) {
+  if (payload.workspace.storage?.kind !== "directory") return;
+  const id = payload.workspace.id;
+  folderPendingSnapshots.set(id, structuredClone(payload));
+  if (folderSyncQueues.has(id)) return;
+  const run = async () => {
+    while (folderPendingSnapshots.has(id)) {
+      const next = folderPendingSnapshots.get(id)!;
+      folderPendingSnapshots.delete(id);
+      await autosaveWorkspaceToDirectory(next);
+    }
+  };
+  const queued = run(); folderSyncQueues.set(id, queued);
+  void queued.finally(() => {
+    if (folderSyncQueues.get(id) === queued) folderSyncQueues.delete(id);
+    if (folderPendingSnapshots.has(id)) queueMicrotask(() => queueFolderProjectSync(folderPendingSnapshots.get(id)!));
+  });
 }
 function templateWorkspace(templateId: string) {
   if (templateId === "blank") return blankWorkspace();
@@ -942,11 +1719,11 @@ async function openWorkspaceDirectory() {
       if (!selected) throw new Error(`Project file "${requested}" was not found in the selected workspace.`);
     }
     const project = parseProject(await (await selected.getFile()).text());
-    openProject(project);
-    const workspace = activeWorkspace();
-    workspace.storage = { kind: "directory", directoryName: directory.name || "Selected folder", fileName: selected.name };
-    await storeDirectoryHandle(workspace.id, directory);
-    persistRegistry();
+    const imported = await importPortableProject(project, async workspace => {
+      workspace.storage = { kind: "directory", directoryName: directory.name || "Selected folder", fileName: selected.name };
+      await storeDirectoryHandle(workspace.id, directory);
+    });
+    if (!imported) return;
     renderWorkspaceControls();
   } catch (error) {
     if (error?.name === "AbortError") return;
@@ -962,7 +1739,7 @@ function projectArtifactDefinitions() {
   const diagramSlug = String(diagram.name || "diagram").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "diagram";
   const json = (value: any) => JSON.stringify(value, null, 2);
   return [
-    { id: "diagram-dsl", label: "Active UML diagram · DSL", fileName: `${diagramSlug}.uml`, type: "text/plain", content: () => diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram) },
+    { id: "diagram-dsl", label: "Active UML diagram · DSL", fileName: `${diagramSlug}.uml`, type: "text/plain", content: () => diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram, { includeMetadata: false }) },
     { id: "diagram-svg", label: "Active UML diagram · SVG", fileName: `${diagramSlug}.svg`, type: "image/svg+xml", content: () => renderSvg(diagram, { includeMetadata: true }) },
     { id: "diagram-json", label: "Active UML diagram · JSON", fileName: `${diagramSlug}.diagram.json`, type: "application/json", content: () => json(diagram) },
     { id: "architecture-verification", label: "Architecture verification report", fileName: `${diagramSlug}-verification.json`, type: "application/json", available: Boolean(architectureVerification), content: () => json(architectureVerification) },
@@ -971,7 +1748,7 @@ function projectArtifactDefinitions() {
     { id: "requirements", label: "Safety requirements · JSON", fileName: "requirements.json", type: "application/json", content: () => json(state.requirements) },
     { id: "fmea", label: "FMEA worksheet · JSON", fileName: "fmea.json", type: "application/json", content: () => json(state.fmea) },
     { id: "fmeda", label: "FMEDA worksheet · JSON", fileName: "fmeda.json", type: "application/json", content: () => json(state.fmeda) },
-    { id: "project-snapshot", label: "Complete project snapshot", fileName: projectFileName(activeWorkspace().name), type: "application/json", content: () => json(projectEnvelope()) }
+    { id: "project-snapshot", label: "Complete project snapshot", fileName: projectFileName(activeWorkspace().name), type: "application/json", content: async () => JSON.stringify(await projectEnvelopeWithAssets(), null, 2) }
   ];
 }
 function openSaveArtifactDialog() {
@@ -993,7 +1770,7 @@ async function saveProjectArtifact(kind: string, requestedFileName: string) {
   const fileName = safeArtifactFileName(requestedFileName, definition.fileName);
   const fileHandle = await artifactsDirectory.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable();
-  try { await writable.write(definition.content()); }
+  try { await writable.write(await definition.content()); }
   finally { await writable.close(); }
   return fileName;
 }
@@ -1006,7 +1783,7 @@ function blankWorkspaceRecord() {
   for (let suffix = 2; existing.some(workspace => sameIdentifier(workspace.name, name)); suffix++) name = `Untitled workspace ${suffix}`;
   return normalizeWorkspaceRecord({ id: workspaceId(), name, data: blankWorkspace(), templateId: "blank" });
 }
-function openProject(project) {
+function openProject(project, options: { deferPersistence?: boolean } = {}) {
   refreshWorkspaceRegistry();
   const open = matchingWorkspace(workspaceRegistry.workspaces, project);
   if (open) {
@@ -1014,7 +1791,7 @@ function openProject(project) {
     openWorkspaceInTab(open.id);
     switchWorkspace(open.id);
     alert(alreadyOpen ? `Workspace "${open.name}" is already open in this tab.` : `Workspace "${open.name}" opened in this tab.`);
-    return;
+    return null;
   }
   const closed = matchingWorkspace(workspaceRegistry.closedWorkspaces, project);
   if (closed) {
@@ -1024,7 +1801,7 @@ function openProject(project) {
     workspaceRegistry.workspaces.splice(index, 0, closed);
     persistRegistry(); openWorkspaceInTab(closed.id); switchWorkspace(closed.id);
     alert(`Workspace "${closed.name}" reopened.`);
-    return;
+    return null;
   }
   const archived = matchingWorkspace(workspaceRegistry.archivedWorkspaces, project);
   if (archived) {
@@ -1033,11 +1810,13 @@ function openProject(project) {
     workspaceRegistry.workspaces.push(archived);
     persistRegistry(); openWorkspaceInTab(archived.id); switchWorkspace(archived.id);
     alert(`Archived workspace "${archived.name}" restored and opened.`);
-    return;
+    return null;
   }
   const workspace = normalizeWorkspaceRecord({ id: project.id || workspaceId(), name: requireValue(project.name, "Workspace name"), description: project.description, owner: project.owner, status: project.status, templateId: project.templateId || "import", createdAt: project.createdAt, checkpoints: project.checkpoints, data: validateWorkspaceData(structuredClone(project.data)) });
+  if (options.deferPersistence) projectsImporting.add(workspace.id);
   workspaceRegistry.workspaces.push(workspace); persistRegistry(); openWorkspaceInTab(workspace.id); switchWorkspace(workspace.id);
   alert(`Workspace "${workspace.name}" opened.`);
+  return workspace;
 }
 function openActiveWorkspaceInNewTab() {
   persistState();
@@ -1062,10 +1841,164 @@ function closeActiveWorkspace() {
   }
   switchWorkspace(next.id);
 }
-function projectEnvelope(workspace = activeWorkspace()) {
-  if (workspace.id === activeWorkspaceId()) syncActiveFeatureInstances();
-  const data = workspace.id === activeWorkspaceId() ? state : workspace.data;
+function projectEnvelope(workspace = activeWorkspace(), dataOverride?: FeatureRecord) {
+  if (workspace.id === activeWorkspaceId() && dataOverride === undefined) { flushActiveEditors(); syncActiveFeatureInstances(); }
+  const data = dataOverride ?? (workspace.id === activeWorkspaceId() ? state : workspace.data);
   return { format: PROJECT_FORMAT, version: PROJECT_VERSION, exportedAt: new Date().toISOString(), workspace: { id: workspace.id, name: workspace.name, description: workspace.description || "", owner: workspace.owner || "", status: workspace.status || "Planning", templateId: workspace.templateId || "legacy", createdAt: workspace.createdAt, checkpoints: structuredClone(workspace.checkpoints || []), data: structuredClone(data) } };
+}
+function blobDataUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error || new Error("Unable to encode project asset.")); reader.readAsDataURL(blob);
+  });
+}
+async function portableProjectAssets(projectId: string) {
+  const assets = await projectRepository?.listAssets(projectId) || [];
+  return Promise.all(assets.map(async asset => ({ id: asset.id, name: asset.name, mimeType: asset.mimeType, data: await blobDataUrl(asset.blob), metadata: asset.metadata || {} })));
+}
+function engineeringNotebooks(workspaceData: FeatureRecord) {
+  return [workspaceData?.notepad, ...(workspaceData?.featureInstances || [])
+    .filter(instance => instance.featureId === "notepad" && instance.storageMode === "owned")
+    .map(instance => instance.data)].filter(Boolean);
+}
+function remapEngineeringNoteAssets(workspaceData: FeatureRecord, identifiers: Map<string, string>) {
+  if (!identifiers.size) return;
+  const visit = (node: any) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "image") {
+      const source = String(node.attrs?.src || "");
+      const currentId = source.toLowerCase().startsWith("asset:") ? source.slice(6) : "";
+      const nextId = identifiers.get(currentId);
+      if (nextId) node.attrs = { ...node.attrs, src: `asset:${nextId}`, ...(node.attrs?.title === currentId ? { title: nextId } : {}) };
+    }
+    for (const child of node.content || []) visit(child);
+  };
+  for (const notebook of engineeringNotebooks(workspaceData)) {
+    visit(notebook.document);
+    // The JSON document is canonical. Avoid retaining compatibility HTML with
+    // stale asset identifiers; it is regenerated on the next editor snapshot.
+    if (typeof notebook.html === "string") notebook.html = "";
+  }
+}
+async function copyProjectAssets(sourceProjectId: string, targetProjectId: string, targetData: FeatureRecord) {
+  if (!projectRepository || sourceProjectId === targetProjectId) return new Map<string, string>();
+  const identifiers = new Map<string, string>();
+  for (const asset of await projectRepository.listAssets(sourceProjectId)) {
+    const copied = await projectRepository.putAsset({
+      projectId: targetProjectId,
+      blob: asset.blob,
+      name: asset.name,
+      mimeType: asset.mimeType,
+      metadata: structuredClone(asset.metadata || {})
+    }, { allowMissingProject: true });
+    identifiers.set(asset.id, copied.id);
+  }
+  remapEngineeringNoteAssets(targetData, identifiers);
+  return identifiers;
+}
+async function projectEnvelopeWithAssets(workspace = activeWorkspace(), assetProjectId = workspace.id, dataOverride?: FeatureRecord) {
+  const envelope: any = projectEnvelope(workspace, dataOverride);
+  const assets = await portableProjectAssets(assetProjectId);
+  if (assets.length) envelope.assets = assets;
+  return envelope;
+}
+async function storePortableProjectAssets(assets: FeatureRecord[], projectId: string) {
+  const identifiers = new Map<string, string>();
+  if (!projectRepository || !Array.isArray(assets)) return identifiers;
+  for (const asset of assets) {
+    if (!asset || typeof asset.id !== "string" || !/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(String(asset.data || ""))) continue;
+    const blob = await (await fetch(asset.data)).blob();
+    if (!/^image\/(?:png|jpe?g|gif|webp|avif)$/i.test(blob.type) || blob.size > 25 * 1024 * 1024) continue;
+    const existing = await projectRepository.getAsset(asset.id);
+    const id = existing && existing.projectId !== projectId ? crypto.randomUUID() : asset.id;
+    await projectRepository.putAsset({ id, projectId, blob, name: String(asset.name || asset.id), mimeType: blob.type, metadata: asset.metadata && typeof asset.metadata === "object" ? asset.metadata : {} }, { allowMissingProject: true });
+    if (id !== asset.id) identifiers.set(asset.id, id);
+  }
+  return identifiers;
+}
+async function importServerProjectAssets(assets: FeatureRecord[], payload: RepositoryProjectPayload) {
+  const identifiers = await storePortableProjectAssets(assets, payload.workspace.id);
+  remapEngineeringNoteAssets(payload.workspace.data, identifiers);
+  return identifiers.size > 0;
+}
+async function importPortableProjectAssets(project: FeatureRecord, projectId: string) {
+  if (!projectRepository && Array.isArray(project.assets) && project.assets.length) throw new Error("Project assets cannot be imported because durable browser storage is unavailable.");
+  if (!projectRepository || !Array.isArray(project.assets)) return;
+  const identifiers = await storePortableProjectAssets(project.assets, projectId);
+  if (identifiers.size) {
+    remapEngineeringNoteAssets(project.data, identifiers);
+    const target = workspaceWithCollection(projectId)?.workspace;
+    if (target) remapEngineeringNoteAssets(target.data, identifiers);
+    if (projectId === activeWorkspaceId()) {
+      clearTimeout(notepadSaveTimer); notepadDirty = false; activeNotesInstanceId = "";
+      remapEngineeringNoteAssets(state, identifiers); persistState(); renderAll();
+    } else persistRegistry();
+  }
+  engineeringNotesEditor?.refreshAssets();
+}
+async function finalizePortableProjectImport(projectId: string) {
+  const found = workspaceWithCollection(projectId);
+  if (!found) throw new Error("The imported workspace is no longer available.");
+  if (projectId === activeWorkspaceId()) {
+    flushActiveEditors(); syncActiveFeatureInstances();
+    found.workspace.data = structuredClone(state);
+  }
+  found.workspace.updatedAt = new Date().toISOString();
+
+  // Keep the import gate in place while writing the synchronous recovery
+  // snapshot. The one authoritative commit below is the first point at which
+  // this project may be announced to another tab or synchronization target.
+  persistRegistry();
+  const payload = repositoryPayload(found.workspace, found.collection);
+  const hash = payloadHash(payload);
+  projectsImporting.delete(projectId);
+  scheduleRepositoryCommit(payload, true);
+  await flushProjectRepository(projectId);
+  if (projectRepository && repositoryHydrated && repositoryCommittedHashes.get(projectId) !== hash) {
+    throw new Error("The imported workspace could not be saved locally.");
+  }
+
+  // The repository commit normally starts this queue. Start it explicitly only
+  // when needed (including the legacy-storage fallback), then wait for the
+  // current server write to finish so import completion is a true barrier.
+  if (!serverSyncQueues.has(projectId) && !serverPendingSnapshots.has(projectId)) queueServerProjectSync(payload);
+  await flushServerProjectSync(projectId);
+}
+async function discardIncompletePortableProject(projectId: string, previousProjectId: string | null) {
+  clearTimeout(repositoryCommitTimers.get(projectId)); clearTimeout(repositoryRetryTimers.get(projectId));
+  repositoryCommitTimers.delete(projectId); repositoryRetryTimers.delete(projectId); repositoryRetryAttempts.delete(projectId);
+  repositoryPendingSnapshots.delete(projectId); repositoryDirtyProjects.delete(projectId); serverPendingSnapshots.delete(projectId);
+  for (const collection of projectCollections) workspaceRegistry[collection] = (workspaceRegistry[collection] || []).filter(item => item.id !== projectId);
+  persistRegistry();
+  projectsImporting.delete(projectId);
+  if (projectRepository) {
+    for (const asset of await projectRepository.listAssets(projectId)) await projectRepository.deleteAsset(asset.id);
+    await projectRepository.deleteDirectoryHandle(projectId).catch(() => false);
+    const stored = await projectRepository.getProject(projectId);
+    if (stored) await projectRepository.deleteProject(projectId, stored.revision).catch(() => undefined);
+  }
+  const fallback = (previousProjectId && workspaceWithCollection(previousProjectId)?.workspace)
+    || workspaceRegistry.workspaces[0];
+  if (activeWorkspaceId() === projectId && fallback) switchWorkspace(fallback.id, "replace");
+  else renderWorkspaceControls();
+}
+async function importPortableProject(project: FeatureRecord, configure?: (workspace: FeatureRecord) => void | Promise<void>) {
+  const previousProjectId = activeWorkspaceId();
+  const opened = openProject(project, { deferPersistence: true });
+  if (!opened) return null;
+  try {
+    await importPortableProjectAssets(project, opened.id);
+    // openProject switches workspaces, and switchWorkspace refreshes the
+    // registry from recovery storage. Always configure the resulting live
+    // record rather than the pre-switch object returned by openProject.
+    const live = workspaceWithCollection(opened.id)?.workspace;
+    if (!live) throw new Error("The imported workspace is no longer available.");
+    await configure?.(live);
+    await finalizePortableProjectImport(opened.id);
+    return workspaceWithCollection(opened.id)?.workspace || live;
+  } catch (error) {
+    await discardIncompletePortableProject(opened.id, previousProjectId);
+    throw error;
+  }
 }
 function parseProject(text) {
   const parsed = JSON.parse(text);
@@ -1073,12 +2006,12 @@ function parseProject(text) {
   const data = hasEnvelope ? parsed.workspace?.data : parsed;
   const name = hasEnvelope ? parsed.workspace?.name : "Imported safety workspace";
   if (!data || !Array.isArray(data.components) || !Array.isArray(data.hazards) || !Array.isArray(data.fmea)) throw new Error("The JSON file is not a valid AsasBits Studio workspace.");
-  return { id: hasEnvelope ? parsed.workspace?.id : undefined, name: name || "Imported safety workspace", description: hasEnvelope ? parsed.workspace?.description || "" : "", owner: hasEnvelope ? parsed.workspace?.owner || "" : "", status: hasEnvelope ? parsed.workspace?.status || "Planning" : "Planning", templateId: hasEnvelope ? parsed.workspace?.templateId || "legacy" : "import", createdAt: hasEnvelope ? parsed.workspace?.createdAt : undefined, checkpoints: hasEnvelope ? parsed.workspace?.checkpoints || [] : [], data: validateWorkspaceData(data) };
+  return { id: hasEnvelope ? parsed.workspace?.id : undefined, name: name || "Imported safety workspace", description: hasEnvelope ? parsed.workspace?.description || "" : "", owner: hasEnvelope ? parsed.workspace?.owner || "" : "", status: hasEnvelope ? parsed.workspace?.status || "Planning" : "Planning", templateId: hasEnvelope ? parsed.workspace?.templateId || "legacy" : "import", createdAt: hasEnvelope ? parsed.workspace?.createdAt : undefined, checkpoints: hasEnvelope ? parsed.workspace?.checkpoints || [] : [], assets: hasEnvelope && Array.isArray(parsed.assets) ? parsed.assets : [], data: validateWorkspaceData(data) };
 }
-function downloadProject(workspace = activeWorkspace(), fileName = projectFileName(workspace.name)) {
+async function downloadProject(workspace = activeWorkspace(), fileName = projectFileName(workspace.name), assetProjectId = workspace.id) {
   if (workspace.id === activeWorkspaceId()) persistState();
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(projectEnvelope(workspace), null, 2)], { type: "application/json" }));
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(await projectEnvelopeWithAssets(workspace, assetProjectId), null, 2)], { type: "application/json" }));
   link.download = fileName;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 0);
@@ -1092,12 +2025,22 @@ function openProjectDetails() {
   form.querySelector<HTMLSelectElement>("[name=status]").value = workspace.status || "Planning";
   $("#project-details-dialog").showModal();
 }
-function duplicateProject(workspace = activeWorkspace(), suffix = "copy") {
+async function duplicateProject(workspace = activeWorkspace(), suffix = "copy", dataOverride?: FeatureRecord) {
   persistState();
   const base = `${workspace.name} ${suffix}`;
   let name = base;
   for (let index = 2; allWorkspaceRecords().some(item => sameIdentifier(item.name, name)); index++) name = `${base} ${index}`;
-  return createWorkspace(name, workspace.id === activeWorkspaceId() ? state : workspace.data, null, { description: workspace.description, owner: workspace.owner, status: "Planning", templateId: workspace.templateId });
+  const data = structuredClone(dataOverride ?? (workspace.id === activeWorkspaceId() ? state : workspace.data));
+  const copy = createWorkspace(name, data, null, { description: workspace.description, owner: workspace.owner, status: "Planning", templateId: workspace.templateId });
+  await copyProjectAssets(workspace.id, copy.id, copy.data);
+  if (copy.id === activeWorkspaceId()) {
+    clearTimeout(notepadSaveTimer); notepadDirty = false; activeNotesInstanceId = "";
+    state = migrateWorkspace(structuredClone(copy.data)); persistState(); renderAll();
+  } else {
+    copy.updatedAt = new Date().toISOString(); persistRegistry();
+  }
+  await flushProjectRepository(copy.id);
+  return copy;
 }
 function archiveActiveProject() {
   persistState(); refreshWorkspaceRegistry();
@@ -1125,11 +2068,35 @@ function restoreArchivedProject(id: string) {
   persistRegistry(); openWorkspaceInTab(id); switchWorkspace(id);
   renderArchives();
 }
-function permanentlyDeleteArchivedProject(id: string) {
+async function permanentlyDeleteArchivedProject(id: string) {
   const workspace = workspaceRegistry.archivedWorkspaces.find(item => item.id === id);
   if (!workspace || !confirm(`Permanently delete archived project "${workspace.name}"? This cannot be undone.`)) return;
-  workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.filter(item => item.id !== id);
-  persistRegistry(); renderArchives();
+  let locallyRemoved = false;
+  try {
+    await rememberPendingServerDelete(id);
+    workspaceRegistry.archivedWorkspaces = workspaceRegistry.archivedWorkspaces.filter(item => item.id !== id);
+    repositorySuppressScheduling = true;
+    try { persistRegistry(); }
+    finally { repositorySuppressScheduling = false; }
+    locallyRemoved = true;
+    clearTimeout(repositoryCommitTimers.get(id)); clearTimeout(repositoryRetryTimers.get(id));
+    repositoryCommitTimers.delete(id); repositoryRetryTimers.delete(id); repositoryRetryAttempts.delete(id); repositoryPendingSnapshots.delete(id); repositoryDirtyProjects.delete(id);
+    if (projectRepository) {
+      await repositoryCommitQueues.get(id);
+      const stored = await projectRepository.getProject(id);
+      if (stored) await projectRepository.deleteProject(id, stored.revision);
+    }
+    repositoryRevisions.delete(id); repositoryCommittedHashes.delete(id); serverSyncedHashes.delete(id);
+    queueServerProjectDelete(id); renderArchives();
+  } catch (error) {
+    if (!locallyRemoved) {
+      pendingServerDeletes.delete(id); await persistServerSyncState().catch(() => undefined);
+      alert(error instanceof Error ? error.message : "The project could not be permanently deleted.");
+    } else {
+      queueServerProjectDelete(id); renderArchives(); setProjectSaveStatus("Saved locally · Sync pending", "pending");
+      console.error("The local project was removed but cleanup remains queued", error);
+    }
+  }
 }
 function renderArchives() {
   refreshWorkspaceRegistry();
@@ -1232,10 +2199,12 @@ const plantumlCompletions = [
   ["@startuml", "@startuml\ntitle $0\n\n@enduml", "PlantUML document"],
   ["title", "title $0", "PlantUML diagram title"],
   ["component", 'component "$0" as COMPONENT', "component entity"],
+  ["nested rectangle", 'rectangle "$0" as PARENT {\n  rectangle "Child" as CHILD\n}', "shape containing another shape"],
   ["class", 'class "$0" as CLASS {\n  + id: UUID\n  + validate(): Result\n}', "class entity"],
   ["node", 'node "$0" as NODE', "deployment node"],
   ["artifact", 'artifact "$0" as ARTIFACT', "artifact entity"],
   ["state", 'state "$0" as STATE', "PlantUML state"],
+  ["state machine", 'state "$0" as IDLE\nstate "Running" as RUNNING\n[*] --> IDLE\nIDLE --> RUNNING : start\nRUNNING --> [*] : stop', "PlantUML state machine"],
   ["participant", 'participant "$0" as PARTICIPANT', "PlantUML sequence participant"],
   ["start", "start\n:$0;\nstop", "PlantUML activity flow"],
   ["dependency", 'SOURCE ..> TARGET : "$0"', "dependency connector"],
@@ -1642,7 +2611,7 @@ function invalidateArchitectureVerification() { architectureVerification = null;
 function syncArchitectureContext(diagram = activeArchitectureDiagram(), { updateSource = true } = {}) {
   if (diagram.id === state.architecture.primaryDiagramId) state.components = architectureComponentsFromDiagram(diagram);
   state.plantuml = plantUmlFromArchitectureDiagram(diagram);
-  if (updateSource) diagram.source = serializeArchitectureDsl(diagram);
+  if (updateSource) diagram.source = serializeArchitectureDsl(diagram, { includeMetadata: false });
 }
 function setArchitectureSaveStatus(status: "saving" | "saved" | "error" = "saved") {
   const element = $("#architecture-save-status");
@@ -1687,10 +2656,13 @@ function applyArchitectureSource(source = ($("#plantuml-source") as HTMLTextArea
     let parsed = parseArchitectureDsl(source, current);
     const hasNewEntities = parsed.elements.some(element => !priorByAlias.has(String(element.taggedValues?.alias || "").toLowerCase()));
     if (hasNewEntities) {
-      const hasNestedPackages = parsed.elements.some(element => element.parentId && parsed.elements.some(parent => parent.id === element.parentId && parent.kind === "package"));
+      const hasNestedElements = parsed.elements.some(element => element.parentId && parsed.elements.some(parent => parent.id === element.parentId));
       const direction = parsed.view?.style?.renderProfile?.direction || "";
       const directedMode = ["LR", "RL"].includes(direction) ? "left-right" : ["TB", "BT"].includes(direction) ? "layered" : current.view?.style?.layoutMode || "left-right";
-      const laidOut = applyAutoLayout(parsed, hasNestedPackages ? "plantuml-nested" : directedMode);
+      // The PlantUML parser already performs a bottom-up, region-aware nested
+      // layout. A generic second pass flattens concurrent regions and inflates
+      // pseudostates to ordinary node dimensions.
+      const laidOut = hasNestedElements && parsed.type === "state" ? parsed : applyAutoLayout(parsed, hasNestedElements ? "plantuml-nested" : directedMode);
       laidOut.elements.forEach(element => {
         const prior = priorByAlias.get(String(element.taggedValues?.alias || "").toLowerCase());
         if (prior?.view) element.view = structuredClone(prior.view);
@@ -1764,14 +2736,30 @@ function updateArchitectureInspectorDraft(target: HTMLInputElement | HTMLTextAre
     selected.taggedValues.alias = nextAlias;
   }
   if (selected && target.id === "architecture-element-parent") {
-    const descendants = new Set(architectureDescendantIds(selected.id, diagram));
-    selected.parentId = target.value && !descendants.has(target.value) ? target.value : "";
-    diagram.elements.filter(element => element.kind === "package").forEach(element => { element.properties ||= {}; element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id); });
+    const requestedParent = diagram.elements.find(element => element.id === target.value);
+    if (architectureElementTreeHasLockedLayer(selected.id, diagram) || architectureElementHasLockedAncestor(selected, diagram) || requestedParent && architectureElementOrAncestorUnavailable(requestedParent, diagram)) {
+      target.value = selected.parentId || "";
+      announceArchitectureKeyboardStatus("Locked or hidden shape trees cannot be reparented.");
+      return false;
+    }
+    setDiagramElementParent(diagram, selected.id, target.value);
+    const parent = diagram.elements.find(element => element.id === selected.parentId);
+    if (parent) placeArchitectureElementInsideParent(selected, parent, diagram);
+    refreshArchitectureContainment(diagram);
   }
-  if (selected && target.id === "architecture-element-x" && Number.isFinite(numericValue)) selected.view.x = numericValue;
-  if (selected && target.id === "architecture-element-y" && Number.isFinite(numericValue)) selected.view.y = numericValue;
+  if (selected && geometryField && (architectureElementTreeHasLockedLayer(selected.id, diagram) || architectureElementHasLockedAncestor(selected, diagram))) {
+    announceArchitectureKeyboardStatus("The selected shape tree includes a locked layer and cannot be repositioned or resized.");
+    return false;
+  }
+  if (selected && target.id === "architecture-element-x" && Number.isFinite(numericValue)) moveArchitectureElementTree(selected, numericValue - selected.view.x, 0, diagram);
+  if (selected && target.id === "architecture-element-y" && Number.isFinite(numericValue)) moveArchitectureElementTree(selected, 0, numericValue - selected.view.y, diagram);
   if (selected && target.id === "architecture-element-width" && numericValue >= 20) selected.view.width = numericValue;
   if (selected && target.id === "architecture-element-height" && numericValue >= 20) selected.view.height = numericValue;
+  if (selected && geometryField) {
+    keepArchitectureParentAroundChildren(selected, diagram);
+    const parent = diagram.elements.find(element => element.id === selected.parentId);
+    if (parent) placeArchitectureElementInsideParent(selected, parent, diagram);
+  }
   if (selected && target.id === "architecture-element-fill") selected.view.style.fill = target.value;
   if (selected && target.id === "architecture-element-stroke") selected.view.style.stroke = target.value;
   if (selected && target.id === "architecture-element-text") selected.view.style.text = target.value;
@@ -1895,6 +2883,23 @@ function applySimulationOverlay(stage: HTMLElement) {
     if (simulationPlayback.changedData.length) addSimulationToken(traversing, "simulation-data-token", simulationPlayback.changedData.join(" · "));
   }
 }
+function selectSimulationCanvasBranch({ relationshipId = "", elementId = "" } = {}) {
+  if (simulationPlayback.mode !== "awaiting-choice" || !simulationModel) return false;
+  const diagram = activeArchitectureDiagram();
+  let branchId = relationshipId && simulationPlayback.eligibleBranchIds.includes(relationshipId) ? relationshipId : "";
+  if (!branchId && elementId) {
+    const candidates = simulationPlayback.eligibleBranchIds.filter(id => diagram.relationships.find(relationship => relationship.id === id)?.target === elementId);
+    if (candidates.length === 1) branchId = candidates[0];
+  }
+  if (!branchId) return false;
+  simulationRunning = false;
+  if (simulationTimer) clearTimeout(simulationTimer);
+  simulationTimer = null;
+  simulationPlayback.selectedBranchId = branchId;
+  simulationPlayback.message = "Transition selected. Press Run or Step to execute it.";
+  renderArchitecture(); renderDetachedArchitecture();
+  return true;
+}
 function renderArchitectureCanvas() {
   const diagram = activeArchitectureDiagram();
   const stage = $("#architecture-stage") as HTMLElement;
@@ -1913,6 +2918,7 @@ function renderArchitectureCanvas() {
       targetSide: architectureConnection.targetSide
     } : null
   });
+  syncArchitectureKeyboardHandles(stage);
   applySimulationOverlay(stage);
 }
 function applyArchitecturePaneSizes() {
@@ -2014,8 +3020,79 @@ function architectureAnchorPoint(element, side: string, offset = 0.5) {
   return elementSidePoint(element, side, offset);
 }
 function architectureDescendantIds(parentId: string, diagram = activeArchitectureDiagram()) {
-  const result: string[] = []; const visit = id => diagram.elements.filter(element => element.parentId === id).forEach(element => { result.push(element.id); visit(element.id); });
-  visit(parentId); return result;
+  return containedElementIds(diagram, parentId).slice(1);
+}
+function refreshArchitectureContainment(diagram = activeArchitectureDiagram()) {
+  diagram.elements.forEach(element => {
+    element.properties ||= {};
+    element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id);
+  });
+}
+function architectureElementTreeHasLockedLayer(elementId: string, diagram = activeArchitectureDiagram()) {
+  const memberIds = new Set(containedElementIds(diagram, elementId));
+  return diagram.elements.some(element => memberIds.has(element.id) && diagram.layers.find(layer => layer.id === element.layerId)?.locked);
+}
+function architectureElementHasLockedAncestor(element, diagram = activeArchitectureDiagram()) {
+  const seen = new Set([element.id]); let parentId = element.parentId || "";
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = diagram.elements.find(candidate => candidate.id === parentId);
+    if (!parent) break;
+    if (diagram.layers.find(layer => layer.id === parent.layerId)?.locked) return true;
+    parentId = parent.parentId || "";
+  }
+  return false;
+}
+function architectureElementOrAncestorUnavailable(element, diagram = activeArchitectureDiagram()) {
+  const seen = new Set<string>(); let current = element;
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    const layer = diagram.layers.find(item => item.id === current.layerId);
+    if (layer?.visible === false || layer?.locked) return true;
+    current = diagram.elements.find(candidate => candidate.id === current.parentId);
+  }
+  return false;
+}
+function moveArchitectureElementTree(element, dx: number, dy: number, diagram = activeArchitectureDiagram()) {
+  if (!dx && !dy) return;
+  const memberIds = new Set(containedElementIds(diagram, element.id));
+  diagram.elements.filter(candidate => memberIds.has(candidate.id)).forEach(candidate => {
+    candidate.view.x += dx;
+    candidate.view.y += dy;
+  });
+}
+function keepArchitectureParentAroundChildren(element, diagram = activeArchitectureDiagram()) {
+  const descendants = diagram.elements.filter(candidate => architectureDescendantIds(element.id, diagram).includes(candidate.id));
+  if (!descendants.length) return;
+  const left = Math.min(element.view.x, Math.min(...descendants.map(candidate => candidate.view.x)) - 24);
+  const top = Math.min(element.view.y, Math.min(...descendants.map(candidate => candidate.view.y)) - 52);
+  const right = Math.max(element.view.x + element.view.width, Math.max(...descendants.map(candidate => candidate.view.x + candidate.view.width)) + 24);
+  const bottom = Math.max(element.view.y + element.view.height, Math.max(...descendants.map(candidate => candidate.view.y + candidate.view.height)) + 24);
+  element.view.x = left;
+  element.view.y = top;
+  element.view.width = right - left;
+  element.view.height = bottom - top;
+}
+function placeArchitectureElementInsideParent(element, parent, diagram = activeArchitectureDiagram(), seen = new Set<string>()) {
+  if (seen.has(element.id)) return;
+  seen.add(element.id);
+  const horizontalPadding = 24; const header = 52; const bottomPadding = 24;
+  parent.view.width = Math.max(parent.view.width, element.view.width + horizontalPadding * 2);
+  parent.view.height = Math.max(parent.view.height, element.view.height + header + bottomPadding);
+  const left = parent.view.x + horizontalPadding;
+  const top = parent.view.y + header;
+  const right = parent.view.x + parent.view.width - element.view.width - horizontalPadding;
+  const bottom = parent.view.y + parent.view.height - element.view.height - bottomPadding;
+  const nextX = Math.min(Math.max(element.view.x, left), Math.max(left, right));
+  const nextY = Math.min(Math.max(element.view.y, top), Math.max(top, bottom));
+  const dx = nextX - element.view.x; const dy = nextY - element.view.y;
+  const moving = new Set([element.id, ...architectureDescendantIds(element.id, diagram)]);
+  diagram.elements.filter(candidate => moving.has(candidate.id)).forEach(candidate => {
+    candidate.view.x += dx; candidate.view.y += dy;
+    candidate.view.z = Math.max(Number(parent.view.z || 0) + 1, Number(candidate.view.z || 1));
+  });
+  const grandparent = diagram.elements.find(candidate => candidate.id === parent.parentId);
+  if (grandparent) placeArchitectureElementInsideParent(parent, grandparent, diagram, seen);
 }
 function selectedArchitectureElementIds(diagram = activeArchitectureDiagram()) {
   if (architectureSelectedId && !architectureSelectedIds.has(architectureSelectedId)) architectureSelectedIds = new Set([architectureSelectedId]);
@@ -2027,14 +3104,171 @@ function selectedArchitectureRelationshipIds(diagram = activeArchitectureDiagram
   return [...architectureSelectedIds].filter(id => id.startsWith("edge:")).map(id => id.slice(5));
 }
 function setArchitectureElementSelection(ids: string[], primaryId = ids[0] || "") {
+  const previousPrimary = architectureSelectedId;
   architectureSelectedIds = new Set(ids);
   architectureSelectedId = primaryId && architectureSelectedIds.has(primaryId) ? primaryId : ids[0] || "";
+  if (previousPrimary !== architectureSelectedId || !architectureSelectedId.startsWith("edge:")) { architectureActiveHandle = null; architectureActiveHandleRelationshipId = ""; }
 }
 function toggleArchitectureRelationshipSelection(id: string, additive = false) {
   const token = `edge:${id}`;
+  const previousPrimary = architectureSelectedId;
   if (!additive) architectureSelectedIds = new Set([token]);
   else if (architectureSelectedIds.has(token)) architectureSelectedIds.delete(token); else architectureSelectedIds.add(token);
   architectureSelectedId = architectureSelectedIds.has(token) ? token : [...architectureSelectedIds][0] || "";
+  if (previousPrimary !== architectureSelectedId || architectureSelectedId !== token) { architectureActiveHandle = null; architectureActiveHandleRelationshipId = ""; }
+}
+function architectureRelationshipHandleToken(handle: DiagramRelationshipHandle | null) {
+  return handle?.type === "waypoint" ? `waypoint:${handle.index}` : handle?.type || "";
+}
+function architectureRelationshipHandles(relationship): DiagramRelationshipHandle[] {
+  return [
+    { type: "source" },
+    ...(relationship.route?.points || []).map((_point, index) => ({ type: "waypoint" as const, index })),
+    { type: "label" },
+    { type: "target" }
+  ];
+}
+function architectureHandleDescription(handle: DiagramRelationshipHandle | null) {
+  if (!handle) return "connector";
+  if (handle.type === "waypoint") return `waypoint ${handle.index + 1}`;
+  return `${handle.type} ${handle.type === "label" ? "position" : "endpoint"}`;
+}
+function announceArchitectureKeyboardStatus(message: string) {
+  const status = $("#architecture-keyboard-status");
+  if (status) status.textContent = message;
+}
+function architectureCanvasHasFocus() {
+  const stage = $("#architecture-stage") as HTMLElement;
+  return Boolean(stage && (document.activeElement === stage || stage.contains(document.activeElement)));
+}
+function architectureLabelHandlePoint(stage: HTMLElement, relationship) {
+  const edge = stage.querySelector<SVGGElement>(`.uml-edge[data-id="${CSS.escape(relationship.id)}"]`);
+  const label = edge?.querySelector<SVGTextElement>(".edge-label");
+  if (label) return { x: Number(label.getAttribute("x")) || 0, y: Number(label.getAttribute("y")) || 0 };
+  const labelBackground = edge?.querySelector<SVGRectElement>(".edge-label-bg");
+  if (labelBackground) return {
+    x: (Number(labelBackground.getAttribute("x")) || 0) + (Number(labelBackground.getAttribute("width")) || 0) / 2,
+    y: (Number(labelBackground.getAttribute("y")) || 0) + (Number(labelBackground.getAttribute("height")) || 0) / 2
+  };
+  const richLabel = edge?.querySelector<SVGForeignObjectElement>("foreignObject");
+  if (richLabel) return {
+    x: (Number(richLabel.getAttribute("x")) || 0) + (Number(richLabel.getAttribute("width")) || 0) / 2,
+    y: (Number(richLabel.getAttribute("y")) || 0) + (Number(richLabel.getAttribute("height")) || 0) / 2
+  };
+  const path = edge?.querySelector<SVGPathElement>(".edge-path");
+  if (path) {
+    try {
+      const point = path.getPointAtLength(path.getTotalLength() / 2);
+      return { x: point.x + (relationship.route?.labelOffset?.x ?? 0), y: point.y + (relationship.route?.labelOffset?.y ?? -8) };
+    } catch {}
+  }
+  return { x: 0, y: 0 };
+}
+function syncArchitectureKeyboardHandles(stage = $("#architecture-stage") as HTMLElement) {
+  if (!stage) return;
+  const diagram = activeArchitectureDiagram();
+  const relationshipId = architectureSelectedId.startsWith("edge:") ? architectureSelectedId.slice(5) : "";
+  const relationship = diagram.relationships.find(item => item.id === relationshipId);
+  if (!relationship || selectedArchitectureRelationshipIds(diagram).length !== 1) {
+    architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
+    stage.removeAttribute("aria-activedescendant");
+    return;
+  }
+  if (architectureActiveHandleRelationshipId && architectureActiveHandleRelationshipId !== relationship.id) { architectureActiveHandle = null; architectureActiveHandleRelationshipId = ""; }
+  const validTokens = new Set(architectureRelationshipHandles(relationship).map(architectureRelationshipHandleToken));
+  if (architectureActiveHandle && !validTokens.has(architectureRelationshipHandleToken(architectureActiveHandle))) { architectureActiveHandle = null; architectureActiveHandleRelationshipId = ""; }
+  const selection = stage.querySelector<SVGGElement>(`.uml-edge-selection[data-selected="${CSS.escape(relationship.id)}"]`);
+  if (selection && !selection.querySelector(".edge-label-handle")) {
+    const point = architectureLabelHandlePoint(stage, relationship);
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("class", "edge-label-handle");
+    circle.setAttribute("cx", String(point.x)); circle.setAttribute("cy", String(point.y)); circle.setAttribute("r", "6");
+    circle.dataset.relationshipId = relationship.id; circle.dataset.handle = "label";
+    selection.append(circle);
+  }
+  const handles = [...stage.querySelectorAll<SVGElement>(`.edge-endpoint-handle[data-relationship-id="${CSS.escape(relationship.id)}"],.edge-waypoint-handle[data-relationship-id="${CSS.escape(relationship.id)}"],.edge-label-handle[data-relationship-id="${CSS.escape(relationship.id)}"]`)];
+  let activeElement: SVGElement | null = null;
+  handles.forEach((element, index) => {
+    const handle: DiagramRelationshipHandle = element.classList.contains("edge-waypoint-handle")
+      ? { type: "waypoint", index: Number(element.dataset.waypointIndex) }
+      : { type: (element.dataset.endpoint || element.dataset.handle) as "source" | "target" | "label" };
+    const active = architectureRelationshipHandleToken(handle) === architectureRelationshipHandleToken(architectureActiveHandle);
+    element.id = `architecture-connector-handle-${relationship.id.replace(/[^a-z0-9_-]/gi, "-")}-${index}`;
+    element.setAttribute("role", "button"); element.setAttribute("tabindex", "-1");
+    element.setAttribute("aria-label", architectureHandleDescription(handle));
+    element.setAttribute("aria-current", active ? "true" : "false");
+    element.classList.toggle("is-keyboard-active", active);
+    if (active) activeElement = element;
+  });
+  if (activeElement) stage.setAttribute("aria-activedescendant", activeElement.id);
+  else stage.removeAttribute("aria-activedescendant");
+}
+function cycleArchitectureRelationshipHandle(backwards = false) {
+  const diagram = activeArchitectureDiagram();
+  const relationship = diagram.relationships.find(item => `edge:${item.id}` === architectureSelectedId);
+  if (!relationship || selectedArchitectureRelationshipIds(diagram).length !== 1) return false;
+  const handles = architectureRelationshipHandles(relationship);
+  const currentToken = architectureRelationshipHandleToken(architectureActiveHandle);
+  const currentIndex = handles.findIndex(handle => architectureRelationshipHandleToken(handle) === currentToken);
+  const nextIndex = currentIndex < 0 ? (backwards ? handles.length - 1 : 0) : (currentIndex + (backwards ? -1 : 1) + handles.length) % handles.length;
+  architectureActiveHandle = handles[nextIndex];
+  architectureActiveHandleRelationshipId = relationship.id;
+  const stage = $("#architecture-stage") as HTMLElement;
+  syncArchitectureKeyboardHandles(stage); stage.focus({ preventScroll: true });
+  announceArchitectureKeyboardStatus(`${architectureHandleDescription(architectureActiveHandle)} selected. Use arrow keys to move 1 pixel or Shift plus arrow keys to move 10 pixels. Press Escape for the whole connector.`);
+  return true;
+}
+function mutateArchitectureFromKeyboard(target: string, mutator: (diagram: FeatureRecord) => boolean) {
+  const diagram = structuredClone(activeArchitectureDiagram());
+  if (!mutator(diagram)) return false;
+  if (!architectureKeyboardNudgeTimer || architectureKeyboardNudgeTarget !== target) rememberArchitecture();
+  if (architectureKeyboardNudgeTimer) clearTimeout(architectureKeyboardNudgeTimer);
+  architectureKeyboardNudgeTarget = target;
+  architectureKeyboardNudgeTimer = setTimeout(() => { architectureKeyboardNudgeTimer = null; architectureKeyboardNudgeTarget = ""; }, 240);
+  invalidateSimulationPlayback("Model changed. Run simulation to start again.");
+  diagram.revision = (diagram.revision || 0) + 1;
+  invalidateArchitectureVerification();
+  setActiveArchitectureDiagram(diagram);
+  syncArchitectureContext(diagram);
+  saveArchitectureWorkspace();
+  renderArchitecture(); renderMetrics(); renderFaultTreeBuilder();
+  return true;
+}
+function nudgeArchitectureSelection(direction: string, accelerated = false) {
+  const diagram = activeArchitectureDiagram();
+  if (architectureActiveHandle && architectureSelectedId.startsWith("edge:")) {
+    const relationshipId = architectureSelectedId.slice(5);
+    const handle = structuredClone(architectureActiveHandle);
+    const changed = mutateArchitectureFromKeyboard(`edge:${relationshipId}:${architectureRelationshipHandleToken(handle)}`, current => {
+      const relationship = current.relationships.find(item => item.id === relationshipId);
+      if (!relationship) return false;
+      const route = nudgeRelationshipHandle(current, relationshipId, handle, direction, { accelerated });
+      if (!route || route === relationship.route) return false;
+      relationship.route = route;
+      return true;
+    });
+    if (changed) announceArchitectureKeyboardStatus(`${architectureHandleDescription(handle)} moved ${accelerated ? 10 : 1} pixel${accelerated ? "s" : ""}.`);
+    else {
+      const relationship = diagram.relationships.find(item => item.id === relationshipId);
+      const locked = diagram.layers.find(layer => layer.id === relationship?.layerId)?.locked;
+      announceArchitectureKeyboardStatus(locked ? "Connector is on a locked layer and cannot move." : `${architectureHandleDescription(handle)} remains attached to its current boundary. Use an arrow parallel to that boundary.`);
+    }
+    return changed;
+  }
+  const movingIds = [...new Set(selectedArchitectureElementIds(diagram).flatMap(id => groupedElementIds(diagram, id)).flatMap(id => [id, ...architectureDescendantIds(id, diagram)]))];
+  if (!movingIds.length) return false;
+  const changed = mutateArchitectureFromKeyboard(`shapes:${[...movingIds].sort().join(",")}`, current => {
+    const moving = current.elements.filter(element => movingIds.includes(element.id));
+    if (moving.some(element => current.layers.find(layer => layer.id === element.layerId)?.locked || architectureElementHasLockedAncestor(element, current))) return false;
+    moving.forEach(element => { element.view = nudgeShapeGeometry(element.view, direction, { accelerated }); });
+    moving.filter(element => element.parentId && !movingIds.includes(element.parentId)).forEach(element => {
+      const parent = current.elements.find(candidate => candidate.id === element.parentId);
+      if (parent) placeArchitectureElementInsideParent(element, parent, current);
+    });
+    return true;
+  });
+  announceArchitectureKeyboardStatus(changed ? `${movingIds.length === 1 ? "Shape" : `${movingIds.length} grouped shapes`} moved ${accelerated ? 10 : 1} pixel${accelerated ? "s" : ""}.` : "The selected shape or group is locked and cannot move.");
+  return changed;
 }
 function architectureContainerGroupIds(element, diagram = activeArchitectureDiagram()) {
   const manual = (diagram.groups || []).find(group => group.memberIds.includes(element.id));
@@ -2043,10 +3277,10 @@ function architectureContainerGroupIds(element, diagram = activeArchitectureDiag
   const seen = new Set([element.id]);
   while (root.parentId && !seen.has(root.parentId)) {
     const parent = diagram.elements.find(candidate => candidate.id === root.parentId);
-    if (!parent || parent.kind !== "package") break;
+    if (!parent) break;
     seen.add(parent.id); root = parent;
   }
-  return root.kind === "package" ? packageMemberIds(diagram, root.id) : [element.id];
+  return containedElementIds(diagram, root.id);
 }
 function selectArchitectureElement(element, additive = false, drill = true) {
   const diagram = activeArchitectureDiagram();
@@ -2067,8 +3301,11 @@ function architectureSelectionGroup(diagram = activeArchitectureDiagram()) {
   const ids = selectedArchitectureElementIds(diagram);
   const manual = (diagram.groups || []).find(group => group.memberIds.length === ids.length && group.memberIds.every(id => ids.includes(id)));
   if (manual) return { kind: "manual", id: manual.id, memberIds: manual.memberIds };
-  const container = diagram.elements.find(element => element.kind === "package" && packageMemberIds(diagram, element.id).length === ids.length && packageMemberIds(diagram, element.id).every(id => ids.includes(id)));
-  return container ? { kind: "package", id: container.id, memberIds: ids } : null;
+  const container = diagram.elements.find(element => {
+    const members = containedElementIds(diagram, element.id);
+    return members.length > 1 && members.length === ids.length && members.every(id => ids.includes(id));
+  });
+  return container ? { kind: "container", id: container.id, memberIds: ids } : null;
 }
 function groupArchitectureSelection() {
   const ids = selectedArchitectureElementIds();
@@ -2083,20 +3320,15 @@ function ungroupArchitectureSelection() {
   if (!selection) return;
   mutateArchitecture(diagram => {
     if (selection.kind === "manual") ungroupElements(diagram, selection.id);
-    else {
-      const container = diagram.elements.find(element => element.id === selection.id);
-      diagram.elements.filter(element => element.parentId === selection.id).forEach(element => { element.parentId = container?.parentId || ""; });
-      if (container) { container.properties ||= {}; container.properties.containsElements = false; }
-    }
+    else ungroupContainerContents(diagram, selection.id);
     if (selection.kind === "manual") setArchitectureElementSelection(selection.memberIds, selection.memberIds[0]);
     else setArchitectureElementSelection([selection.id], selection.id);
   });
 }
 function architectureNestingTarget(element, diagram = activeArchitectureDiagram()) {
-  const excluded = new Set([element.id, ...architectureDescendantIds(element.id, diagram)]);
-  const center = { x: element.view.x + element.view.width / 2, y: element.view.y + element.view.height / 2 };
-  return diagram.elements.filter(candidate => candidate.kind === "package" && !excluded.has(candidate.id) && center.x >= candidate.view.x && center.x <= candidate.view.x + candidate.view.width && center.y >= candidate.view.y && center.y <= candidate.view.y + candidate.view.height)
-    .sort((left, right) => left.view.width * left.view.height - right.view.width * right.view.height)[0] || null;
+  return diagramElementNestingTarget(diagram, element, {
+    candidateFilter: candidate => !architectureElementOrAncestorUnavailable(candidate, diagram)
+  });
 }
 function architectureConnectionTarget(point: { x: number; y: number }, fixedElementId: string) {
   const target = [...activeArchitectureDiagram().elements].reverse().find(element => element.id !== fixedElementId && point.x >= element.view.x && point.x <= element.view.x + element.view.width && point.y >= element.view.y && point.y <= element.view.y + element.view.height);
@@ -2180,6 +3412,14 @@ function applyArchitectureResize(clientX: number, clientY: number, bypassSnap = 
   const minimum = 20;
   if (right - left < minimum) architectureResize.handle.includes("w") ? left = right - minimum : right = left + minimum;
   if (bottom - top < minimum) architectureResize.handle.includes("n") ? top = bottom - minimum : bottom = top + minimum;
+  const descendantIds = new Set(architectureDescendantIds(element.id));
+  const descendants = activeArchitectureDiagram().elements.filter(candidate => descendantIds.has(candidate.id));
+  if (descendants.length) {
+    left = Math.min(left, Math.min(...descendants.map(candidate => candidate.view.x)) - 24);
+    top = Math.min(top, Math.min(...descendants.map(candidate => candidate.view.y)) - 52);
+    right = Math.max(right, Math.max(...descendants.map(candidate => candidate.view.x + candidate.view.width)) + 24);
+    bottom = Math.max(bottom, Math.max(...descendants.map(candidate => candidate.view.y + candidate.view.height)) + 24);
+  }
   element.view.x = Math.round(left * 10) / 10;
   element.view.y = Math.round(top * 10) / 10;
   element.view.width = Math.round((right - left) * 10) / 10;
@@ -2189,6 +3429,10 @@ function applyArchitectureResize(clientX: number, clientY: number, bypassSnap = 
 function commitArchitectureResize() {
   if (!architectureResize?.moved) return;
   const diagram = activeArchitectureDiagram();
+  const element = diagram.elements.find(item => item.id === architectureResize.id);
+  const parent = element && diagram.elements.find(item => item.id === element.parentId);
+  if (element && parent) placeArchitectureElementInsideParent(element, parent, diagram);
+  refreshArchitectureContainment(diagram);
   diagram.revision = (diagram.revision || 0) + 1;
   invalidateSimulationPlayback("Model changed. Run simulation to start again.");
   invalidateArchitectureVerification();
@@ -2206,9 +3450,13 @@ function commitArchitectureDrag() {
   }
   const diagram = activeArchitectureDiagram();
   const movedElement = diagram.elements.find(element => element.id === architectureDrag.id);
-  if (movedElement) movedElement.parentId = architectureNestingTarget(movedElement, diagram)?.id || "";
+  if (movedElement) {
+    setDiagramElementParent(diagram, movedElement.id, architectureNestingTarget(movedElement, diagram)?.id || "");
+    const parent = diagram.elements.find(element => element.id === movedElement.parentId);
+    if (parent) placeArchitectureElementInsideParent(movedElement, parent, diagram);
+  }
   const nestingChanged = Boolean(movedElement && movedElement.parentId !== architectureDrag.originalParentId);
-  diagram.elements.filter(element => element.kind === "package").forEach(element => { element.properties ||= {}; element.properties.containsElements = diagram.elements.some(candidate => candidate.parentId === element.id); });
+  refreshArchitectureContainment(diagram);
   diagram.revision = (diagram.revision || 0) + 1;
   syncArchitectureContext(diagram, { updateSource: nestingChanged });
   persistState();
@@ -2349,16 +3597,29 @@ function sanitizeWorkflowRichHtml(html) {
 }
 function saveNotepad() {
   clearTimeout(notepadSaveTimer);
-  state.notepad.html = sanitizeRichHtml($("#notepad-editor").innerHTML);
-  persistState();
-  setNotepadSaveState(false);
+  if (engineeringNotesEditor) {
+    engineeringNotesEditor.syncExternalDom();
+    const snapshot = engineeringNotesEditor.snapshot();
+    state.notepad.document = snapshot.document;
+    state.notepad.html = snapshot.html;
+    state.notepad.pageSetup = engineeringNotesEditor.getPageSetup();
+    renderNotepadDocumentStatus(snapshot);
+  } else state.notepad.html = sanitizeRichHtml($("#notepad-editor").innerHTML);
+  try {
+    persistState();
+    if (projectRepository && repositoryHydrated) { notepadDirty = false; setNotepadPersistenceStatus("Saving…", "saving"); }
+    else setNotepadSaveState(false);
+  }
+  catch (error) { setNotepadPersistenceStatus("Save failed", "error"); throw error; }
 }
 function setNotepadSaveState(dirty: boolean) {
   clearTimeout(notepadStatusTimer);
   notepadDirty = dirty;
   const status = $("#notepad-save-status");
-  status.textContent = dirty ? "Unsaved changes · save before closing" : "All changes saved";
+  status.textContent = dirty ? "Saving…" : "Saved locally";
   status.classList.toggle("dirty", dirty);
+  status.classList.toggle("saving", dirty);
+  status.classList.remove("error", "conflict");
   $("#notepad-save-btn").classList.toggle("attention", dirty);
   if (!dirty) {
     notepadStatusTimer = setTimeout(() => {
@@ -2371,21 +3632,13 @@ function scheduleNotepadSave() {
   setNotepadSaveState(true);
   notepadSaveTimer = setTimeout(() => {
     saveNotepad();
-  }, 400);
+  }, 250);
 }
-function insertNotepadHtml(html) {
-  const editor = $("#notepad-editor");
-  editor.focus();
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  const selection = window.getSelection();
-  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-  if (range && editor.contains(range.commonAncestorContainer)) {
-    range.deleteContents();
-    range.insertNode(template.content);
-    selection?.collapseToEnd();
-  } else editor.append(template.content);
-  saveNotepad();
+function setNotepadPersistenceStatus(message: string, kind = "") {
+  const status = $("#notepad-save-status");
+  status.textContent = message;
+  status.classList.remove("dirty", "saving", "error", "conflict");
+  if (kind) status.classList.add(kind);
 }
 function selectNotepadCell(cell: HTMLTableCellElement | null) {
   activeNotepadCell?.classList.remove("notepad-cell-selected");
@@ -2408,6 +3661,12 @@ function createNotepadCell(row: HTMLTableRowElement, index: number) {
   return cell;
 }
 function editNotepadTable(action: string) {
+  if (engineeringNotesEditor) {
+    const commands = { "row-above": "addRow", "row-below": "addRow", "column-left": "addColumn", "column-right": "addColumn", "delete-row": "deleteRow", "delete-column": "deleteColumn", "delete-table": "deleteTable" };
+    if (commands[action]) engineeringNotesEditor.command(commands[action]);
+    scheduleNotepadSave();
+    return;
+  }
   const cell = activeNotepadCell;
   const table = cell?.closest("table");
   const row = cell?.parentElement as HTMLTableRowElement | null;
@@ -2749,28 +4008,124 @@ function fillAssuranceForm(kind = "tests", record: FeatureRecord = {}) {
 
 // Application shell: navigation is independent of individual feature renderers.
 function showView(name, historyMode: string | false = "push", instanceId = "", phaseId = "") {
+  const priorView = activeView();
+  if (priorView === "notepad" && notepadDirty) saveNotepad(); else flushActiveEditors();
   const feature = featureById(name) || featureById("overview");
   name = feature.id;
   const instance = instanceId ? activateFeatureInstance(instanceId) : activeFeatureInstance(name);
   if (instance) recordFeatureVisit(instance, phaseId);
-  const previous = activeView();
+  const previous = priorView;
   $$(".view").forEach(view => view.classList.remove("active"));
   $$(".nav-item").forEach(item => item.classList.toggle("active", (item.dataset.view || item.dataset.primaryView || item.dataset.workflowView) === name && (!item.dataset.featureInstance || item.dataset.featureInstance === instance?.id)));
   $(`#${name}-view`).classList.add("active");
   $("#page-title").textContent = instance && ASSIGNABLE_FEATURE_IDS.includes(name) ? instance.name : feature.title;
   $("#page-purpose").textContent = feature.purpose;
   $("#add-fmea-row-btn").hidden = name !== "fmea";
+  if (instanceId) feature.render();
   if (historyMode && (historyMode === "replace" || previous !== name)) updateBrowserLocation(activeWorkspace().id, name, historyMode);
   renderNavigation();
   closeMobileNavigation();
 }
 
-function renderNotepad() {
-  const editor = $("#notepad-editor");
-  if (document.activeElement !== editor) {
-    editor.innerHTML = sanitizeRichHtml(state.notepad.html || "");
-    selectNotepadCell(null);
+function notePlainDocument(text = "") {
+  return { type: "doc", content: [{ type: "paragraph", ...(text ? { content: [{ type: "text", text }] } : {}) }] };
+}
+function renderNotepadPalettes() {
+  const render = (selector, colors, kind) => {
+    const target = $(selector); if (!target) return;
+    const recent = state.notepad.recentColors?.[kind] || [];
+    const palette = [...new Set([...recent, ...colors])];
+    const signature = palette.join(":"); if (target.dataset.paletteSignature === signature) return;
+    target.dataset.paletteSignature = signature;
+    target.innerHTML = palette.map(color => `<button class="note-swatch" type="button" data-note-colour="${kind}" data-color="${esc(color)}" style="background:${color || "transparent"}" aria-label="${color || "No colour"}"></button>`).join("");
+  };
+  render("#notepad-text-palette", NOTE_TEXT_COLORS, "text");
+  render("#notepad-highlight-palette", NOTE_HIGHLIGHT_COLORS, "highlight");
+}
+function renderNotepadDocumentStatus(snapshot = engineeringNotesEditor?.snapshot()) {
+  if (!snapshot) return;
+  $("#notepad-page-total").textContent = String(snapshot.pageCount);
+  $("#notepad-word-count").textContent = `${snapshot.wordCount} word${snapshot.wordCount === 1 ? "" : "s"}`;
+  const pages = snapshot.document.content || [];
+  const list = $("#notepad-page-list");
+  const previousId = $<HTMLElement>(".notepad-page-link.active", list)?.dataset.notePageTarget || "";
+  const pageIds = pages.map((item, index) => String(item.attrs?.id || index));
+  const existingIds = $$<HTMLElement>(".notepad-page-link", list).map(item => String(item.dataset.notePageTarget || ""));
+  if (pageIds.join("\u0000") !== existingIds.join("\u0000")) {
+    list.innerHTML = pages.map((item, index) => `<button class="notepad-page-link" type="button" data-note-page-target="${esc(item.attrs?.id || String(index))}" aria-label="Go to page ${index + 1}"><span>Page</span><strong>${index + 1}</strong></button>`).join("");
   }
+  let current = Math.max(0, pageIds.indexOf(previousId));
+  if (!previousId || !pageIds.includes(previousId)) {
+    const scroller = $("#notepad-editor-scroll"); const bounds = scroller.getBoundingClientRect(); let distance = Infinity;
+    $$<HTMLElement>(".note-page", scroller).forEach((item, index) => { const next = Math.abs(item.getBoundingClientRect().top - bounds.top - 12); if (next < distance) { distance = next; current = index; } });
+  }
+  $$(".notepad-page-link", list).forEach((item, index) => { item.classList.toggle("active", index === current); item.setAttribute("aria-current", index === current ? "page" : "false"); });
+  $("#notepad-current-page").textContent = `Page ${current + 1} of ${snapshot.pageCount}`;
+}
+function refreshNotepadToolbarState() {
+  const editor = engineeringNotesEditor?.editor; if (!editor) return;
+  const active = { bold: "bold", italic: "italic", underline: "underline", strike: "strike", bulletList: "bulletList", orderedList: "orderedList" };
+  Object.entries(active).forEach(([command, mark]) => {
+    const button = $<HTMLButtonElement>(`#notepad-toolbar [data-note-command="${command}"]`);
+    const pressed = editor.isActive(mark);
+    button?.classList.toggle("is-active", pressed);
+    button?.setAttribute("aria-pressed", String(pressed));
+  });
+  const block = editor.isActive("heading", { level: 1 }) ? "1" : editor.isActive("heading", { level: 2 }) ? "2" : editor.isActive("heading", { level: 3 }) ? "3" : "paragraph";
+  $<HTMLSelectElement>("#notepad-style").value = block;
+  const textStyle = editor.getAttributes("textStyle");
+  const font = String(textStyle.fontFamily || "").replace(/^['"]|['"]$/g, "");
+  if (["Manrope", "Arial", "Georgia", "DM Mono"].includes(font)) $<HTMLSelectElement>("#notepad-font-family").value = font;
+  const size = String(textStyle.fontSize || "").replace(/pt$/i, "");
+  if (["9", "10", "11", "12", "14", "18", "24", "32"].includes(size)) $<HTMLSelectElement>("#notepad-font-size").value = size;
+  const spacing = String(textStyle.lineHeight || "");
+  if (["1", "1.15", "1.5", "2"].includes(spacing)) $<HTMLSelectElement>("#notepad-line-height").value = spacing;
+  const alignment = String((editor.isActive("heading") ? editor.getAttributes("heading") : editor.getAttributes("paragraph")).textAlign || "left");
+  $$<HTMLButtonElement>('#notepad-toolbar [data-note-command="align"]').forEach(button => {
+    const pressed = button.dataset.value === alignment;
+    button.classList.toggle("is-active", pressed); button.setAttribute("aria-pressed", String(pressed));
+  });
+  const textColor = String(textStyle.color || "#172033");
+  const highlightColor = String(editor.getAttributes("highlight").color || "transparent");
+  $<HTMLElement>(".note-colour-indicator.text").style.background = textColor;
+  $<HTMLElement>(".note-colour-indicator.highlight").style.background = highlightColor;
+}
+function initializeEngineeringNotesEditor(force = false) {
+  const instance = activeFeatureInstance("notepad");
+  const instanceId = instance?.id || "shared-notes";
+  const normalized = normalizeEngineeringNotepad(state.notepad);
+  state.notepad = normalized;
+  if (!engineeringNotesEditor) {
+    suppressNotesEditorChange = true;
+    engineeringNotesEditor = new EngineeringNotesEditor({
+      element: $("#notepad-editor"), data: normalized, project: activeWorkspace()?.name || "", documentTitle: instance?.name || "Engineering notes",
+      resolveAsset: async id => {
+        const asset = await projectRepository?.getAsset(id);
+        return asset ? URL.createObjectURL(asset.blob) : undefined;
+      },
+      onChange: snapshot => {
+        state.notepad.document = snapshot.document; state.notepad.html = snapshot.html;
+        renderNotepadDocumentStatus(snapshot); refreshNotepadToolbarState();
+        if (!suppressNotesEditorChange) scheduleNotepadSave();
+      }
+    });
+    engineeringNotesEditor.editor.on("selectionUpdate", refreshNotepadToolbarState);
+    activeNotesInstanceId = instanceId;
+    queueMicrotask(() => { suppressNotesEditorChange = false; setNotepadSaveState(false); });
+  } else if (force || activeNotesInstanceId !== instanceId) {
+    suppressNotesEditorChange = true;
+    engineeringNotesEditor.load(normalized, activeWorkspace()?.name || "", instance?.name || "Engineering notes");
+    activeNotesInstanceId = instanceId;
+    queueMicrotask(() => { suppressNotesEditorChange = false; setNotepadSaveState(false); });
+  }
+  engineeringNotesEditor.setContext(activeWorkspace()?.name || "", instance?.name || "Engineering notes");
+  engineeringNotesEditor.applyPageSetup(normalized.pageSetup, false);
+  renderNotepadDocumentStatus(); renderNotepadPalettes(); refreshNotepadToolbarState();
+  const zoom = Math.round(normalized.pageSetup.zoom * 100);
+  $<HTMLInputElement>("#notepad-zoom").value = String(zoom); $("#notepad-zoom-output").textContent = `${zoom}%`;
+}
+function renderNotepad() {
+  initializeEngineeringNotesEditor();
   $("#brainstorm-type").value = state.notepad.brainstormType;
   const columns = brainstormColumns[state.notepad.brainstormType];
   $("#brainstorm-head").innerHTML = `<tr>${columns.map(([, label]) => `<th>${esc(label)}</th>`).join("")}<th></th></tr>`;
@@ -3144,7 +4499,7 @@ function renderArchitecture() {
   $("#architecture-validation").textContent = validation.warnings.length ? `${validation.warnings.length} model warning${validation.warnings.length === 1 ? "" : "s"}` : "Valid UML architecture";
   renderArchitectureSimulationUI();
   const plantumlEditor = $("#plantuml-source") as HTMLTextAreaElement;
-  if (document.activeElement !== plantumlEditor) plantumlEditor.value = diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram);
+  if (document.activeElement !== plantumlEditor) plantumlEditor.value = diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram, { includeMetadata: false });
   $("#architecture-layers").innerHTML = diagram.layers.map(layer => `<div class="layer-row ${layer.id === diagram.activeLayerId ? "active" : ""}"><button type="button" data-select-layer="${esc(layer.id)}">${esc(layer.name)}</button><button type="button" class="mini-btn" data-toggle-layer="${esc(layer.id)}" title="${layer.visible === false ? "Show" : "Hide"} layer">${layer.visible === false ? "◌" : "●"}</button><button type="button" class="mini-btn" data-lock-layer="${esc(layer.id)}" title="${layer.locked ? "Unlock" : "Lock"} layer">${layer.locked ? "🔒" : "○"}</button></div>`).join("");
   if (selectedIds.length + selectedRelationshipIds.length > 1 && !selectedGroup) {
     const shapes = diagram.elements.filter(element => selectedIds.includes(element.id));
@@ -3157,9 +4512,9 @@ function renderArchitecture() {
     const startMarkerField = $("#architecture-edge-start-marker")?.closest("label");
     startMarkerField?.insertAdjacentHTML("beforebegin", `<label><span>Line jumps</span><select id="architecture-edge-jump" title="How this connector crosses connectors drawn beneath it">${[["arc", "Arc"], ["gap", "Gap"], ["none", "None"]].map(([value, label]) => `<option value="${value}" ${value === (selectedRelationship.style.jump || "arc") ? "selected" : ""}>${label}</option>`).join("")}</select></label>`);
   } else if (selectedGroup && selectedIds.length > 1) {
-    const packageGroup = selectedGroup.kind === "package";
-    $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${packageGroup ? "PlantUML package group" : "Canvas group"}</strong><p>${selectedIds.length} elements are selected and move together. ${packageGroup ? "Package membership is synchronized with the PlantUML nesting structure." : "This group affects canvas editing only and is retained in AsasBits metadata."}</p><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-ungroup-selection">${packageGroup ? "Release package contents" : "Ungroup"}</button></div><small>${packageGroup ? "Click a child again to drill into the package, or drag a child outside after drilling down." : "Click a member again to edit it independently."}</small></div>`;
-    if (!packageGroup) $("#architecture-inspector").insertAdjacentHTML("afterbegin", `<label><span>Group name</span><input id="architecture-group-name" value="${esc((diagram.groups || []).find(item => item.id === selectedGroup.id)?.name || "Group")}" /></label>`);
+    const containerGroup = selectedGroup.kind === "container";
+    $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${containerGroup ? "Nested group" : "Canvas group"}</strong><p>${selectedIds.length} elements are selected and move together. ${containerGroup ? "Ungroup keeps every shape and connector while removing the parent-child grouping." : "This group affects canvas editing only and is retained in AsasBits metadata."}</p><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-ungroup-selection">Ungroup</button></div><small>Double-click a shape or connector to select and edit it individually, like draw.io.</small></div>`;
+    if (!containerGroup) $("#architecture-inspector").insertAdjacentHTML("afterbegin", `<label><span>Group name</span><input id="architecture-group-name" value="${esc((diagram.groups || []).find(item => item.id === selectedGroup.id)?.name || "Group")}" /></label>`);
   } else if (selectedElement) {
     const targets = diagram.elements.filter(element => element.id !== selectedElement.id);
     const selectedAlias = String(selectedElement.taggedValues?.alias || "");
@@ -3169,7 +4524,7 @@ function renderArchitecture() {
     const constraintEditor = selectedConstraint ? `<div class="constraint-verification-fields"><div class="constraint-rule-guide"><strong>Constraint on ${esc(selectedAlias)}</strong><p>This is a semantic limitation of the component, not a diagram shape. Use <code>SELF</code> to reference ${esc(selectedAlias)}.</p><code>connected(SELF, DRIVE, "dependency")</code><code>hasTrace(SELF, "requirement")</code><p>Combine expressions with <code>not</code>, <code>and</code>, <code>or</code>, and parentheses.</p></div><label><span>Constraint name</span><input id="architecture-constraint-name" value="${esc(selectedConstraint.name)}" /></label><label><span>Rule</span><textarea id="architecture-constraint-assertion" placeholder='e.g. connected(SELF, ROBOT, "dependency")'>${esc(selectedConstraint.assertion || "")}</textarea></label><label><span>Failure severity</span><select id="architecture-constraint-severity">${["error", "warning", "info"].map(value => `<option value="${value}" ${value === (selectedConstraint.severity || "error") ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Failure message</span><textarea id="architecture-constraint-message" placeholder="Explain the violated limitation and the expected component behavior.">${esc(selectedConstraint.message || "")}</textarea></label><button type="button" class="button secondary small" id="architecture-delete-constraint">Delete constraint</button></div>` : "";
     const componentRuleFields = isComponent ? `<div class="component-constraint-controls"><div><strong>Component constraints</strong><p>Record limitations separately from the component description. Rules can reference this component as <code>SELF</code>.</p></div><button type="button" class="button secondary small" data-add-component-constraint="${esc(selectedElement.id)}">Add constraint</button>${attachedConstraints.map(item => `<button type="button" class="component-constraint-link ${item.id === architectureSelectedConstraintId ? "active" : ""}" data-select-component-constraint="${esc(item.id)}">${esc(item.name)}</button>`).join("")}${constraintEditor}</div>` : "";
     const invalidParents = new Set([selectedElement.id, ...architectureDescendantIds(selectedElement.id, diagram)]);
-    const parentField = `<label><span>Nested in package</span><select id="architecture-element-parent"><option value="">Top level</option>${diagram.elements.filter(element => element.kind === "package" && !invalidParents.has(element.id)).map(element => `<option value="${esc(element.id)}" ${element.id === selectedElement.parentId ? "selected" : ""}>${esc(element.name)}</option>`).join("")}</select></label>`;
+    const parentField = `<label><span>Nested in shape</span><select id="architecture-element-parent"><option value="">Top level</option>${diagram.elements.filter(element => !invalidParents.has(element.id)).map(element => { const unavailable = architectureElementOrAncestorUnavailable(element, diagram); return `<option value="${esc(element.id)}" ${element.id === selectedElement.parentId ? "selected" : ""} ${unavailable && element.id !== selectedElement.parentId ? "disabled" : ""}>${esc(element.name)} · ${esc(element.kind)}${unavailable ? " · locked or hidden" : ""}</option>`; }).join("")}</select><small>Nested shapes move with their parent and are serialized as nested PlantUML blocks.</small></label>`;
     $("#architecture-inspector").innerHTML = `<label><span>Name</span><input id="architecture-element-name" value="${esc(selectedElement.name)}" /></label><label><span>Kind</span><select id="architecture-element-kind">${UML_PALETTE_GROUPS.flatMap(group => group.kinds).map(kind => `<option value="${esc(kind)}" ${kind === selectedElement.kind ? "selected" : ""}>${esc(kind)}</option>`).join("")}</select></label><label><span>Alias</span><input id="architecture-element-alias" value="${esc(selectedElement.taggedValues?.alias || architectureAlias(selectedElement.name))}" /></label>${parentField}<div class="architecture-geometry-fields"><label><span>X</span><input id="architecture-element-x" type="number" value="${selectedElement.view.x}" /></label><label><span>Y</span><input id="architecture-element-y" type="number" value="${selectedElement.view.y}" /></label><label><span>Width</span><input id="architecture-element-width" type="number" min="20" value="${selectedElement.view.width}" /></label><label><span>Height</span><input id="architecture-element-height" type="number" min="20" value="${selectedElement.view.height}" /></label></div><small>Drag any of the eight blue selection handles to resize. Hold Alt/Option to bypass grid snapping.</small><div class="architecture-style-fields"><label><span>Fill</span><input id="architecture-element-fill" type="color" value="${esc(selectedElement.view.style.fill)}" /></label><label><span>Border</span><input id="architecture-element-stroke" type="color" value="${esc(selectedElement.view.style.stroke)}" /></label><label><span>Text</span><input id="architecture-element-text" type="color" value="${esc(selectedElement.view.style.text)}" /></label><label><span>Opacity</span><input id="architecture-element-opacity" type="number" min="0.1" max="1" step="0.1" value="${selectedElement.view.style.opacity}" /></label><label><span>Border width</span><input id="architecture-element-stroke-width" type="number" min="1" max="8" value="${selectedElement.view.style.strokeWidth}" /></label><label><span>Corner radius</span><input id="architecture-element-corner-radius" type="number" min="0" max="80" value="${selectedElement.view.style.cornerRadius}" /></label></div><label><span>Description</span><textarea id="architecture-element-docs">${esc(selectedElement.properties?.documentation || selectedElement.properties?.body || "")}</textarea></label>${componentRuleFields}<div class="connect-box"><label><span>Connect to</span><select id="architecture-connect-target" ${targets.length ? "" : "disabled"}>${targets.map(element => `<option value="${esc(element.id)}">${esc(element.name)}</option>`).join("")}</select></label><label><span>Connector</span><select id="architecture-connect-kind">${relationshipOptions()}</select></label><button class="button secondary small" id="architecture-connect-btn" ${targets.length ? "" : "disabled"}>Connect</button></div><button class="button secondary small" id="architecture-delete-selection">Delete element</button>`;
     $("#architecture-element-name")?.closest("label")?.insertAdjacentHTML("afterend", `<label><span>Stereotype</span><input id="architecture-element-stereotype" value="${esc(selectedElement.stereotype || "")}" /></label>`);
     const documentationField = $("#architecture-element-docs")?.closest("label");
@@ -3457,7 +4812,7 @@ function selectedSimulationDiagram() {
   return activeArchitectureDiagram();
 }
 function simulationSource(diagram = selectedSimulationDiagram()) {
-  return diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram);
+  return diagram.sourceDraft || diagram.source || serializeArchitectureDsl(diagram, { includeMetadata: false });
 }
 function applySimulationBounds(model: BehaviorModel) {
   const persisted = state.simulator.bounds || {};
@@ -4045,10 +5400,20 @@ document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); ($("#export-btn") as HTMLElement).click(); }
   if (event.key === "F1") { event.preventDefault(); openGuide(); }
   const editable = eventElement(event).closest("input, textarea, select, [contenteditable='true']");
+  const architectureCanvasFocused = activeView() === "architecture" && architectureCanvasHasFocus();
   if (activeView() === "architecture" && !editable && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
     event.preventDefault(); const diagram = activeArchitectureDiagram(); setArchitectureElementSelection([...diagram.elements.map(item => item.id), ...diagram.relationships.map(item => `edge:${item.id}`)], diagram.elements[0]?.id || (diagram.relationships[0] ? `edge:${diagram.relationships[0].id}` : "")); renderArchitecture();
   }
-  if (activeView() === "architecture" && !editable && event.key === "Escape") { setArchitectureElementSelection([]); renderArchitecture(); }
+  if (architectureCanvasFocused && !editable && event.key === "Tab" && architectureSelectedId.startsWith("edge:")) {
+    if (cycleArchitectureRelationshipHandle(event.shiftKey)) event.preventDefault();
+  }
+  if (activeView() === "architecture" && !editable && event.key === "Escape") {
+    if (architectureActiveHandle && architectureSelectedId.startsWith("edge:")) {
+      event.preventDefault(); architectureActiveHandle = null; architectureActiveHandleRelationshipId = ""; syncArchitectureKeyboardHandles();
+      ($("#architecture-stage") as HTMLElement).focus({ preventScroll: true });
+      announceArchitectureKeyboardStatus("Whole connector selected. Press Tab to select an endpoint, waypoint, or label position.");
+    } else { setArchitectureElementSelection([]); renderArchitecture(); }
+  }
   if (activeView() === "architecture" && !editable && event.key === "Enter" && architectureSelectedId) {
     const target = architectureSelectedId.startsWith("edge:") ? $<HTMLElement>(`.uml-edge[data-id="${CSS.escape(architectureSelectedId.slice(5))}"]`) : $<HTMLElement>(`.uml-node[data-id="${CSS.escape(architectureSelectedId)}"]`);
     if (target) { event.preventDefault(); const bounds = target.getBoundingClientRect(); openArchitectureRichTextEditor(target, bounds.left + bounds.width / 2, bounds.top + bounds.height / 2); }
@@ -4071,16 +5436,13 @@ document.addEventListener("keydown", event => {
   if (activeView() === "architecture" && !editable && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "u") {
     event.preventDefault(); ungroupArchitectureSelection();
   }
-  if (activeView() === "architecture" && !editable && architectureSelectedId && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
-    const diagram = activeArchitectureDiagram();
-    const movingIds = [...new Set(selectedArchitectureElementIds(diagram).flatMap(id => groupedElementIds(diagram, id)).flatMap(id => [id, ...architectureDescendantIds(id, diagram)]))];
-    if (!movingIds.length) return;
-    event.preventDefault(); const step = event.shiftKey ? 10 : 1;
-    mutateArchitecture(current => current.elements.filter(element => movingIds.includes(element.id)).forEach(element => { if (event.key === "ArrowLeft") element.view.x -= step; if (event.key === "ArrowRight") element.view.x += step; if (event.key === "ArrowUp") element.view.y -= step; if (event.key === "ArrowDown") element.view.y += step; }));
+  if (architectureCanvasFocused && !editable && architectureSelectedId && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+    const canNudge = Boolean(architectureActiveHandle && architectureSelectedId.startsWith("edge:")) || selectedArchitectureElementIds().length > 0;
+    if (canNudge) { event.preventDefault(); nudgeArchitectureSelection(event.key, event.shiftKey); }
   }
 });
-$("#new-workspace-btn").addEventListener("click", openNewProjectWizard);
-$("#save-as-btn").addEventListener("click", saveWorkspaceAs);
+$("#new-workspace-btn").addEventListener("click", () => { requestPersistentBrowserStorage(); openNewProjectWizard(); });
+$("#save-as-btn").addEventListener("click", () => { requestPersistentBrowserStorage(); void saveWorkspaceAs(); });
 $("#save-artifact-btn").addEventListener("click", openSaveArtifactDialog);
 $("#save-artifact-kind").addEventListener("change", event => {
   const definition = projectArtifactDefinitions().find(item => item.id === (event.target as HTMLSelectElement).value);
@@ -4104,7 +5466,7 @@ $("#version-history-btn").addEventListener("click", () => { renderVersionHistory
 $("#export-download-btn").addEventListener("click", () => downloadProject());
 $("#edit-project-btn").addEventListener("click", openProjectDetails);
 $("#hero-edit-project-btn").addEventListener("click", openProjectDetails);
-$("#duplicate-project-btn").addEventListener("click", () => duplicateProject());
+$("#duplicate-project-btn").addEventListener("click", () => { void duplicateProject(); });
 $("#archive-project-btn").addEventListener("click", archiveActiveProject);
 $("#manage-archives-btn").addEventListener("click", () => { renderArchives(); $("#archives-dialog").showModal(); });
 $("#storage-project-btn").addEventListener("click", () => {
@@ -4192,64 +5554,182 @@ $("#command-results").addEventListener("keydown", event => {
 });
 
 // Rich notepad and structured brainstorming events.
-$("#notepad-toolbar").addEventListener("click", event => {
-  const command = eventElement(event).closest<HTMLElement>("[data-command]")?.dataset.command;
-  if (command) { $("#notepad-editor").focus(); document.execCommand(command); saveNotepad(); }
+$("#notepad-toolbar").addEventListener("mousedown", event => {
+  if (eventElement(event).closest("button")) event.preventDefault();
 });
+$("#notepad-toolbar").addEventListener("click", event => {
+  const button = eventElement(event).closest<HTMLElement>("[data-note-command]");
+  if (!button || !engineeringNotesEditor) return;
+  engineeringNotesEditor.command(button.dataset.noteCommand, button.dataset.value);
+  scheduleNotepadSave();
+});
+$("#notepad-style").addEventListener("change", event => {
+  const value = (event.target as HTMLSelectElement).value;
+  engineeringNotesEditor?.command(value === "paragraph" ? "paragraph" : "heading", value);
+  scheduleNotepadSave();
+});
+$("#notepad-font-family").addEventListener("change", event => { engineeringNotesEditor?.command("font", (event.target as HTMLSelectElement).value); scheduleNotepadSave(); });
+$("#notepad-font-size").addEventListener("change", event => { engineeringNotesEditor?.command("fontSize", (event.target as HTMLSelectElement).value); scheduleNotepadSave(); });
+$("#notepad-line-height").addEventListener("change", event => { engineeringNotesEditor?.command("lineHeight", (event.target as HTMLSelectElement).value); scheduleNotepadSave(); });
+function applyNotepadColour(kind: "text" | "highlight", color: string) {
+  if (!engineeringNotesEditor) return;
+  engineeringNotesEditor.command(kind === "text" ? "color" : "highlight", color);
+  if (color) {
+    const recent = state.notepad.recentColors[kind];
+    state.notepad.recentColors[kind] = [color.toUpperCase(), ...recent.filter(item => item.toUpperCase() !== color.toUpperCase())].slice(0, 8);
+  }
+  $<HTMLElement>(`.note-colour-indicator.${kind === "text" ? "text" : "highlight"}`).style.background = color || (kind === "text" ? "#172033" : "transparent");
+  $<HTMLDetailsElement>(`#notepad-${kind}-palette`)?.closest("details")?.removeAttribute("open");
+  scheduleNotepadSave();
+}
+$("#notepad-toolbar").addEventListener("click", event => {
+  const swatch = eventElement(event).closest<HTMLElement>("[data-note-colour]");
+  if (swatch) applyNotepadColour(swatch.dataset.noteColour as "text" | "highlight", swatch.dataset.color || "");
+  const clear = eventElement(event).closest<HTMLElement>("[data-note-clear-colour]");
+  if (clear) applyNotepadColour(clear.dataset.noteClearColour as "text" | "highlight", "");
+});
+$("#notepad-text-custom").addEventListener("input", event => applyNotepadColour("text", (event.target as HTMLInputElement).value));
+$("#notepad-highlight-custom").addEventListener("input", event => applyNotepadColour("highlight", (event.target as HTMLInputElement).value));
 $("#notepad-save-btn").addEventListener("click", saveNotepad);
 $("#notepad-editor").addEventListener("click", event => {
   const target = eventElement(event);
   selectNotepadCell(target.closest<HTMLTableCellElement>("td, th"));
-  const artifact = target.closest<HTMLElement>("[data-notepad-artifact]");
-  if (artifact) { event.preventDefault(); showView(artifact.dataset.notepadArtifact); }
+  const link = target.closest<HTMLAnchorElement>("a[href^='#']");
+  const artifact = link ? resolveNotepadArtifact(link.getAttribute("href")?.slice(1)) : null;
+  if (artifact) { event.preventDefault(); showView(artifact[1]); }
 });
-$("#notepad-editor").addEventListener("input", scheduleNotepadSave);
 window.addEventListener("beforeunload", event => {
-  if (!notepadDirty) return;
+  if (notepadDirty) saveNotepad(); else flushActiveEditors();
+  scheduleRepositoryRegistryDiff(true);
+  if (!repositoryDirtyProjects.size && !repositoryPendingSnapshots.size && !repositoryCommitQueues.size) return;
   event.preventDefault();
   event.returnValue = "";
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "hidden") return;
+  if (notepadDirty) saveNotepad(); else flushActiveEditors();
+  scheduleRepositoryRegistryDiff(true); void flushProjectRepository(activeWorkspaceId());
+});
+window.addEventListener("pagehide", () => {
+  if (notepadDirty) saveNotepad(); else flushActiveEditors();
+  scheduleRepositoryRegistryDiff(true); void flushProjectRepository(activeWorkspaceId());
 });
 $("#notepad-table-action").addEventListener("change", event => {
   const menu = event.target as HTMLSelectElement;
   if (menu.value) editNotepadTable(menu.value);
   menu.value = "";
 });
-$("#notepad-heading-btn").addEventListener("click", () => { $("#notepad-editor").focus(); document.execCommand("formatBlock", false, "h3"); saveNotepad(); });
-$("#notepad-font-size").addEventListener("change", event => {
-  const menu = event.target as HTMLSelectElement;
-  if (menu.value) {
-    $("#notepad-editor").focus();
-    document.execCommand("fontSize", false, menu.value);
-    normalizeNotepadFontSizes($("#notepad-editor"));
-    saveNotepad();
-  }
-  menu.value = "";
+$("#notepad-table-btn").addEventListener("click", () => { engineeringNotesEditor?.command("insertTable"); scheduleNotepadSave(); });
+$("#notepad-page-break-btn").addEventListener("click", () => { engineeringNotesEditor?.insertPageBreak(); scheduleNotepadSave(); });
+$("#notepad-raw-btn").addEventListener("click", () => { ($("#notepad-raw-form") as HTMLFormElement).reset(); $("#notepad-raw-dialog").showModal(); });
+$("#notepad-raw-form").addEventListener("submit", event => {
+  event.preventDefault(); const form = event.target as HTMLFormElement;
+  engineeringNotesEditor?.insertRawNote(String(new FormData(form).get("source") || ""));
+  $("#notepad-raw-dialog").close(); scheduleNotepadSave();
 });
-$("#notepad-math-btn").addEventListener("click", () => {
-  const expression = prompt("Enter a mathematical expression or engineering equation:");
-  if (expression) insertNotepadHtml(`<pre><code>${esc(expression)}</code></pre><p><br></p>`);
+$("#notepad-convert-raw-btn").addEventListener("click", () => {
+  try { engineeringNotesEditor?.convertRawNote(); scheduleNotepadSave(); }
+  catch (error) { setNotepadPersistenceStatus(error instanceof Error ? error.message : "Select a raw note first.", "error"); }
 });
-$("#notepad-table-btn").addEventListener("click", () => insertNotepadHtml("<table><thead><tr><th>Item</th><th>Value</th><th>Note</th></tr></thead><tbody><tr><td>Draft</td><td></td><td></td></tr><tr><td>Draft</td><td></td><td></td></tr></tbody></table><p><br></p>"));
-$("#notepad-link-btn").addEventListener("click", () => {
-  const artifact = prompt(`Link to artifact: ${notepadArtifacts.map(([label]) => label).join(", ")}`);
-  const match = resolveNotepadArtifact(artifact);
-  if (!match) return alert("Enter a valid artifact name.");
-  const [label, view] = match;
-  insertNotepadHtml(`<a href="#${view}" data-go="${view}" data-notepad-artifact="${view}">${esc(label)}</a>`);
+$("#notepad-link-btn").addEventListener("click", () => { ($("#notepad-link-form") as HTMLFormElement).reset(); $("#notepad-link-dialog").showModal(); });
+$("#notepad-link-form").addEventListener("submit", event => {
+  event.preventDefault(); const href = String(new FormData(event.target as HTMLFormElement).get("href") || "").trim();
+  try {
+    if (engineeringNotesEditor?.editor.state.selection.empty) engineeringNotesEditor.editor.chain().focus().insertContent({ type: "text", text: href, marks: [{ type: "link", attrs: { href } }] }).run();
+    else engineeringNotesEditor?.insertLink(href);
+    $("#notepad-link-dialog").close(); scheduleNotepadSave();
+  } catch (error) { setNotepadPersistenceStatus(error instanceof Error ? error.message : "The link is not permitted.", "error"); }
+});
+$("#notepad-artifact-btn").addEventListener("click", () => {
+  $<HTMLSelectElement>("#notepad-artifact-form [name=artifact]").innerHTML = notepadArtifacts.map(([label, view]) => `<option value="${esc(view)}">${esc(label)}</option>`).join("");
+  $("#notepad-artifact-dialog").showModal();
+});
+$("#notepad-artifact-form").addEventListener("submit", event => {
+  event.preventDefault(); const match = resolveNotepadArtifact(new FormData(event.target as HTMLFormElement).get("artifact"));
+  if (match) engineeringNotesEditor?.insertArtifact(match[0], match[1]);
+  $("#notepad-artifact-dialog").close(); scheduleNotepadSave();
+});
+$("#notepad-math-btn").addEventListener("click", () => { ($("#notepad-equation-form") as HTMLFormElement).reset(); $("#notepad-equation-dialog").showModal(); });
+$("#notepad-equation-form").addEventListener("submit", event => {
+  event.preventDefault(); const expression = String(new FormData(event.target as HTMLFormElement).get("expression") || "");
+  engineeringNotesEditor?.editor.chain().focus().insertContent({ type: "codeBlock", content: [{ type: "text", text: expression }] }).run();
+  $("#notepad-equation-dialog").close(); scheduleNotepadSave();
 });
 $("#notepad-figure-btn").addEventListener("click", () => $("#notepad-figure-input").click());
 $("#notepad-figure-input").addEventListener("change", event => {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    const caption = prompt("Figure caption:") || file.name;
-    insertNotepadHtml(`<figure><img src="${esc(String(reader.result))}" alt="${esc(caption)}"><figcaption>${esc(caption)}</figcaption></figure><p><br></p>`);
-    input.value = "";
-  };
-  reader.readAsDataURL(file);
+  const input = event.target as HTMLInputElement; pendingNoteFigureFile = input.files?.[0] || null;
+  if (!pendingNoteFigureFile) return;
+  const form = $("#notepad-figure-form") as HTMLFormElement; form.reset();
+  (form.elements.namedItem("caption") as HTMLInputElement).value = pendingNoteFigureFile.name;
+  $("#notepad-figure-name").textContent = pendingNoteFigureFile.name; $("#notepad-figure-dialog").showModal();
 });
+$("#notepad-figure-form").addEventListener("submit", async event => {
+  event.preventDefault(); if (!pendingNoteFigureFile) return;
+  const file = pendingNoteFigureFile; const caption = String(new FormData(event.target as HTMLFormElement).get("caption") || file.name);
+  try {
+    if (!/^image\/(?:png|jpe?g|gif|webp|avif)$/i.test(file.type)) throw new Error("Use a PNG, JPEG, GIF, WebP, or AVIF image.");
+    if (file.size > 25 * 1024 * 1024) throw new Error("Figures must be 25 MB or smaller.");
+    if (!projectRepository) throw new Error("Durable image storage is unavailable.");
+    persistState(); scheduleRepositoryRegistryDiff(true); await flushProjectRepository(activeWorkspaceId());
+    const asset = await projectRepository.putAsset({ projectId: activeWorkspaceId(), blob: file, name: file.name, mimeType: file.type, metadata: { caption } });
+    engineeringNotesEditor?.insertImage(asset.id, caption);
+    if (engineeringNotesEditor) {
+      const captionAt = engineeringNotesEditor.editor.state.selection.to;
+      engineeringNotesEditor.editor.commands.insertContentAt(captionAt, { type: "paragraph", content: [{ type: "text", text: caption, marks: [{ type: "italic" }] }] });
+    }
+    engineeringNotesEditor?.refreshAssets(); pendingNoteFigureFile = null; $<HTMLInputElement>("#notepad-figure-input").value = ""; scheduleNotepadSave(); $("#notepad-figure-dialog").close();
+  } catch (error) { setNotepadPersistenceStatus(error instanceof Error ? error.message : "The figure could not be stored.", "error"); }
+});
+$("#notepad-page-setup-btn").addEventListener("click", () => {
+  if (!engineeringNotesEditor) return; const setup = engineeringNotesEditor.getPageSetup(); const form = $("#notepad-page-setup-form") as HTMLFormElement;
+  const set = (name: string, value: string | number) => { (form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement).value = String(value); };
+  set("format", setup.format); set("orientation", setup.orientation); set("top", setup.marginsMm.top); set("right", setup.marginsMm.right); set("bottom", setup.marginsMm.bottom); set("left", setup.marginsMm.left);
+  const margins = Object.values(setup.marginsMm);
+  const preset = margins.every(value => Math.abs(value - 20) < .01) ? "normal" : margins.every(value => Math.abs(value - 12.7) < .01) ? "narrow" : margins.every(value => Math.abs(value - 25) < .01) ? "wide" : "custom";
+  set("marginPreset", preset);
+  set("header", setup.header.content?.[0]?.content?.[0]?.text || ""); set("footer", setup.footer.content?.[0]?.content?.[0]?.text || "");
+  (form.elements.namedItem("showPageNumbers") as HTMLInputElement).checked = setup.showPageNumbers; $("#notepad-page-setup-dialog").showModal();
+});
+$("#notepad-margin-preset").addEventListener("change", event => {
+  const value = (event.target as HTMLSelectElement).value;
+  const margin = value === "narrow" ? 12.7 : value === "wide" ? 25 : value === "normal" ? 20 : null;
+  if (margin === null) return;
+  const form = $("#notepad-page-setup-form") as HTMLFormElement;
+  for (const name of ["top", "right", "bottom", "left"]) (form.elements.namedItem(name) as HTMLInputElement).value = String(margin);
+});
+$("#notepad-page-setup-form").addEventListener("input", event => {
+  if (eventElement(event).matches("[name=top],[name=right],[name=bottom],[name=left]")) $<HTMLSelectElement>("#notepad-margin-preset").value = "custom";
+});
+$("#notepad-page-setup-form").addEventListener("submit", event => {
+  event.preventDefault(); if (!engineeringNotesEditor) return; const form = event.target as HTMLFormElement; const values = formValues(form);
+  const setup: NotePageSetup = {
+    format: values.format === "Letter" ? "Letter" : "A4", orientation: values.orientation === "landscape" ? "landscape" : "portrait",
+    marginsMm: { top: Number(values.top), right: Number(values.right), bottom: Number(values.bottom), left: Number(values.left) },
+    header: notePlainDocument(values.header), footer: notePlainDocument(values.footer), showPageNumbers: (form.elements.namedItem("showPageNumbers") as HTMLInputElement).checked,
+    zoom: engineeringNotesEditor.getPageSetup().zoom
+  };
+  engineeringNotesEditor.applyPageSetup(setup); state.notepad.pageSetup = engineeringNotesEditor.getPageSetup(); $("#notepad-page-setup-dialog").close(); scheduleNotepadSave();
+});
+$("#notepad-zoom").addEventListener("input", event => {
+  if (!engineeringNotesEditor) return; const zoom = Number((event.target as HTMLInputElement).value); $("#notepad-zoom-output").textContent = `${zoom}%`;
+  const setup = engineeringNotesEditor.getPageSetup(); setup.zoom = zoom / 100; engineeringNotesEditor.applyPageSetup(setup, false); state.notepad.pageSetup = setup; scheduleNotepadSave();
+});
+$("#notepad-page-list").addEventListener("click", event => {
+  const button = eventElement(event).closest<HTMLElement>("[data-note-page-target]"); if (!button) return;
+  const pages = $$<HTMLElement>(".note-page", $("#notepad-editor")); const page = pages.find(item => item.dataset.pageId === button.dataset.notePageTarget); page?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+$("#notepad-editor-scroll").addEventListener("scroll", () => {
+  const scroller = $("#notepad-editor-scroll"); const bounds = scroller.getBoundingClientRect(); const pages = $$<HTMLElement>(".note-page", scroller);
+  if (!pages.length) return; let current = 0; let distance = Infinity;
+  pages.forEach((page, index) => { const next = Math.abs(page.getBoundingClientRect().top - bounds.top - 12); if (next < distance) { distance = next; current = index; } });
+  $$(".notepad-page-link", $("#notepad-page-list")).forEach((item, index) => {
+    const active = index === current;
+    item.classList.toggle("active", active);
+    item.setAttribute("aria-current", active ? "page" : "false");
+  });
+  $("#notepad-current-page").textContent = `Page ${current + 1} of ${pages.length}`;
+});
+$("#notepad-print-btn").addEventListener("click", () => { saveNotepad(); window.print(); });
 $("#brainstorm-type").addEventListener("change", event => {
   state.notepad.brainstormType = (event.target as HTMLSelectElement).value;
   save();
@@ -4321,7 +5801,9 @@ $("#guide-checklist").addEventListener("change", event => {
 });
 
 // Portable project import and cross-tab workspace synchronization.
-$("#import-workspace-btn").addEventListener("click", openWorkspaceDirectory);
+$("#project-conflict-copy-btn").addEventListener("click", () => { void resolveProjectConflict(true); });
+$("#project-conflict-discard-btn").addEventListener("click", () => { void resolveProjectConflict(false); });
+$("#import-workspace-btn").addEventListener("click", () => { requestPersistentBrowserStorage(); void openWorkspaceDirectory(); });
 $("#workspace-file-input").addEventListener("change", async event => {
   const file = event.target.files[0]; if (!file) return;
   try {
@@ -4332,7 +5814,7 @@ $("#workspace-file-input").addEventListener("change", async event => {
       project.id = undefined; project.name = identity.name; project.description = identity.description; project.owner = identity.owner; project.status = identity.status; project.templateId = "import";
       delete input.dataset.pendingIdentity;
     }
-    openProject(project);
+    await importPortableProject(project);
   }
   catch (error) { alert(error.message); }
   finally { event.target.value = ""; delete (event.target as HTMLInputElement).dataset.pendingIdentity; }
@@ -4345,14 +5827,14 @@ $("#version-history-list").addEventListener("click", event => {
   const duplicateId = target.closest<HTMLElement>("[data-duplicate-checkpoint]")?.dataset.duplicateCheckpoint;
   if (duplicateId) {
     const checkpoint = workspace.checkpoints.find(item => item.id === duplicateId);
-    if (checkpoint) createWorkspace(`${workspace.name} · ${checkpoint.title}`, checkpoint.data, null, { description: workspace.description, owner: workspace.owner, status: "Planning", templateId: workspace.templateId });
+    if (checkpoint) void duplicateProject(workspace, `· ${checkpoint.title}`, checkpoint.data);
     $("#version-history-dialog").close();
     return;
   }
   const exportId = target.closest<HTMLElement>("[data-export-checkpoint]")?.dataset.exportCheckpoint;
   if (exportId) {
     const checkpoint = workspace.checkpoints.find(item => item.id === exportId);
-    if (checkpoint) downloadProject({ ...workspace, id: `${workspace.id}-${checkpoint.id}`, name: `${workspace.name} · ${checkpoint.title}`, checkpoints: [], data: checkpoint.data }, projectFileName(`${workspace.name}-${checkpoint.title}`));
+    if (checkpoint) void downloadProject({ ...workspace, id: `${workspace.id}-${checkpoint.id}`, name: `${workspace.name} · ${checkpoint.title}`, checkpoints: [], data: checkpoint.data }, projectFileName(`${workspace.name}-${checkpoint.title}`), workspace.id);
     return;
   }
   const deleteId = target.closest<HTMLElement>("[data-delete-checkpoint]")?.dataset.deleteCheckpoint;
@@ -4372,6 +5854,7 @@ $("#archives-list").addEventListener("click", event => {
 });
 window.addEventListener("storage", event => {
   if (event.key !== WORKSPACES_KEY) return;
+  if (repositoryHydrated) return;
   refreshWorkspaceRegistry();
   if (!workspaceRegistry.workspaces.some(workspace => workspace.id === activeWorkspaceId())) {
     const next = tabWorkspaces()[0] || workspaceRegistry.workspaces[0];
@@ -4380,6 +5863,11 @@ window.addEventListener("storage", event => {
     state = migrateWorkspace(structuredClone(activeWorkspace().data));
     renderAll();
   } else renderWorkspaceControls();
+});
+window.addEventListener("online", () => {
+  serverSyncReady = true; serverSyncPaused.clear();
+  for (const id of pendingServerDeletes.keys()) queueServerProjectDelete(id);
+  for (const payload of allRepositoryPayloads()) queueServerProjectSync(payload);
 });
 
 // Delegated feature actions. Data attributes keep rendered rows independent
@@ -4934,7 +6422,7 @@ $("#architecture-diagram-form").addEventListener("submit", event => {
       const diagram = state.architecture.diagrams.find(item => item.id === data.id);
       if (!diagram) throw new Error("The diagram no longer exists.");
       if (state.architecture.diagrams.some(item => item.id !== diagram.id && sameIdentifier(item.name, name))) throw new Error(`Diagram name "${name}" already exists.`);
-      diagram.name = name; diagram.nameRichText = sanitizeDiagramRichText(name); diagram.type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES); diagram.source = serializeArchitectureDsl(diagram);
+      diagram.name = name; diagram.nameRichText = sanitizeDiagramRichText(name); diagram.type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES); diagram.source = serializeArchitectureDsl(diagram, { includeMetadata: false });
     } else {
       const type = requireEnum(data.type, "Diagram type", DIAGRAM_TYPES);
       const diagram = createDiagramTemplate(type, uniqueDiagramName(state.architecture.diagrams, name));
@@ -4962,7 +6450,7 @@ $("#architecture-diagram-list").addEventListener("click", event => {
     copy.elements.forEach(element => { const previous = element.id; element.id = copiedIds.get(previous); if (element.parentId) element.parentId = copiedIds.get(element.parentId) || ""; });
     copy.groups = (copy.groups || []).map(group => ({ ...group, id: `group_${crypto.randomUUID().slice(0, 8)}`, memberIds: group.memberIds.map(id => copiedIds.get(id)).filter(Boolean) }));
     copy.relationships.forEach(rel => { rel.source = copiedIds.get(rel.source) || rel.source; rel.target = copiedIds.get(rel.target) || rel.target; });
-    copy.relationships.forEach(rel => rel.id = `rel_${crypto.randomUUID().slice(0, 8)}`); copy.modelElementIds = copy.elements.map(element => element.id); copy.source = serializeArchitectureDsl(copy);
+    copy.relationships.forEach(rel => rel.id = `rel_${crypto.randomUUID().slice(0, 8)}`); copy.modelElementIds = copy.elements.map(element => element.id); copy.source = serializeArchitectureDsl(copy, { includeMetadata: false });
     state.architecture.diagrams.push(copy); state.architecture.activeDiagramId = copy.id; saveArchitectureWorkspace(); renderArchitecture(); renderDiagramManager(); return;
   }
   const primaryId = target.dataset.primaryDiagram;
@@ -5060,6 +6548,7 @@ $("#architecture-format-toolbar").addEventListener("click", event => {
   const button = eventElement(event).closest<HTMLButtonElement>("button"); if (!button) return;
   if (button.dataset.align) mutateArchitecture(diagram => alignDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.align));
   if (button.dataset.distribute) mutateArchitecture(diagram => distributeDiagramElements(diagram, selectedArchitectureElementIds(diagram), button.dataset.distribute));
+  if (button.dataset.order) mutateArchitecture(diagram => orderDiagramSelection(diagram, [...architectureSelectedIds], button.dataset.order as any));
 });
 document.addEventListener("selectionchange", () => { const selection = window.getSelection(); if (!selection?.rangeCount) return; const range = selection.getRangeAt(0); const node = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer as Element : range.commonAncestorContainer.parentElement; const editor = node?.closest<HTMLElement>(".diagram-rich-field"); if (editor) { architectureRichTextSession = { fieldId: editor.id, range: range.cloneRange(), originalHtml: architectureRichTextSession?.fieldId === editor.id ? architectureRichTextSession.originalHtml : editor.innerHTML, historyRemembered: architectureRichTextSession?.fieldId === editor.id && architectureRichTextSession.historyRemembered }; syncArchitectureRichToolbar(editor, range); } });
 $("#architecture-connector-kind").addEventListener("change", event => { architectureConnectorKind = (event.target as HTMLSelectElement).value; });
@@ -5075,35 +6564,55 @@ $("#architecture-palette").addEventListener("click", event => {
 });
 $("#architecture-stage").addEventListener("pointerdown", event => {
   if ((event as PointerEvent).button !== 0) return;
+  if (eventElement(event).closest(".rich-text-editor,[contenteditable='true']")) return;
   const stage = $("#architecture-stage") as HTMLElement;
+  stage.focus({ preventScroll: true });
   const connectionHandle = eventElement(event).closest<SVGElement>(".connection-handle");
   const resizeHandle = eventElement(event).closest<SVGElement>(".selection-handle[data-resize-handle],.resize-boundary-handle[data-resize-handle]");
   const endpointHandle = eventElement(event).closest<SVGElement>(".edge-endpoint-handle");
   const waypointHandle = eventElement(event).closest<SVGElement>(".edge-waypoint-handle");
+  const labelHandle = eventElement(event).closest<SVGElement>(".edge-label-handle");
   const svg = stage.querySelector("svg");
   const viewBox = svg?.viewBox.baseVal;
   const viewport = viewBox ? { minX: viewBox.x, minY: viewBox.y, width: viewBox.width, height: viewBox.height } : { minX: 0, minY: 0, width: 960, height: 640 };
   if (resizeHandle?.dataset.elementId && resizeHandle.dataset.resizeHandle) {
     const element = activeArchitectureDiagram().elements.find(item => item.id === resizeHandle.dataset.elementId);
     const layer = element && activeArchitectureDiagram().layers.find(item => item.id === element.layerId);
-    if (!element || layer?.locked) return;
-    event.preventDefault(); event.stopPropagation();
+    if (!element || layer?.locked || architectureElementTreeHasLockedLayer(element.id) || architectureElementHasLockedAncestor(element)) {
+      announceArchitectureKeyboardStatus("The selected shape tree includes a locked layer and cannot resize.");
+      return;
+    }
+    event.preventDefault(); event.stopPropagation(); architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
     architectureResize = { id: element.id, pointerId: (event as PointerEvent).pointerId, handle: resizeHandle.dataset.resizeHandle, start: architectureClientPoint((event as PointerEvent).clientX, (event as PointerEvent).clientY), original: { x: element.view.x, y: element.view.y, width: element.view.width, height: element.view.height }, moved: false, remembered: false, viewport };
     stage.classList.add("is-resizing");
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
     return;
   }
   if (waypointHandle?.dataset.relationshipId && waypointHandle.dataset.waypointIndex !== undefined) {
+    const relationship = activeArchitectureDiagram().relationships.find(item => item.id === waypointHandle.dataset.relationshipId);
+    const locked = activeArchitectureDiagram().layers.find(layer => layer.id === relationship?.layerId)?.locked;
+    if (!relationship || locked) { announceArchitectureKeyboardStatus("Connector is on a locked layer and cannot move."); return; }
     event.preventDefault(); event.stopPropagation(); rememberArchitecture();
+    setArchitectureElementSelection([`edge:${relationship.id}`], `edge:${relationship.id}`);
+    architectureActiveHandle = { type: "waypoint", index: Number(waypointHandle.dataset.waypointIndex) };
+    architectureActiveHandleRelationshipId = relationship.id;
     architectureWaypointDrag = { pointerId: (event as PointerEvent).pointerId, relationshipId: waypointHandle.dataset.relationshipId, index: Number(waypointHandle.dataset.waypointIndex), moved: false };
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {} return;
+  }
+  if (labelHandle?.dataset.relationshipId) {
+    event.preventDefault(); event.stopPropagation();
+    setArchitectureElementSelection([`edge:${labelHandle.dataset.relationshipId}`], `edge:${labelHandle.dataset.relationshipId}`);
+    architectureActiveHandle = { type: "label" }; architectureActiveHandleRelationshipId = labelHandle.dataset.relationshipId; syncArchitectureKeyboardHandles(stage);
+    announceArchitectureKeyboardStatus("Label position selected. Use arrow keys to move it.");
+    return;
   }
   if (connectionHandle?.dataset.elementId && connectionHandle.dataset.side) {
     const element = activeArchitectureDiagram().elements.find(item => item.id === connectionHandle.dataset.elementId);
     if (!element) return;
     event.preventDefault(); event.stopPropagation();
     architectureSelectedId = element.id;
-    const fixedOffset = Number(connectionHandle.dataset.offset) || 0.5;
+    const fixedOffset = Number(connectionHandle.dataset.offset ?? 0.5);
+    architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
     architectureConnection = { pointerId: (event as PointerEvent).pointerId, relationshipId: "", endpoint: "target", fixedElementId: element.id, fixedSide: connectionHandle.dataset.side, fixedOffset, point: architectureAnchorPoint(element, connectionHandle.dataset.side, fixedOffset), targetId: "", targetSide: "", targetOffset: 0.5, moved: false, frame: 0, viewport };
     stage.classList.add("is-connecting");
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
@@ -5113,6 +6622,7 @@ $("#architecture-stage").addEventListener("pointerdown", event => {
   if (endpointHandle?.dataset.relationshipId && endpointHandle.dataset.endpoint) {
     const relationship = activeArchitectureDiagram().relationships.find(item => item.id === endpointHandle.dataset.relationshipId);
     if (!relationship) return;
+    if (activeArchitectureDiagram().layers.find(layer => layer.id === relationship.layerId)?.locked) { announceArchitectureKeyboardStatus("Connector is on a locked layer and cannot move."); return; }
     const endpoint = endpointHandle.dataset.endpoint as "source" | "target";
     const fixedElementId = endpoint === "source" ? relationship.target : relationship.source;
     const draggedElementId = endpoint === "source" ? relationship.source : relationship.target;
@@ -5124,16 +6634,27 @@ $("#architecture-stage").addEventListener("pointerdown", event => {
     const fixedSide = relationship.route?.[fixedRouteKey] || architectureSideToward(fixedElement, { x: draggedElement.view.x + draggedElement.view.width / 2, y: draggedElement.view.y + draggedElement.view.height / 2 });
     const draggedSide = relationship.route?.[draggedRouteKey] || architectureSideToward(draggedElement, { x: fixedElement.view.x + fixedElement.view.width / 2, y: fixedElement.view.y + fixedElement.view.height / 2 });
     event.preventDefault(); event.stopPropagation();
+    setArchitectureElementSelection([`edge:${relationship.id}`], `edge:${relationship.id}`);
+    architectureActiveHandle = { type: endpoint };
+    architectureActiveHandleRelationshipId = relationship.id;
     const fixedAnchor = relationship.route?.[endpoint === "source" ? "targetAnchor" : "sourceAnchor"];
-    architectureConnection = { pointerId: (event as PointerEvent).pointerId, relationshipId: relationship.id, endpoint, fixedElementId, fixedSide, fixedOffset: fixedAnchor?.offset || 0.5, point: architectureAnchorPoint(draggedElement, draggedSide), targetId: "", targetSide: "", targetOffset: 0.5, moved: false, frame: 0, viewport };
+    architectureConnection = { pointerId: (event as PointerEvent).pointerId, relationshipId: relationship.id, endpoint, fixedElementId, fixedSide, fixedOffset: fixedAnchor?.offset ?? 0.5, point: architectureAnchorPoint(draggedElement, draggedSide), targetId: "", targetSide: "", targetOffset: 0.5, moved: false, frame: 0, viewport };
     stage.classList.add("is-connecting");
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
     renderArchitectureCanvas();
     return;
   }
   const node = eventElement(event).closest<HTMLElement>(".uml-node");
-  if (!node && eventElement(event).closest(".uml-edge")) return;
+  const edge = eventElement(event).closest<HTMLElement>(".uml-edge");
+  if (!node && edge?.dataset.id) {
+    const now = Date.now(); const token = `edge:${edge.dataset.id}`;
+    const doubleActivation = architectureLastCanvasActivation.token === token && now - architectureLastCanvasActivation.at < 450;
+    architectureLastCanvasActivation = { token, at: now };
+    if (doubleActivation) { event.preventDefault(); event.stopPropagation(); setArchitectureElementSelection([token], token); architectureSuppressClick = true; renderArchitecture(); }
+    return;
+  }
   if (!node?.dataset.id) {
+    architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
     const point = architectureClientPoint((event as PointerEvent).clientX, (event as PointerEvent).clientY);
     architectureMarquee = { pointerId: (event as PointerEvent).pointerId, start: point, current: point, additive: (event as PointerEvent).shiftKey || (event as PointerEvent).metaKey || (event as PointerEvent).ctrlKey, moved: false };
     try { stage.setPointerCapture?.((event as PointerEvent).pointerId); } catch {}
@@ -5141,13 +6662,30 @@ $("#architecture-stage").addEventListener("pointerdown", event => {
   }
   const element = activeArchitectureDiagram().elements.find(item => item.id === node.dataset.id);
   if (!element) return;
-  const layer = activeArchitectureDiagram().layers.find(item => item.id === element.layerId); if (layer?.locked) return;
-  event.preventDefault();
+  const now = Date.now(); const activationToken = `node:${element.id}`;
+  const doubleActivation = architectureLastCanvasActivation.token === activationToken && now - architectureLastCanvasActivation.at < 450;
+  architectureLastCanvasActivation = { token: activationToken, at: now };
+  if (doubleActivation) {
+    event.preventDefault(); event.stopPropagation(); architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
+    setArchitectureElementSelection([element.id], element.id); architectureSuppressClick = true; architectureSelectionHandledByPointer = false; architecturePointerSelectionWasGroup = false;
+    renderArchitecture(); return;
+  }
+  const layer = activeArchitectureDiagram().layers.find(item => item.id === element.layerId); if (layer?.locked || architectureElementHasLockedAncestor(element)) {
+    announceArchitectureKeyboardStatus("The selected shape or one of its parents is locked and cannot move.");
+    return;
+  }
+  event.preventDefault(); architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
   const unitBeforePointer = architectureContainerGroupIds(element);
   architecturePointerSelectionWasGroup = unitBeforePointer.length > 1 && selectedArchitectureElementIds().length === unitBeforePointer.length && unitBeforePointer.every(id => architectureSelectedIds.has(id));
   selectArchitectureElement(element, (event as PointerEvent).shiftKey || (event as PointerEvent).metaKey || (event as PointerEvent).ctrlKey, false);
   architectureSelectionHandledByPointer = true;
   const movingIds = [...new Set(selectedArchitectureElementIds().flatMap(id => groupedElementIds(activeArchitectureDiagram(), id)).flatMap(id => [id, ...architectureDescendantIds(id)]))];
+  const lockedMember = activeArchitectureDiagram().elements.find(item => movingIds.includes(item.id) && (activeArchitectureDiagram().layers.find(layer => layer.id === item.layerId)?.locked || architectureElementHasLockedAncestor(item)));
+  if (lockedMember) {
+    announceArchitectureKeyboardStatus("The selected shape tree includes a locked layer and cannot move.");
+    renderArchitecture();
+    return;
+  }
   const positions = Object.fromEntries(activeArchitectureDiagram().elements.filter(item => movingIds.includes(item.id)).map(item => [item.id, { x: item.view.x, y: item.view.y }]));
   architectureDrag = { id: element.id, pointerId: (event as PointerEvent).pointerId, startX: (event as PointerEvent).clientX, startY: (event as PointerEvent).clientY, latestX: (event as PointerEvent).clientX, latestY: (event as PointerEvent).clientY, x: element.view.x, y: element.view.y, originalParentId: element.parentId || "", positions, moved: false, remembered: false, bypassSnap: (event as PointerEvent).altKey, frame: 0, viewport };
   stage.classList.add("is-dragging");
@@ -5162,24 +6700,26 @@ $("#architecture-stage").addEventListener("click", event => {
     event.preventDefault();
     return;
   }
+  if (eventElement(event).closest(".edge-endpoint-handle,.edge-waypoint-handle,.edge-label-handle")) {
+    event.preventDefault(); event.stopPropagation(); syncArchitectureKeyboardHandles();
+    return;
+  }
   const edge = eventElement(event).closest<HTMLElement>(".uml-edge");
   const node = eventElement(event).closest<HTMLElement>(".uml-node");
-  if (edge?.dataset.id && simulationPlayback.mode === "awaiting-choice" && simulationPlayback.eligibleBranchIds.includes(edge.dataset.id)) {
-    simulationPlayback.selectedBranchId = edge.dataset.id;
-    simulationPlayback.message = "Branch selected. Press Run or Step to execute it.";
-    renderArchitecture();
-    renderDetachedArchitecture();
+  if (edge?.dataset.id && selectSimulationCanvasBranch({ relationshipId: edge.dataset.id })) {
     event.preventDefault();
     return;
   }
-  if (edge?.dataset.id) toggleArchitectureRelationshipSelection(edge.dataset.id, (event as MouseEvent).shiftKey || (event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey);
+  if (node?.dataset.id && selectSimulationCanvasBranch({ elementId: node.dataset.id })) { event.preventDefault(); return; }
+  if (edge?.dataset.id) { architectureActiveHandle = null; architectureActiveHandleRelationshipId = ""; toggleArchitectureRelationshipSelection(edge.dataset.id, (event as MouseEvent).shiftKey || (event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey); }
   else if (node?.dataset.id) {
+    architectureActiveHandle = null; architectureActiveHandleRelationshipId = "";
     const element = activeArchitectureDiagram().elements.find(item => item.id === node.dataset.id);
     if (!architectureSelectionHandledByPointer && element) selectArchitectureElement(element, (event as MouseEvent).shiftKey || (event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey);
     else if (architecturePointerSelectionWasGroup && element) selectArchitectureElement(element, false, true);
     architectureSelectionHandledByPointer = false;
     architecturePointerSelectionWasGroup = false;
-  } else setArchitectureElementSelection([]);
+  } else { architectureActiveHandle = null; architectureActiveHandleRelationshipId = ""; setArchitectureElementSelection([]); }
   renderArchitecture();
 });
 function openArchitectureRichTextEditor(target: HTMLElement, clientX: number, clientY: number) {
@@ -5208,7 +6748,22 @@ function openArchitectureRichTextEditor(target: HTMLElement, clientX: number, cl
 }
 $("#architecture-stage").addEventListener("dblclick", event => {
   const target = eventElement(event).closest<HTMLElement>(".uml-node,.uml-edge"); if (!target) return;
-  event.preventDefault(); openArchitectureRichTextEditor(target, (event as MouseEvent).clientX, (event as MouseEvent).clientY);
+  event.preventDefault(); event.stopPropagation();
+  const diagram = activeArchitectureDiagram();
+  if (target.classList.contains("uml-edge") && target.dataset.id) {
+    if (selectSimulationCanvasBranch({ relationshipId: target.dataset.id })) return;
+    setArchitectureElementSelection([`edge:${target.dataset.id}`], `edge:${target.dataset.id}`);
+    renderArchitecture();
+    return;
+  }
+  const element = target.dataset.id ? diagram.elements.find(item => item.id === target.dataset.id) : null;
+  if (!element) return;
+  if (selectSimulationCanvasBranch({ elementId: element.id })) return;
+  const grouped = architectureContainerGroupIds(element, diagram);
+  const wasIndividual = selectedArchitectureElementIds(diagram).length === 1 && architectureSelectedIds.has(element.id);
+  setArchitectureElementSelection([element.id], element.id);
+  renderArchitecture();
+  if (grouped.length === 1 && wasIndividual) openArchitectureRichTextEditor(target, (event as MouseEvent).clientX, (event as MouseEvent).clientY);
 });
 $("#architecture-stage").addEventListener("pointermove", event => {
   if (architectureDrag || architectureResize || architectureConnection || architectureMarquee) return;
@@ -5488,7 +7043,7 @@ $("#architecture-convert-plantuml-btn").addEventListener("click", () => {
   const candidate = structuredClone(current);
   candidate.sourceFormat = "plantuml-asasbits-v1";
   try {
-    const source = serializeArchitectureDsl(candidate);
+    const source = serializeArchitectureDsl(candidate, { includeMetadata: false });
     const converted = parseArchitectureDsl(source, current);
     rememberArchitecture();
     converted.source = source;
@@ -5758,11 +7313,9 @@ $("#architecture-validation").addEventListener("click", () => {
 });
 $("#architecture-detached-stage").addEventListener("click", event => {
   const edge = eventElement(event).closest<HTMLElement>(".uml-edge");
-  if (!edge?.dataset.id || simulationPlayback.mode !== "awaiting-choice" || !simulationPlayback.eligibleBranchIds.includes(edge.dataset.id)) return;
-  simulationPlayback.selectedBranchId = edge.dataset.id;
-  simulationPlayback.message = "Branch selected. Press Run or Step to execute it.";
-  renderArchitecture();
-  renderDetachedArchitecture();
+  const node = eventElement(event).closest<HTMLElement>(".uml-node");
+  if (edge?.dataset.id) selectSimulationCanvasBranch({ relationshipId: edge.dataset.id });
+  else if (node?.dataset.id) selectSimulationCanvasBranch({ elementId: node.dataset.id });
 });
 
 // Portable project export.
@@ -5777,9 +7330,13 @@ $("#export-btn").addEventListener("click", async () => {
 });
 
 // Bootstrap after every feature has registered its renderer and events.
-validateFeatureRegistry();
-setNavigationCollapsed(localStorage.getItem(NAV_COLLAPSED_KEY) === "true", false);
-renderNavigation();
-renderAll();
-showView(requestedView(), "replace");
-void hydrateRegistryFromServer();
+async function bootstrapApplication() {
+  validateFeatureRegistry();
+  const main = $("main") as HTMLElement & { inert: boolean }; main.inert = true;
+  setNavigationCollapsed(localStorage.getItem(NAV_COLLAPSED_KEY) === "true", false);
+  await initializeProjectRepository();
+  await hydrateRegistryFromServer();
+  renderNavigation(); renderAll(); showView(requestedView(), "replace");
+  main.inert = false;
+}
+void bootstrapApplication();

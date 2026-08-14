@@ -19,6 +19,18 @@ export async function buildApp() {
     for (const log of result.logs) console.error(log);
     throw new Error("Unable to build the AsasBits Studio browser application.");
   }
+
+  // The classic-script build intentionally exposes the app's local debugging
+  // surface, but ProseMirror also emits a top-level `dispatchEvent` helper.
+  // Rename that private helper so it cannot replace Window.dispatchEvent.
+  const artifactPath = `${appDirectory}/${browserArtifact}`;
+  const artifact = await Bun.file(artifactPath).text();
+  const dispatchIsolated = artifact
+    .replace("function dispatchEvent(view, event) {", "function prosemirrorDispatchEvent(view, event) {")
+    .replace("return dispatchEvent(this, event);", "return prosemirrorDispatchEvent(this, event);");
+  if (dispatchIsolated === artifact) throw new Error("Unable to isolate the ProseMirror dispatch helper in the browser artifact.");
+  const isolated = dispatchIsolated.replace(/[ \t]+$/gm, "");
+  await Bun.write(artifactPath, isolated);
 }
 
 if (import.meta.main) {

@@ -19,6 +19,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="notes.css" />
   </head>
   <body>
     <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-controls="app-sidebar" aria-expanded="false" aria-label="Open navigation">☰</button>
@@ -43,6 +44,7 @@
           <p id="page-purpose">Understand project readiness and continue the most important engineering work.</p>
         </div>
         <div class="topbar-actions">
+          <span class="project-save-status" id="project-save-status" role="status" aria-live="polite">Saved locally</span>
           <select class="workspace-select" id="workspace-select" title="Switch workspace"></select>
           <div class="app-menus" role="menubar" aria-label="Application commands">
             <div class="workspace-menu-wrap">
@@ -140,52 +142,46 @@
 
       <section class="view" id="notepad-view">
         <div class="catalog-intro">
-          <div><p class="eyebrow">Engineering notes</p><h2>Live capture</h2><p>Record design reasoning, calculations, figures, links, and stakeholder input before promoting mature findings into controlled analyses.</p></div>
-          <div class="notepad-actions"><span class="notepad-save-status" id="notepad-save-status" role="status"></span><div class="toolbar-actions"><button class="button secondary" id="notepad-save-btn">Save now</button><button class="button primary" id="notepad-add-brainstorm-row-btn">Add brainstorm row</button></div></div>
+          <div><p class="eyebrow">Engineering notes</p><h2>Document editor</h2><p>Create paginated engineering records, preserve raw observations, and promote mature findings into controlled analyses.</p></div>
+          <div class="notepad-actions"><span class="notepad-save-status" id="notepad-save-status" role="status" aria-live="polite"></span><div class="toolbar-actions"><button class="button secondary" id="notepad-print-btn" type="button">Print / PDF</button><button class="button secondary" id="notepad-page-setup-btn" type="button">Page setup</button><button class="button secondary" id="notepad-save-btn" type="button">Save now</button><button class="button primary" id="notepad-add-brainstorm-row-btn" type="button">Add brainstorm row</button></div></div>
         </div>
-        <section class="card notepad-card">
-          <div class="notepad-toolbar" id="notepad-toolbar">
-            <button type="button" data-command="bold">Bold</button>
-            <button type="button" data-command="italic">Italic</button>
-            <button type="button" data-command="insertUnorderedList">List</button>
-            <button type="button" data-command="insertOrderedList">Numbered</button>
-            <button type="button" data-command="undo">Undo</button>
-            <button type="button" data-command="redo">Redo</button>
-            <button type="button" id="notepad-heading-btn">Heading</button>
-            <label class="notepad-font-size">
-              <span>Text size</span>
-              <select id="notepad-font-size" aria-label="Engineering note text size">
-                <option value="">Text size...</option>
-                <option value="5">Large</option>
-                <option value="7">Extra large</option>
-              </select>
-            </label>
-            <button type="button" id="notepad-math-btn">Insert equation</button>
-            <button type="button" id="notepad-table-btn">Insert table</button>
-            <button type="button" id="notepad-link-btn">Link artifact</button>
-            <button type="button" id="notepad-figure-btn">Insert figure</button>
+        <section class="notepad-workspace" aria-label="Engineering document workspace">
+          <div class="notepad-toolbar" id="notepad-toolbar" role="toolbar" aria-label="Document formatting">
+            <div class="note-tool-group" role="group" aria-label="History"><button type="button" data-note-command="undo" title="Undo (Ctrl/Command Z)" aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z">↶</button><button type="button" data-note-command="redo" title="Redo (Ctrl/Command Shift Z)" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z">↷</button></div>
+            <div class="note-tool-group note-tool-selects" role="group" aria-label="Text style">
+              <label><span>Style</span><select id="notepad-style" aria-label="Paragraph style"><option value="paragraph">Body</option><option value="1">Title</option><option value="2">Heading 1</option><option value="3">Heading 2</option></select></label>
+              <label><span>Font</span><select id="notepad-font-family" aria-label="Font family"><option>Manrope</option><option>Arial</option><option>Georgia</option><option value="DM Mono">DM Mono</option></select></label>
+              <label class="notepad-font-size"><span>Text size</span><select id="notepad-font-size" aria-label="Text size"><option value="9">9 pt</option><option value="10">10 pt</option><option value="11" selected>11 pt</option><option value="12">12 pt</option><option value="14">14 pt</option><option value="18">18 pt</option><option value="24">24 pt</option><option value="32">32 pt</option></select></label>
+            </div>
+            <div class="note-tool-group" role="group" aria-label="Text formatting"><button type="button" data-note-command="bold" data-command="bold" title="Bold" aria-label="Bold" aria-keyshortcuts="Control+B Meta+B"><strong aria-hidden="true">B</strong></button><button type="button" data-note-command="italic" data-command="italic" title="Italic" aria-label="Italic" aria-keyshortcuts="Control+I Meta+I"><em aria-hidden="true">I</em></button><button type="button" data-note-command="underline" title="Underline" aria-label="Underline" aria-keyshortcuts="Control+U Meta+U"><u aria-hidden="true">U</u></button><button type="button" data-note-command="strike" title="Strike-through" aria-label="Strike-through"><s aria-hidden="true">S</s></button><button type="button" data-note-command="clear" title="Clear formatting" aria-label="Clear formatting">Tx</button></div>
+            <div class="note-tool-group note-colour-tools" role="group" aria-label="Colours">
+              <details class="note-palette"><summary title="Text colour" aria-label="Text colour palette" aria-controls="notepad-text-palette-popover"><span class="note-colour-indicator text" aria-hidden="true"></span><span aria-hidden="true">A</span></summary><div class="note-palette-popover" id="notepad-text-palette-popover"><strong>Text colour</strong><div id="notepad-text-palette" class="note-swatch-grid"></div><label><span>Custom</span><input type="color" id="notepad-text-custom" value="#172033" /></label><button type="button" data-note-clear-colour="text">Automatic</button></div></details>
+              <details class="note-palette"><summary title="Highlight colour" aria-label="Highlight colour palette" aria-controls="notepad-highlight-palette-popover"><span class="note-colour-indicator highlight" aria-hidden="true"></span><span aria-hidden="true">▰</span></summary><div class="note-palette-popover" id="notepad-highlight-palette-popover"><strong>Highlight</strong><div id="notepad-highlight-palette" class="note-swatch-grid"></div><label><span>Custom</span><input type="color" id="notepad-highlight-custom" value="#FEF3C7" /></label><button type="button" data-note-clear-colour="highlight">No highlight</button></div></details>
+            </div>
+            <div class="note-tool-group" role="group" aria-label="Alignment"><button type="button" data-note-command="align" data-value="left" title="Align left" aria-label="Align left">≡</button><button type="button" data-note-command="align" data-value="center" title="Align centre" aria-label="Align centre">≣</button><button type="button" data-note-command="align" data-value="right" title="Align right" aria-label="Align right">≡</button><button type="button" data-note-command="align" data-value="justify" title="Justify" aria-label="Justify">☷</button></div>
+            <div class="note-tool-group" role="group" aria-label="Paragraph"><button type="button" data-note-command="bulletList" data-command="insertUnorderedList" title="Bulleted list">• List</button><button type="button" data-note-command="orderedList" data-command="insertOrderedList" title="Numbered list">1. List</button><button type="button" data-note-command="indent" data-value="-1" title="Decrease indent" aria-label="Decrease indent">←</button><button type="button" data-note-command="indent" data-value="1" title="Increase indent" aria-label="Increase indent">→</button><label><span>Line spacing</span><select id="notepad-line-height" aria-label="Line spacing"><option value="1">1.0</option><option value="1.15" selected>1.15</option><option value="1.5">1.5</option><option value="2">2.0</option></select></label></div>
+            <div class="note-tool-group" role="group" aria-label="Insert"><button type="button" id="notepad-raw-btn">Raw note</button><button type="button" id="notepad-convert-raw-btn" title="Convert the selected raw note to normal text">Promote</button><button type="button" id="notepad-table-btn">Table</button><button type="button" id="notepad-link-btn">Link</button><button type="button" id="notepad-artifact-btn">Artifact</button><button type="button" id="notepad-figure-btn">Figure</button><button type="button" id="notepad-math-btn">Equation</button><button type="button" data-note-command="horizontalRule">Rule</button><button type="button" id="notepad-page-break-btn">Page break</button></div>
           </div>
           <div class="notepad-table-toolbar" id="notepad-table-toolbar">
-            <span id="notepad-table-status">Select a table cell to edit its structure</span>
+            <span id="notepad-table-status" role="status" aria-live="polite">Place the cursor in a table to edit its structure</span>
             <label class="notepad-table-menu">
-              <select id="notepad-table-action" aria-label="Table structure action" disabled>
+              <select id="notepad-table-action" aria-label="Table structure action">
                 <option value="">Table options...</option>
                 <optgroup label="Insert">
-                  <option value="row-above">Insert row above</option>
-                  <option value="row-below">Insert row below</option>
-                  <option value="column-left">Insert column to the left</option>
-                  <option value="column-right">Insert column to the right</option>
+                  <option value="row-below">Insert row below</option><option value="column-right">Insert column right</option>
                 </optgroup>
                 <optgroup label="Remove">
-                  <option value="delete-row">Remove selected row</option>
-                  <option value="delete-column">Remove selected column</option>
-                  <option value="delete-table">Remove entire table</option>
+                  <option value="delete-row">Remove row</option><option value="delete-column">Remove column</option><option value="delete-table">Remove table</option>
                 </optgroup>
               </select>
             </label>
           </div>
-          <div class="notepad-editor" id="notepad-editor" contenteditable="true" aria-label="Rich engineering notes"></div>
-          <input type="file" id="notepad-figure-input" accept="image/*" hidden />
+          <div class="notepad-document-layout">
+            <aside class="notepad-page-rail" aria-label="Document pages"><div class="page-rail-heading"><strong>Pages</strong><span id="notepad-page-total">1</span></div><nav id="notepad-page-list"></nav></aside>
+            <div class="notepad-editor-scroll" id="notepad-editor-scroll"><div class="notepad-editor" id="notepad-editor" aria-label="Rich engineering notes"></div></div>
+          </div>
+          <footer class="notepad-statusbar"><span id="notepad-current-page" aria-live="polite">Page 1 of 1</span><span id="notepad-word-count">0 words</span><label><span>Zoom</span><input id="notepad-zoom" type="range" min="50" max="150" step="10" value="100" aria-describedby="notepad-zoom-output" /><output id="notepad-zoom-output" for="notepad-zoom">100%</output></label></footer>
+          <input type="file" id="notepad-figure-input" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" hidden />
         </section>
         <section class="card brainstorm-card">
           <div class="card-header">
@@ -199,6 +195,29 @@
           <p class="dialog-copy" id="brainstorm-status">Use this table during reviews, then clean it before importing into formal analysis.</p>
           <div class="table-scroll"><table class="brainstorm-table"><thead id="brainstorm-head"></thead><tbody id="brainstorm-body"></tbody></table></div>
         </section>
+        <dialog id="notepad-page-setup-dialog" class="professional-dialog" aria-labelledby="notepad-page-setup-title">
+          <form id="notepad-page-setup-form">
+            <div class="dialog-header"><div><p class="eyebrow">Document</p><h2 id="notepad-page-setup-title">Page setup</h2><p class="dialog-copy">Configure the printed engineering document.</p></div><button class="dialog-close" type="button" data-close-dialog aria-label="Close page setup">×</button></div>
+            <div class="form-grid">
+              <label><span>Paper</span><select name="format"><option>A4</option><option>Letter</option></select></label>
+              <label><span>Orientation</span><select name="orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+              <label class="wide"><span>Margin preset</span><select id="notepad-margin-preset" name="marginPreset"><option value="normal">Normal · 20 mm</option><option value="narrow">Narrow · 12.7 mm</option><option value="wide">Wide · 25 mm</option><option value="custom">Custom</option></select></label>
+              <label><span>Top margin (mm)</span><input name="top" type="number" min="5" max="50" step="0.1" inputmode="decimal" /></label>
+              <label><span>Right margin (mm)</span><input name="right" type="number" min="5" max="50" step="0.1" inputmode="decimal" /></label>
+              <label><span>Bottom margin (mm)</span><input name="bottom" type="number" min="5" max="50" step="0.1" inputmode="decimal" /></label>
+              <label><span>Left margin (mm)</span><input name="left" type="number" min="5" max="50" step="0.1" inputmode="decimal" /></label>
+              <label class="wide"><span>Header</span><input name="header" placeholder="Use {project} or {document}" /><small>Available tokens: {project}, {document}, {page}, and {pages}.</small></label>
+              <label class="wide"><span>Footer</span><input name="footer" placeholder="Page {page} of {pages}" /><small>Page tokens update automatically on every page.</small></label>
+              <label class="checkbox-label wide"><input name="showPageNumbers" type="checkbox" /><span>Show page-number fields</span></label>
+            </div>
+            <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Apply</button></div>
+          </form>
+        </dialog>
+        <dialog id="notepad-link-dialog" class="professional-dialog" aria-labelledby="notepad-link-title"><form id="notepad-link-form"><div class="dialog-header"><div><p class="eyebrow">Insert</p><h2 id="notepad-link-title">Add link</h2></div><button class="dialog-close" type="button" data-close-dialog aria-label="Close link dialog">×</button></div><label><span>Web or email address</span><input name="href" required inputmode="url" placeholder="https://example.com" /></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Add link</button></div></form></dialog>
+        <dialog id="notepad-artifact-dialog" class="professional-dialog" aria-labelledby="notepad-artifact-title"><form id="notepad-artifact-form"><div class="dialog-header"><div><p class="eyebrow">Traceability</p><h2 id="notepad-artifact-title">Link project artifact</h2></div><button class="dialog-close" type="button" data-close-dialog aria-label="Close artifact dialog">×</button></div><label><span>Artifact</span><select name="artifact"></select></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Insert artifact</button></div></form></dialog>
+        <dialog id="notepad-raw-dialog" class="professional-dialog" aria-labelledby="notepad-raw-title"><form id="notepad-raw-form"><div class="dialog-header"><div><p class="eyebrow">Capture</p><h2 id="notepad-raw-title">Record raw note</h2><p class="dialog-copy">A timestamp is added automatically.</p></div><button class="dialog-close" type="button" data-close-dialog aria-label="Close raw-note dialog">×</button></div><label><span>Source (optional)</span><input name="source" maxlength="200" placeholder="Workshop, stakeholder, test run…" /></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Insert raw note</button></div></form></dialog>
+        <dialog id="notepad-equation-dialog" class="professional-dialog" aria-labelledby="notepad-equation-title"><form id="notepad-equation-form"><div class="dialog-header"><div><p class="eyebrow">Insert</p><h2 id="notepad-equation-title">Add equation or code</h2><p class="dialog-copy">The expression is preserved as a monospaced engineering block.</p></div><button class="dialog-close" type="button" data-close-dialog aria-label="Close equation dialog">×</button></div><label><span>Expression</span><textarea name="expression" required placeholder="e.g. PFHd = λDU × 1oo1"></textarea></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Insert block</button></div></form></dialog>
+        <dialog id="notepad-figure-dialog" class="professional-dialog" aria-labelledby="notepad-figure-title"><form id="notepad-figure-form"><div class="dialog-header"><div><p class="eyebrow">Insert</p><h2 id="notepad-figure-title">Add figure</h2><p class="dialog-copy" id="notepad-figure-name"></p></div><button class="dialog-close" type="button" data-close-dialog aria-label="Close figure dialog">×</button></div><label><span>Accessible caption</span><input name="caption" required maxlength="240" /></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Insert figure</button></div></form></dialog>
       </section>
 
       <section class="view" id="workflow-view">
@@ -466,6 +485,8 @@
             <button type="button" data-align="left" title="Align selected shapes left">⇤</button><button type="button" data-align="center" title="Align selected shape centers horizontally">↔</button><button type="button" data-align="right" title="Align selected shapes right">⇥</button>
             <button type="button" data-align="top" title="Align selected shapes top">↥</button><button type="button" data-align="middle" title="Align selected shape centers vertically">↕</button><button type="button" data-align="bottom" title="Align selected shapes bottom">↧</button>
             <button type="button" data-distribute="horizontal" title="Distribute selected shapes horizontally">⋯</button><button type="button" data-distribute="vertical" title="Distribute selected shapes vertically">⋮</button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button type="button" data-order="front" title="Bring selection to front">To front</button><button type="button" data-order="forward" title="Bring selection forward one step">Forward</button><button type="button" data-order="backward" title="Send selection backward one step">Backward</button><button type="button" data-order="back" title="Send selection to back">To back</button>
           </div>
           <div class="architecture-native-grid">
             <aside class="architecture-palette">
@@ -475,8 +496,8 @@
             </aside>
             <div class="architecture-splitter" id="architecture-palette-splitter" role="separator" aria-label="Resize UML palette" aria-orientation="vertical" tabindex="0"></div>
             <section class="architecture-canvas-card">
-              <div class="canvas-topline"><button id="architecture-validation" class="canvas-status" type="button">Validation pending</button><div class="zoom-tools"><div class="architecture-simulation-controls" aria-label="Diagram simulation controls"><button class="button primary small" id="architecture-simulation-run">Run</button><button class="button secondary small" id="architecture-simulation-step">Step</button><button class="button secondary small" id="architecture-simulation-reset">Reset</button><label><span>Speed</span><select id="architecture-simulation-speed" title="Simulation playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><strong id="architecture-simulation-time">0 ms</strong></div><label class="connector-tool"><span>Connector</span><select id="architecture-connector-kind" title="Connector type"></select></label><button class="button secondary small" id="architecture-grid-btn" aria-pressed="true">Grid</button><button class="button secondary small" id="architecture-snap-btn" aria-pressed="true">Snap</button><button class="button secondary small" id="architecture-fit-btn" title="Fit complete diagram into the canvas">Fit</button><button class="button secondary small" id="architecture-export-svg-btn" title="Export active diagram as SVG">SVG</button><button class="button secondary small" id="architecture-export-png-btn" title="Export active diagram as PNG">PNG</button><button class="button secondary small" id="architecture-detach-btn" title="Open a larger detached diagram view">Detach</button><button class="icon-btn" id="architecture-zoom-out" title="Zoom out">−</button><span id="architecture-zoom-value">100%</span><button class="icon-btn" id="architecture-zoom-in" title="Zoom in">+</button></div></div>
-              <div class="architecture-canvas" id="architecture-canvas"><div class="architecture-stage" id="architecture-stage"></div></div>
+              <div class="canvas-topline"><button id="architecture-validation" class="canvas-status" type="button">Validation pending</button><span class="architecture-keyboard-hint" id="architecture-keyboard-hint">Arrows 1 px · Shift + arrows 10 px · Tab selects connector handles</span><div class="zoom-tools"><div class="architecture-simulation-controls" aria-label="Diagram simulation controls"><button class="button primary small" id="architecture-simulation-run">Run</button><button class="button secondary small" id="architecture-simulation-step">Step</button><button class="button secondary small" id="architecture-simulation-reset">Reset</button><label><span>Speed</span><select id="architecture-simulation-speed" title="Simulation playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><strong id="architecture-simulation-time">0 ms</strong></div><label class="connector-tool"><span>Connector</span><select id="architecture-connector-kind" title="Connector type"></select></label><button class="button secondary small" id="architecture-grid-btn" aria-pressed="true">Grid</button><button class="button secondary small" id="architecture-snap-btn" aria-pressed="true">Snap</button><button class="button secondary small" id="architecture-fit-btn" title="Fit complete diagram into the canvas">Fit</button><button class="button secondary small" id="architecture-export-svg-btn" title="Export active diagram as SVG">SVG</button><button class="button secondary small" id="architecture-export-png-btn" title="Export active diagram as PNG">PNG</button><button class="button secondary small" id="architecture-detach-btn" title="Open a larger detached diagram view">Detach</button><button class="icon-btn" id="architecture-zoom-out" title="Zoom out">−</button><span id="architecture-zoom-value">100%</span><button class="icon-btn" id="architecture-zoom-in" title="Zoom in">+</button></div></div>
+              <div class="architecture-canvas" id="architecture-canvas"><div class="architecture-stage" id="architecture-stage" tabindex="0" role="application" aria-label="Architecture diagram canvas" aria-describedby="architecture-keyboard-hint architecture-keyboard-status"></div><p class="architecture-keyboard-status" id="architecture-keyboard-status" role="status" aria-live="polite">Canvas ready. Select a shape or connector to use precision controls.</p></div>
             </section>
             <div class="architecture-splitter" id="architecture-inspector-splitter" role="separator" aria-label="Resize UML inspector" aria-orientation="vertical" tabindex="0"></div>
             <aside class="architecture-inspector">
@@ -946,6 +967,7 @@
     <dialog id="checkpoint-dialog"><form id="checkpoint-form"><div class="dialog-header"><div><p class="eyebrow">Local version</p><h2>Save checkpoint</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div><div class="form-grid"><label class="wide"><span>Title</span><input name="title" required maxlength="100" /></label><label class="wide"><span>Description</span><textarea name="description" maxlength="300"></textarea></label></div><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>Cancel</button><button class="button primary">Save checkpoint</button></div></form></dialog>
     <dialog id="version-history-dialog" class="professional-dialog"><form method="dialog"><div class="dialog-header"><div><p class="eyebrow">Local snapshots</p><h2>Version history</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div><div id="version-history-list" class="management-list"></div><div class="dialog-actions"><button class="button primary" type="button" data-close-dialog>Done</button></div></form></dialog>
     <dialog id="archives-dialog" class="professional-dialog"><form method="dialog"><div class="dialog-header"><div><p class="eyebrow">Project lifecycle</p><h2>Archived projects</h2></div><button class="dialog-close" type="button" data-close-dialog>×</button></div><div id="archives-list" class="management-list"></div><div class="dialog-actions"><button class="button primary" type="button" data-close-dialog>Done</button></div></form></dialog>
+    <dialog id="project-conflict-dialog" class="professional-dialog" data-static-dialog><div class="dialog-header"><div><p class="eyebrow">Project conflict</p><h2>Choose which work to keep</h2><p class="dialog-copy" id="project-conflict-copy"></p></div></div><p class="dialog-copy">Both choices are lossless: save this tab as a timestamped copy, or explicitly discard it and load the latest revision.</p><div class="dialog-actions"><button class="button secondary" id="project-conflict-discard-btn" type="button">Discard this tab &amp; load latest</button><button class="button primary" id="project-conflict-copy-btn" type="button">Keep this tab as a copy</button></div></dialog>
 
     <dialog id="command-palette-dialog" class="command-palette"><form method="dialog"><label><span>Search commands, features, and guides</span><input id="command-search" autocomplete="off" placeholder="Type a command…" /></label><div id="command-results" role="listbox"></div></form></dialog>
 
