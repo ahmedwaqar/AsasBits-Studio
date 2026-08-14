@@ -33629,12 +33629,13 @@ function switchWorkspace(id2, historyMode = "push", options = {}) {
   renderAll();
 }
 function createWorkspace(name, data = blankWorkspace(), storage = null, metadata = {}) {
+  const currentWorkspaceId = activeWorkspaceId();
   persistState();
   refreshWorkspaceRegistry();
   const workspaceName = requireUniqueIdentifier(allWorkspaceRecords(), requireValue(name, "Project name"), "Project name", { field: "name" });
   const workspace = normalizeWorkspaceRecord({ id: workspaceId(), name: workspaceName, description: metadata.description || "", owner: metadata.owner || "", status: metadata.status || "Planning", templateId: metadata.templateId || "blank", data: validateWorkspaceData(structuredClone(data)), ...storage ? { storage } : {} });
   workspaceRegistry.workspaces.push(workspace);
-  openWorkspaceInTab(workspace.id);
+  setTabWorkspaceIds([...tabWorkspaceIds(), ...currentWorkspaceId ? [currentWorkspaceId] : [], workspace.id]);
   persistRegistry();
   switchWorkspace(workspace.id, "push", { skipCurrentPersist: true });
   return workspace;

@@ -1493,11 +1493,14 @@ function createWorkspace(name, data = blankWorkspace(), storage: any = null, met
   // Finish the current project before introducing the new registry record. This
   // keeps the two repository snapshots ordered and prevents a late save of the
   // old project from racing the workspace switch.
+  const currentWorkspaceId = activeWorkspaceId();
   persistState();
   refreshWorkspaceRegistry();
   const workspaceName = requireUniqueIdentifier(allWorkspaceRecords(), requireValue(name, "Project name"), "Project name", { field: "name" });
   const workspace = normalizeWorkspaceRecord({ id: workspaceId(), name: workspaceName, description: metadata.description || "", owner: metadata.owner || "", status: metadata.status || "Planning", templateId: metadata.templateId || "blank", data: validateWorkspaceData(structuredClone(data)), ...(storage ? { storage } : {}) });
-  workspaceRegistry.workspaces.push(workspace); openWorkspaceInTab(workspace.id); persistRegistry(); switchWorkspace(workspace.id, "push", { skipCurrentPersist: true });
+  workspaceRegistry.workspaces.push(workspace);
+  setTabWorkspaceIds([...tabWorkspaceIds(), ...(currentWorkspaceId ? [currentWorkspaceId] : []), workspace.id]);
+  persistRegistry(); switchWorkspace(workspace.id, "push", { skipCurrentPersist: true });
   return workspace;
 }
 function projectFileName(name: string) {
