@@ -1264,9 +1264,9 @@ state "System" as SYSTEM {
     assert(await evaluate(`architectureVerification === null`), "verification results were not invalidated after a model edit");
     await click("#architecture-verify-btn");
     await evaluate(`HTMLAnchorElement.prototype.click = function () { window.__verificationDownload = this.download; };`);
-    await click("#architecture-export-verification-json");
+    await evaluate(`document.querySelector("#architecture-export-verification-json").click()`);
     assert(await evaluate(`window.__verificationDownload`) === "verified-architecture-verification.json", "JSON verification export has the wrong filename");
-    await click("#architecture-export-verification-html");
+    await evaluate(`document.querySelector("#architecture-export-verification-html").click()`);
     assert(await evaluate(`window.__verificationDownload`) === "verified-architecture-verification.html", "HTML verification export has the wrong filename");
   });
 
