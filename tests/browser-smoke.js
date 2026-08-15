@@ -88,6 +88,7 @@ const fill = (selector, value) => evaluate(`(() => { const field = document.quer
 const isOpen = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).open`);
 const count = selector => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 function test(name, action) {
+  if (process.env.BROWSER_TEST_FILTER && !name.toLowerCase().includes(process.env.BROWSER_TEST_FILTER.toLowerCase())) return Promise.resolve();
   return action().then(() => console.log(`PASS ${name}`));
 }
 
@@ -199,10 +200,10 @@ try {
     assert(await count("#hazards-grid .catalog-card") === 0, "new workspace did not start with blank hazard catalogue");
     await evaluate(`state.hazards.push({ id: "H-ISOLATED", name: "Isolated workspace hazard", category: "Operational", description: "Test-only project data" }); save();`);
     await fill("#workspace-select", original);
-    assert(!await evaluate(`document.querySelector("#hazards-grid").textContent.includes("H-ISOLATED")`), "workspace state leaked into original project");
+    await retry(async () => assert(!await evaluate(`document.querySelector("#hazards-grid").textContent.includes("H-ISOLATED")`), "workspace state leaked into original project"));
     const second = await evaluate(`[...document.querySelectorAll("#workspace-select option")].find(x => x.textContent === "Warehouse AMR project").value`);
     await fill("#workspace-select", second);
-    assert(await evaluate(`document.querySelector("#hazards-grid").textContent.includes("H-ISOLATED")`), "workspace switch did not restore project data");
+    await retry(async () => assert(await evaluate(`document.querySelector("#hazards-grid").textContent.includes("H-ISOLATED")`), "workspace switch did not restore project data"));
     await fill("#workspace-select", original);
   });
 
@@ -1105,6 +1106,7 @@ try {
   });
 
   await test("UML simulation runs directly on the architecture canvas", async () => {
+    await evaluate(`showView("architecture", "replace")`);
     await fill("#plantuml-source", 'diagram state "Stop behavior" {\n  variable stopped: boolean = false shared\n  guarantee "eventually[<= 100 ms] stopped == true"\n  bounds {\n    maxStates 100\n    maxTransitions 200\n    maxTime 500 ms\n    maxLoopVisits 10\n    maxQueueDepth 10\n    wallClock 1 s\n  }\n  architectureLimits {\n    scheduling deterministic-priority\n    capacity 1\n    eventLatency 0 ms\n    sharedResourcePolicy mutex\n    concurrency 1\n  }\n  initialState "Initial" as INITIAL\n  state "Running" as RUNNING\n  finalState "Stopped" as STOPPED\n  controlFlow INITIAL -> RUNNING {\n    duration 1 ms\n    priority 10\n  }\n  controlFlow RUNNING -> STOPPED {\n    guard "stopped == false"\n    effect "stopped = true"\n    writes stopped\n    duration 5 ms\n    deadline 10 ms\n  }\n}');
     await sleep(350);
     assert(await count('[data-view="simulation"]') === 0, "separate Simulation navigation is still present");
@@ -1136,6 +1138,10 @@ try {
     await click("#architecture-simulation-step");
     assert(await evaluate(`simulationPlayback.mode`) === "awaiting-choice", "nondeterministic simulation did not pause for a canvas choice");
     assert(await count("#architecture-stage .uml-edge.simulation-eligible") === 2, "valid nondeterministic branches are not highlighted");
+    assert(await count("#architecture-simulation-transition option") === 3 && await count("#architecture-detached-simulation-transition option") === 3, "highlighted transitions are not listed in the simulator choosers");
+    await evaluate(`(() => { const select = document.querySelector("#architecture-simulation-transition"); select.value = select.options[2].value; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    assert(await evaluate(`simulationPlayback.selectedBranchId === document.querySelector("#architecture-simulation-transition").value`), "transition chooser did not synchronize the selected highlighted branch");
+    assert(await count("#architecture-stage .uml-edge.simulation-branch-selected") === 1, "transition chooser selection was not highlighted on the canvas");
     const traceBeforeBranchClick = await evaluate(`simulationState.trace.length`);
     await evaluate(`document.querySelector("#architecture-stage .uml-edge.simulation-eligible").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
     assert(await evaluate(`simulationState.trace.length`) === traceBeforeBranchClick, "clicking a highlighted connector advanced the simulation");
@@ -1146,6 +1152,24 @@ try {
     assert(await evaluate(`activeArchitectureDiagram().relationships.find(relationship => relationship.id === simulationPlayback.selectedBranchId).target === activeArchitectureDiagram().elements.find(element => element.taggedValues.alias === "SAFE").id`), "clicking an eligible target shape did not select its simulation transition");
     await click("#architecture-simulation-step");
     assert(await evaluate(`simulationState.trace.length`) === traceBeforeBranchClick + 1, "Step did not execute the selected branch");
+    await fill("#plantuml-source", 'diagram state "Guard palette" {\n  variable chooseSafe: boolean = true shared\n  initialState "Initial" as INITIAL\n  finalState "Safe" as SAFE\n  finalState "Stopped" as STOPPED\n  controlFlow INITIAL -> SAFE {\n    guard "chooseSafe == true"\n  }\n  controlFlow INITIAL -> STOPPED {\n    guard "chooseSafe == false"\n  }\n}');
+    await sleep(350);
+    await click("#architecture-simulation-reset");
+    assert(await count('[data-simulation-variable="chooseSafe"]') === 1, "DSL variables are not available in the simulation palette");
+    assert(await count(".simulation-transition.enabled") === 1 && await count(".simulation-transition.disabled") === 1, "guard evaluation is not reflected in the palette transition states");
+    await evaluate(`(() => { const control = document.querySelector('[data-simulation-variable="chooseSafe"]'); control.value = "false"; control.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    assert(await evaluate(`simulationState.variables.chooseSafe`) === false, "palette variable selection did not update simulation inputs");
+    assert(await evaluate(`simulationPlayback.eligibleBranchIds.length`) === 1, "palette variable selection did not recompute enabled transitions");
+    await evaluate(`document.querySelector(".simulation-transition.enabled input").dispatchEvent(new Event("change", { bubbles: true }))`);
+    const chosenPaletteTransition = await evaluate(`simulationPlayback.selectedBranchId`);
+    await click("#architecture-simulation-step");
+    assert(await evaluate(`simulationState.trace.at(-1).transitionId`) === chosenPaletteTransition, "the transition selected in the palette was not executed");
+    await click("#architecture-simulation-reset");
+    await evaluate(`(() => { const diagram = activeArchitectureDiagram(); const rel = diagram.relationships.find(item => diagram.elements.find(element => element.id === item.target)?.taggedValues.alias === "SAFE"); architectureSelectedId = "edge:" + rel.id; renderArchitecture(); })()`);
+    await fill("#architecture-transition-guard", "chooseSafe == false");
+    await evaluate(`document.querySelector("#architecture-transition-guard").dispatchEvent(new Event("change", { bubbles: true }))`);
+    assert(await evaluate(`document.querySelector("#plantuml-source").value.includes('guard "chooseSafe == false"')`), "transition condition changes were not synchronized back to the DSL");
+    assert(await evaluate(`compileBehaviorModel(document.querySelector("#plantuml-source").value, activeArchitectureDiagram()).model.transitions.length`) !== 0, "guard-synchronized DSL no longer compiles");
     await fill("#plantuml-source", 'diagram "Test architecture" {\n  component "Test controller" as TEST_CTRL\n  node "Test arm" as TEST_ARM\n  interface TEST_CTRL -> TEST_ARM : "Safe stop interface"\n}');
     await sleep(350);
     await evaluate(`architectureSuppressClick = false`);
@@ -1279,6 +1303,8 @@ state "System" as SYSTEM {
   });
 
   await test("architecture canvas fits, detaches, and resizes its panes", async () => {
+    await evaluate(`showView("architecture", "replace")`);
+    assert(await evaluate(`[".architecture-palette", ".architecture-inspector"].every(selector => ["auto", "scroll"].includes(getComputedStyle(document.querySelector(selector)).overflowY))`), "palette and inspector are not independently scrollable");
     assert(await count("#component-list, #component-count, #architecture-outline") === 0, "removed component scope or model outline controls are still present");
     assert(await evaluate(`(() => { const panel = document.querySelector(".canvas-organization-panel"); const layers = document.querySelector("#architecture-layers"); const inspector = document.querySelector(".architecture-inspector"); const style = getComputedStyle(layers); return Boolean(panel && layers && panel.getBoundingClientRect().top >= inspector.getBoundingClientRect().top && ["auto", "scroll"].includes(style.overflowY)); })()`), "canvas organization is not visible at the top of the scrollable inspector");
     assert(await evaluate(`(() => { const card = document.querySelector(".architecture-canvas-card"); const tools = document.querySelector(".canvas-topline"); return card.scrollWidth <= card.clientWidth + 1 && tools.scrollWidth <= tools.clientWidth + 1; })()`), "canvas controls overflow their pane");
@@ -1294,6 +1320,48 @@ state "System" as SYSTEM {
     assert(await count("#architecture-detached-stage svg") === 1, "detached viewer did not render the active diagram");
     await click("#architecture-detached-fit");
     assert(await evaluate(`detachedArchitectureZoom`) > 0, "detached Fit did not calculate a valid scale");
+    const detachedNestedDrag = await evaluate(`(() => {
+      mutateArchitecture(diagram => {
+        const parent = createElement("state", "Detached parent", 120, 120); parent.id = "detached-parent"; parent.view.width = 420; parent.view.height = 260;
+        const child = createElement("state", "Detached child", 210, 210); child.id = "detached-child"; child.parentId = parent.id; child.view.width = 130; child.view.height = 70;
+        diagram.elements.push(parent, child); diagram.modelElementIds.push(parent.id, child.id);
+      });
+      const childNode = document.querySelector('#architecture-detached-stage .uml-node[data-id="detached-child"]');
+      childNode.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      const diagram = activeArchitectureDiagram(); const parent = diagram.elements.find(item => item.id === "detached-parent"); const child = diagram.elements.find(item => item.id === "detached-child");
+      const before = { parentX: parent.view.x, parentY: parent.view.y, childX: child.view.x, childY: child.view.y };
+      const selectedNode = document.querySelector('#architecture-detached-stage .uml-node[data-id="detached-child"]'); const box = selectedNode.getBoundingClientRect();
+      selectedNode.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 76, clientX: box.left + 8, clientY: box.top + 8 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 76, clientX: box.left + 38, clientY: box.top + 28 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 76, clientX: box.left + 38, clientY: box.top + 28 }));
+      const updatedParent = activeArchitectureDiagram().elements.find(item => item.id === "detached-parent"); const updatedChild = activeArchitectureDiagram().elements.find(item => item.id === "detached-child");
+      return architectureSelectedId === "detached-child" && updatedChild.parentId === updatedParent.id && (updatedChild.view.x !== before.childX || updatedChild.view.y !== before.childY) && updatedParent.view.x === before.parentX && updatedParent.view.y === before.parentY;
+    })()`);
+    assert(detachedNestedDrag, "double-click drill-in did not move a nested shape independently in detached mode");
+    const detachedDrag = await evaluate(`(() => {
+      const diagram = activeArchitectureDiagram(); const element = diagram.elements.find(item => !item.parentId && item.kind !== "package");
+      const before = { x: element.view.x, y: element.view.y };
+      const node = document.querySelector('#architecture-detached-stage .uml-node[data-id="' + element.id + '"]'); const box = node.getBoundingClientRect();
+      node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 77, clientX: box.left + 10, clientY: box.top + 10 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 77, clientX: box.left + 90, clientY: box.top + 55 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 77, clientX: box.left + 90, clientY: box.top + 55 }));
+      const updated = activeArchitectureDiagram().elements.find(item => item.id === element.id);
+      return updated.view.x !== before.x || updated.view.y !== before.y;
+    })()`);
+    assert(detachedDrag, "detached canvas did not move a shape with the mouse");
+    await evaluate(`document.querySelector("#architecture-detached-stage .uml-node").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+    assert(await count("#architecture-detached-stage .selection-handle") > 0, "detached canvas does not expose resize handles for its selection");
+    const detachedResize = await evaluate(`(() => {
+      const id = architectureSelectedId; const before = activeArchitectureDiagram().elements.find(item => item.id === id)?.view.width;
+      const handle = document.querySelector('#architecture-detached-stage .resize-boundary-handle[data-resize-handle="e"]'); const box = handle.getBoundingClientRect();
+      handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 78, clientX: box.left + 2, clientY: box.top + 2 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 78, clientX: box.left + 62, clientY: box.top + 2 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 78, clientX: box.left + 62, clientY: box.top + 2 }));
+      return activeArchitectureDiagram().elements.find(item => item.id === id)?.view.width > before;
+    })()`);
+    assert(detachedResize, "detached canvas resize handles did not resize the selected shape");
+    await fill("#architecture-detached-layout", "matrix");
+    assert(await evaluate(`activeArchitectureDiagram().view.style.layoutMode`) === "matrix", "detached layout control did not update the diagram");
     await click("#architecture-detached-dialog [data-close-dialog]");
     const paletteBefore = await evaluate(`architecturePaneSizes.palette`);
     await evaluate(`document.querySelector("#architecture-palette-splitter").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))`);

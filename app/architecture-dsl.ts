@@ -508,6 +508,7 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
   const regionByAlias = new Map<string, { containerAlias: string; index: number }>();
   const regionContentCount = new Map<string, number>();
   const behaviorByKey = new Map<string, { id: string; lines: string[] }[]>();
+  const inferredSimulationNames = new Set<string>();
   let activityCurrent = "";
   let activityIndex = 0;
   const activityStack: Array<{ decision: string; branchEnd: string }> = [];
@@ -537,6 +538,29 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
       const regionKey = `${containerAlias.toLowerCase()}:${regionIndexByContainer.get(containerAlias.toLowerCase()) || 0}`;
       regionContentCount.set(regionKey, (regionContentCount.get(regionKey) || 0) + 1);
     }
+  };
+  const inferSimulationDeclarationsFromNote = (body: string[]) => {
+    if (!body.some(line => /^\s*Variables\s*\/\s*Guards\s*$/i.test(line))) return;
+    body.forEach(raw => {
+      const line = raw.trim();
+      let match = line.match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*(boolean|integer|real|number|string)\s*$/i);
+      if (match && !inferredSimulationNames.has(match[1].toLowerCase())) {
+        const type = match[2].toLowerCase() === "boolean" ? "boolean" : match[2].toLowerCase() === "string" ? "string" : "number";
+        inferredSimulationNames.add(match[1].toLowerCase());
+        simulation.push(`variable ${match[1]}: ${type} = ${type === "boolean" ? "false" : type === "number" ? "0" : '""'}`);
+        return;
+      }
+      match = line.match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.+)$/);
+      if (match && !inferredSimulationNames.has(match[1].toLowerCase())) {
+        const value = match[2].trim(); const type = /^(?:true|false)$/i.test(value) ? "boolean" : /^-?\d+(?:\.\d+)?$/.test(value) ? "number" : "string";
+        inferredSimulationNames.add(match[1].toLowerCase());
+        simulation.push(`constant ${match[1]}: ${type} = ${type === "string" && !/^".*"$/.test(value) ? quote(value) : value}`);
+      }
+    });
+  };
+  const guardFromPlantTransitionLabel = (label: string) => {
+    const match = String(label || "").match(/(?:^|\s)\[([^\]]+)\]\s*(?:\/.*)?$/);
+    return match?.[1]?.trim() || "";
   };
   const ensureEndpoint = (token: string, role: "source" | "target") => {
     if (token !== "[*]") return token;
@@ -613,6 +637,7 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
         body.push(rawLines[noteLine].trimEnd());
       }
       if (!closed) throw new ArchitectureDslError("Attached note is missing end note", index + 1);
+      inferSimulationDeclarationsFromNote(body);
       const alias = `ASASBITS_NOTE_${++noteIndex}`; addElement("note", body.join("\n").trim() || "Note", alias);
       addElementDetails(alias, [`body ${quote(body.join("\n").trim())}`]);
       noteTargets.set(alias.toLowerCase(), { targetAlias: attachedNote[2], placement: attachedNote[1].toLowerCase() });
@@ -691,7 +716,10 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
       }
       const explicitKind = relationship[1] ? normalizeRelationshipKind(relationship[1]) || relationship[1] : "";
       const isBehavioral = relationship[2] === "[*]" || relationship[4] === "[*]" || elementAliases.has(sourceAlias.toLowerCase()) && elementAliases.has(targetAlias.toLowerCase()) && ([...initialAliases, ...finalAliases].includes(sourceAlias) || [...initialAliases, ...finalAliases].includes(targetAlias) || participants.has(sourceAlias.toLowerCase()) || participants.has(targetAlias.toLowerCase()) || declarations.some(line => /^(?:state|initialState|finalState|activity|start|end|decision|merge)\b/.test(line)));
-      addFlow(sourceAlias, targetAlias, (relationship[5] || "").trim(), explicitKind || (participants.size ? "message" : isBehavioral ? "controlFlow" : ""), operator);
+      const label = (relationship[5] || "").trim();
+      addFlow(sourceAlias, targetAlias, label, explicitKind || (participants.size ? "message" : isBehavioral ? "controlFlow" : ""), operator);
+      const guard = isBehavioral ? guardFromPlantTransitionLabel(label) : "";
+      if (guard) relationships.at(-1)!.behavior = [`guard ${quote(guard)}`];
       continue;
     }
     const activeContainer = containerStack.at(-1);
@@ -716,7 +744,7 @@ function parsePlantUmlDsl(source: string, existingDiagram = null) {
   for (const relationship of relationships) {
     const key = `${relationship.source.toLowerCase()}->${relationship.target.toLowerCase()}`;
     const extension = behaviorByKey.get(key)?.shift();
-    if (extension) { relationship.behavior = extension.lines; relationship.behaviorId = extension.id; }
+    if (extension) { relationship.behavior = [...(relationship.behavior || []).filter(line => !/^guard\s+/i.test(line)), ...extension.lines]; relationship.behaviorId = extension.id; }
   }
   const unresolved = [...behaviorByKey.values()].flat();
   if (unresolved.length) throw new ArchitectureDslError(`Behavior "${unresolved[0].id}" does not match a PlantUML transition`, 1);
@@ -918,7 +946,11 @@ function serializeLegacyArchitectureDsl(diagram) {
     const operator = ({ association: "--", directionalAssociation: "-->", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--", line: "--", arrow: "-->", doubleArrow: "<-->" })[relationship.kind] || "->";
     const prefix = ["association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation", "composition", "line", "arrow", "doubleArrow"].includes(relationship.kind) ? "" : `${sourceRelationshipKind(relationship.kind)} `;
     const declaration = `  ${prefix}${source} ${operator} ${target}${relationship.label ? ` : ${quote(relationship.label)}` : ""}`;
-    const behavior = relationship.taggedValues?.behavior || [];
+    const inlineGuard = String(relationship.label || "").match(/(?:^|\s)\[([^\]]+)\]\s*(?:\/.*)?$/)?.[1]?.trim();
+    const behavior = (relationship.taggedValues?.behavior || []).filter(line => {
+      const guard = String(line).match(/^guard\s+(.+)$/i)?.[1];
+      return !guard || unquote(guard).trim() !== inlineGuard;
+    });
     if (behavior.length) lines.push(`${declaration} {`, ...behavior.map(line => `    ${line}`), "  }");
     else lines.push(declaration);
   });
@@ -969,7 +1001,11 @@ function serializePlantUmlDsl(diagram) {
     const operator = behavioral ? "-->" : ({ association: "--", directionalAssociation: "-->", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--", line: "--", arrow: "-->", doubleArrow: "<-->" } as any)[relationship.kind] || "-->";
     const customPrefix = !behavioral && !["association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation", "composition", "line", "arrow", "doubleArrow"].includes(relationship.kind) ? `${sourceRelationshipKind(relationship.kind)} ` : "";
     lines.push("", `${indent}${customPrefix}${source} ${operator} ${target}${relationship.label ? ` : ${relationship.label}` : ""}`);
-    const behavior = relationship.taggedValues?.behavior || [];
+    const inlineGuard = String(relationship.label || "").match(/(?:^|\s)\[([^\]]+)\]\s*(?:\/.*)?$/)?.[1]?.trim();
+    const behavior = (relationship.taggedValues?.behavior || []).filter(line => {
+      const guard = String(line).match(/^guard\s+(.+)$/i)?.[1];
+      return !guard || unquote(guard).trim() !== inlineGuard;
+    });
     if (behavior.length) {
       const behaviorId = relationship.taggedValues?.alias || relationship.id;
       lines.push(`${indent}behavior ${quote(behaviorId)} for ${source} --> ${target} {`, ...behavior.map(value => `${indent}  ${value}`), `${indent}}`);
