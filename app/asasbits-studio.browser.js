@@ -2239,6 +2239,7 @@ function parsePlantUmlDsl(source, existingDiagram = null) {
   const regionByAlias = new Map;
   const regionContentCount = new Map;
   const behaviorByKey = new Map;
+  const inferredSimulationNames = new Set;
   let activityCurrent = "";
   let activityIndex = 0;
   const activityStack = [];
@@ -2270,6 +2271,31 @@ function parsePlantUmlDsl(source, existingDiagram = null) {
       const regionKey = `${containerAlias.toLowerCase()}:${regionIndexByContainer.get(containerAlias.toLowerCase()) || 0}`;
       regionContentCount.set(regionKey, (regionContentCount.get(regionKey) || 0) + 1);
     }
+  };
+  const inferSimulationDeclarationsFromNote = (body) => {
+    if (!body.some((line) => /^\s*Variables\s*\/\s*Guards\s*$/i.test(line)))
+      return;
+    body.forEach((raw) => {
+      const line = raw.trim();
+      let match = line.match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*(boolean|integer|real|number|string)\s*$/i);
+      if (match && !inferredSimulationNames.has(match[1].toLowerCase())) {
+        const type = match[2].toLowerCase() === "boolean" ? "boolean" : match[2].toLowerCase() === "string" ? "string" : "number";
+        inferredSimulationNames.add(match[1].toLowerCase());
+        simulation.push(`variable ${match[1]}: ${type} = ${type === "boolean" ? "false" : type === "number" ? "0" : '""'}`);
+        return;
+      }
+      match = line.match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.+)$/);
+      if (match && !inferredSimulationNames.has(match[1].toLowerCase())) {
+        const value = match[2].trim();
+        const type = /^(?:true|false)$/i.test(value) ? "boolean" : /^-?\d+(?:\.\d+)?$/.test(value) ? "number" : "string";
+        inferredSimulationNames.add(match[1].toLowerCase());
+        simulation.push(`constant ${match[1]}: ${type} = ${type === "string" && !/^".*"$/.test(value) ? quote(value) : value}`);
+      }
+    });
+  };
+  const guardFromPlantTransitionLabel = (label) => {
+    const match = String(label || "").match(/(?:^|\s)\[([^\]]+)\]\s*(?:\/.*)?$/);
+    return match?.[1]?.trim() || "";
   };
   const ensureEndpoint = (token, role) => {
     if (token !== "[*]")
@@ -2376,6 +2402,7 @@ function parsePlantUmlDsl(source, existingDiagram = null) {
       }
       if (!closed)
         throw new ArchitectureDslError("Attached note is missing end note", index + 1);
+      inferSimulationDeclarationsFromNote(body);
       const alias = `ASASBITS_NOTE_${++noteIndex}`;
       addElement("note", body.join(`
 `).trim() || "Note", alias);
@@ -2489,7 +2516,11 @@ function parsePlantUmlDsl(source, existingDiagram = null) {
       }
       const explicitKind = relationship[1] ? normalizeRelationshipKind(relationship[1]) || relationship[1] : "";
       const isBehavioral = relationship[2] === "[*]" || relationship[4] === "[*]" || elementAliases2.has(sourceAlias.toLowerCase()) && elementAliases2.has(targetAlias.toLowerCase()) && ([...initialAliases, ...finalAliases].includes(sourceAlias) || [...initialAliases, ...finalAliases].includes(targetAlias) || participants.has(sourceAlias.toLowerCase()) || participants.has(targetAlias.toLowerCase()) || declarations.some((line) => /^(?:state|initialState|finalState|activity|start|end|decision|merge)\b/.test(line)));
-      addFlow(sourceAlias, targetAlias, (relationship[5] || "").trim(), explicitKind || (participants.size ? "message" : isBehavioral ? "controlFlow" : ""), operator);
+      const label = (relationship[5] || "").trim();
+      addFlow(sourceAlias, targetAlias, label, explicitKind || (participants.size ? "message" : isBehavioral ? "controlFlow" : ""), operator);
+      const guard = isBehavioral ? guardFromPlantTransitionLabel(label) : "";
+      if (guard)
+        relationships.at(-1).behavior = [`guard ${quote(guard)}`];
       continue;
     }
     const activeContainer = containerStack.at(-1);
@@ -2514,7 +2545,7 @@ function parsePlantUmlDsl(source, existingDiagram = null) {
     const key = `${relationship.source.toLowerCase()}->${relationship.target.toLowerCase()}`;
     const extension = behaviorByKey.get(key)?.shift();
     if (extension) {
-      relationship.behavior = extension.lines;
+      relationship.behavior = [...(relationship.behavior || []).filter((line) => !/^guard\s+/i.test(line)), ...extension.lines];
       relationship.behaviorId = extension.id;
     }
   }
@@ -2770,7 +2801,11 @@ function serializeLegacyArchitectureDsl(diagram) {
     const operator = { association: "--", directionalAssociation: "-->", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--", line: "--", arrow: "-->", doubleArrow: "<-->" }[relationship.kind] || "->";
     const prefix = ["association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation", "composition", "line", "arrow", "doubleArrow"].includes(relationship.kind) ? "" : `${sourceRelationshipKind(relationship.kind)} `;
     const declaration = `  ${prefix}${source} ${operator} ${target}${relationship.label ? ` : ${quote(relationship.label)}` : ""}`;
-    const behavior = relationship.taggedValues?.behavior || [];
+    const inlineGuard = String(relationship.label || "").match(/(?:^|\s)\[([^\]]+)\]\s*(?:\/.*)?$/)?.[1]?.trim();
+    const behavior = (relationship.taggedValues?.behavior || []).filter((line) => {
+      const guard = String(line).match(/^guard\s+(.+)$/i)?.[1];
+      return !guard || unquote(guard).trim() !== inlineGuard;
+    });
     if (behavior.length)
       lines.push(`${declaration} {`, ...behavior.map((line) => `    ${line}`), "  }");
     else
@@ -2833,7 +2868,11 @@ function serializePlantUmlDsl(diagram) {
     const operator = behavioral ? "-->" : { association: "--", directionalAssociation: "-->", dependency: "..>", generalization: "--|>", realization: "..|>", aggregation: "o--", composition: "*--", line: "--", arrow: "-->", doubleArrow: "<-->" }[relationship.kind] || "-->";
     const customPrefix = !behavioral && !["association", "directionalAssociation", "dependency", "generalization", "realization", "aggregation", "composition", "line", "arrow", "doubleArrow"].includes(relationship.kind) ? `${sourceRelationshipKind(relationship.kind)} ` : "";
     lines.push("", `${indent}${customPrefix}${source} ${operator} ${target}${relationship.label ? ` : ${relationship.label}` : ""}`);
-    const behavior = relationship.taggedValues?.behavior || [];
+    const inlineGuard = String(relationship.label || "").match(/(?:^|\s)\[([^\]]+)\]\s*(?:\/.*)?$/)?.[1]?.trim();
+    const behavior = (relationship.taggedValues?.behavior || []).filter((line) => {
+      const guard = String(line).match(/^guard\s+(.+)$/i)?.[1];
+      return !guard || unquote(guard).trim() !== inlineGuard;
+    });
     if (behavior.length) {
       const behaviorId = relationship.taggedValues?.alias || relationship.id;
       lines.push(`${indent}behavior ${quote(behaviorId)} for ${source} --> ${target} {`, ...behavior.map((value) => `${indent}  ${value}`), `${indent}}`);
@@ -3340,6 +3379,29 @@ function compileBehaviorModel(source, diagram) {
     modelIds: [],
     source: span(line, raw)
   });
+  const explicitlyDeclared = new Set([...String(source || "").matchAll(/^(?:\s*)(?:variable|constant)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s*:/gim)].map((match) => match[1].toLowerCase()));
+  const notePattern = /note\s+(?:right|left|top|bottom)\s+of\s+[A-Za-z][A-Za-z0-9_.-]*\s*\n([\s\S]*?)\n\s*end\s+note/gi;
+  for (const note of String(source || "").matchAll(notePattern)) {
+    if (!/^\s*Variables\s*\/\s*Guards\s*$/im.test(note[1]))
+      continue;
+    const noteStartLine = String(source || "").slice(0, note.index).split(/\r?\n/).length;
+    note[1].split(/\r?\n/).forEach((raw, offset) => {
+      let match = raw.trim().match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*(boolean|integer|real|number|string)\s*$/i);
+      if (match && !explicitlyDeclared.has(match[1].toLowerCase())) {
+        const type = match[2].toLowerCase() === "boolean" ? "boolean" : match[2].toLowerCase() === "string" ? "string" : "number";
+        variables.push({ name: match[1], type, initial: type === "boolean" ? false : type === "number" ? 0 : "", shared: false, source: span(noteStartLine + offset + 1, raw, "variable") });
+        explicitlyDeclared.add(match[1].toLowerCase());
+        return;
+      }
+      match = raw.trim().match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.+)$/);
+      if (match && !explicitlyDeclared.has(match[1].toLowerCase())) {
+        const value = match[2].trim();
+        const type = /^(?:true|false)$/i.test(value) ? "boolean" : /^-?\d+(?:\.\d+)?$/.test(value) ? "number" : "string";
+        variables.push({ name: match[1], type, initial: valueOf(value, type), shared: false, source: span(noteStartLine + offset + 1, raw, "constant") });
+        explicitlyDeclared.add(match[1].toLowerCase());
+      }
+    });
+  }
   for (let index = 0;index < lines.length; index++) {
     const raw = lines[index];
     const text = raw.trim();
@@ -3405,6 +3467,12 @@ function compileBehaviorModel(source, diagram) {
         }
         continue;
       }
+      match = text.match(new RegExp(`^(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier})\\s*:\\s*.*?\\[([^\\]]+)\\]\\s*(?:/.*)?$`, "i"));
+      if (match) {
+        const key = `${match[1].toLowerCase()}->${match[2].toLowerCase()}`;
+        transitionDetails.set(key, { source: span(line, raw, "transition"), guard: match[3].trim(), effects: [], reads: [], writes: [], acquires: [], releases: [], emits: [] });
+        continue;
+      }
       const relationship = text.match(new RegExp(`^(?:(?:controlFlow|objectFlow|interruptFlow|message)?\\s*(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier})(?:\\s*:\\s*.*?)?|behavior\\s+"[^"]+"\\s+for\\s+(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier}))\\s*\\{$`, "i"));
       if (relationship) {
         const sourceAlias = relationship[1] || relationship[3];
@@ -3446,12 +3514,15 @@ function compileBehaviorModel(source, diagram) {
       const element = text.match(new RegExp(`^(?:state|activity|lifeline)\\s+.+\\s+as\\s+(${identifier})\\s*\\{$`, "i"));
       if (element) {
         const detail = { entry: [], exit: [] };
-        for (index++;index < lines.length && lines[index].trim() !== "}"; index++) {
-          const property = lines[index].trim().match(/^(entry|exit)\s+(.+)$/i);
-          if (property)
-            detail[property[1].toLowerCase()].push(unquote2(property[2]));
+        const nextContent = lines.slice(index + 1).find((line2) => line2.trim() && !/^'/.test(line2.trim()))?.trim() || "";
+        if (/^(?:entry|exit)\s+/i.test(nextContent)) {
+          for (index++;index < lines.length && lines[index].trim() !== "}"; index++) {
+            const property = lines[index].trim().match(/^(entry|exit)\s+(.+)$/i);
+            if (property)
+              detail[property[1].toLowerCase()].push(unquote2(property[2]));
+          }
+          elementDetails.set(element[1].toLowerCase(), detail);
         }
-        elementDetails.set(element[1].toLowerCase(), detail);
       }
     } catch (error) {
       addParseError(line, raw, error instanceof Error ? error.message : "Invalid behavior declaration.");
@@ -32070,6 +32141,8 @@ var architectureKeyboardNudgeTarget = "";
 var architectureSelectedConstraintId = "";
 var architectureZoom = 1;
 var detachedArchitectureZoom = 1;
+var architectureInteractionStage = null;
+var architectureInteractionZoom = 1;
 var architecturePaneSizes = (() => {
   try {
     return { palette: 210, inspector: 280, ...JSON.parse(localStorage.getItem("asasbits-architecture-pane-sizes") || "{}") };
@@ -35199,6 +35272,21 @@ function mutateArchitecture(mutator, { updateSource = true } = {}) {
   renderMetrics();
   renderFaultTreeBuilder();
 }
+function transitionGuard(relationship) {
+  const line = (relationship?.taggedValues?.behavior || []).find((value) => /^guard\s+/i.test(String(value)));
+  return line ? String(line).replace(/^guard\s+/i, "").trim().replace(/^"|"$/g, "") : "";
+}
+function setTransitionGuard(relationship, guard) {
+  relationship.taggedValues ||= {};
+  const behavior = [...relationship.taggedValues.behavior || []].filter((value) => !/^guard\s+/i.test(String(value)));
+  const normalized = guard.trim();
+  if (normalized)
+    behavior.unshift(`guard "${normalized.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`);
+  relationship.taggedValues.behavior = behavior;
+  const label = String(relationship.label || "");
+  if (/\[[^\]]+\]\s*(?:\/.*)?$/.test(label))
+    relationship.label = normalized ? label.replace(/\[[^\]]+\](\s*(?:\/.*)?)$/, `[${normalized}]$1`) : label.replace(/\s*\[[^\]]+\](\s*(?:\/.*)?)$/, "$1").trim();
+}
 function updateArchitectureInspectorDraft(target) {
   const diagram = activeArchitectureDiagram();
   const selected = diagram.elements.find((element) => element.id === architectureSelectedId);
@@ -35301,6 +35389,8 @@ function updateArchitectureInspectorDraft(target) {
     selectedConstraint.message = target.value;
   if (rel && target.id === "architecture-edge-label")
     rel.label = target.value;
+  if (rel && target.id === "architecture-transition-guard")
+    setTransitionGuard(rel, target.value);
   if (rel && target.id === "architecture-edge-kind") {
     rel.kind = target.value;
     rel.style = { ...rel.style || {}, ...relationshipStylePreset(target.value) };
@@ -35332,6 +35422,8 @@ function updateArchitectureInspectorDraft(target) {
   if (!selected && !rel && !target.id.startsWith("architecture-batch-"))
     return false;
   diagram.revision = (diagram.revision || 0) + 1;
+  if (target.id === "architecture-transition-guard")
+    invalidateSimulationPlayback("Transition guard changed. Run simulation to reevaluate the DSL.");
   invalidateArchitectureVerification();
   syncArchitectureContext(diagram, { updateSource: !geometryField });
   persistState();
@@ -35508,6 +35600,11 @@ function selectSimulationCanvasBranch({ relationshipId = "", elementId = "" } = 
   }
   if (!branchId)
     return false;
+  return selectHighlightedSimulationTransition(branchId);
+}
+function selectHighlightedSimulationTransition(branchId) {
+  if (!simulationModel || !simulationPlayback.eligibleBranchIds.includes(branchId))
+    return false;
   simulationRunning = false;
   if (simulationTimer)
     clearTimeout(simulationTimer);
@@ -35583,7 +35680,7 @@ function renderDetachedArchitecture() {
   const diagram = activeArchitectureDiagram();
   $("#architecture-detached-title").textContent = diagram.name || "Diagram";
   const stage = $("#architecture-detached-stage");
-  stage.innerHTML = renderSvg(diagram, { includeMetadata: true });
+  stage.innerHTML = renderSvg(diagram, { selectedId: architectureSelectedId.startsWith("edge:") ? "" : architectureSelectedId, selectedIds: selectedArchitectureElementIds(diagram), selectedRelationshipIds: selectedArchitectureRelationshipIds(diagram) });
   applySimulationOverlay(stage);
   const svg = stage.querySelector("svg");
   if (svg) {
@@ -35591,6 +35688,12 @@ function renderDetachedArchitecture() {
     stage.style.width = `${(Number(svg.getAttribute("width")) || 960) * detachedArchitectureZoom}px`;
     stage.style.height = `${(Number(svg.getAttribute("height")) || 640) * detachedArchitectureZoom}px`;
   }
+  $("#architecture-detached-zoom-value").textContent = `${Math.round(detachedArchitectureZoom * 100)}%`;
+  $("#architecture-detached-grid").setAttribute("aria-pressed", String(diagram.view.style.grid !== false));
+  $("#architecture-detached-snap").setAttribute("aria-pressed", String(diagram.view.style.snapToGrid !== false || diagram.view.style.snapToShapes !== false));
+  const layout = $("#architecture-detached-layout");
+  if (layout && diagram.view?.style?.layoutMode)
+    layout.value = diagram.view.style.layoutMode;
 }
 function fitDetachedArchitecture() {
   const canvas = $("#architecture-detached-canvas");
@@ -35651,7 +35754,7 @@ function attachArchitectureSplitter(splitterId, side) {
   });
 }
 function architectureClientPoint(clientX, clientY) {
-  const svg = $("#architecture-stage svg");
+  const svg = architectureInteractionStage?.querySelector("svg") || $("#architecture-stage svg");
   const matrix = svg?.getScreenCTM();
   if (svg && matrix) {
     const point = svg.createSVGPoint();
@@ -35660,7 +35763,7 @@ function architectureClientPoint(clientX, clientY) {
     const local = point.matrixTransform(matrix.inverse());
     return { x: local.x, y: local.y };
   }
-  return { x: clientX / architectureZoom, y: clientY / architectureZoom };
+  return { x: clientX / architectureInteractionZoom, y: clientY / architectureInteractionZoom };
 }
 function architectureSideToward(element, point) {
   const centerX = element.view.x + element.view.width / 2;
@@ -36103,8 +36206,8 @@ function applyArchitectureDragFrame() {
   const element = activeArchitectureDiagram().elements.find((item) => item.id === architectureDrag?.id);
   if (!element)
     return;
-  const dx = (architectureDrag.latestX - architectureDrag.startX) / architectureZoom;
-  const dy = (architectureDrag.latestY - architectureDrag.startY) / architectureZoom;
+  const dx = (architectureDrag.latestX - architectureDrag.startX) / architectureInteractionZoom;
+  const dy = (architectureDrag.latestY - architectureDrag.startY) / architectureInteractionZoom;
   const style2 = activeArchitectureDiagram().view?.style || {};
   let nextX = architectureDrag.x + dx;
   let nextY = architectureDrag.y + dy;
@@ -36138,6 +36241,7 @@ function applyArchitectureDragFrame() {
     child.view.y = Math.round((position.y + appliedY) * 10) / 10;
   });
   renderArchitectureCanvas();
+  renderDetachedArchitecture();
 }
 function applyArchitectureResize(clientX, clientY, bypassSnap = false) {
   if (!architectureResize)
@@ -36207,6 +36311,7 @@ function applyArchitectureResize(clientX, clientY, bypassSnap = false) {
   element.view.width = Math.round((right - left) * 10) / 10;
   element.view.height = Math.round((bottom - top) * 10) / 10;
   renderArchitectureCanvas();
+  renderDetachedArchitecture();
 }
 function commitArchitectureResize() {
   if (!architectureResize?.moved)
@@ -37541,11 +37646,16 @@ function renderArchitecture() {
     const edges = diagram.relationships.filter((rel) => selectedRelationshipIds.includes(rel.id));
     $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${shapes.length} shapes · ${edges.length} connectors</strong><p>Style changes apply to every compatible unlocked item. Geometry commands affect shapes only.</p></div><div class="architecture-style-fields">${shapes.length ? '<label><span>Fill</span><input id="architecture-batch-fill" type="color" value="#ffffff" /></label><label><span>Border</span><input id="architecture-batch-stroke" type="color" value="#233044" /></label><label><span>Text</span><input id="architecture-batch-text" type="color" value="#172033" /></label>' : ""}${edges.length ? '<label><span>Connector colour</span><input id="architecture-batch-edge-color" type="color" value="#3c4658" /></label><label><span>Connector path</span><select id="architecture-batch-edge-path"><option value="">Mixed</option><option>straight</option><option>orthogonal</option><option>rounded-orthogonal</option><option>curved</option></select></label>' : ""}</div><button class="button secondary small" id="architecture-delete-selection">Delete selection</button>`;
   } else if (selectedRelationship) {
+    const executableTransition = ["transition", "controlFlow", "objectFlow", "interruptFlow", "message"].includes(selectedRelationship.kind);
+    const guard = transitionGuard(selectedRelationship);
+    const behaviorVariables = (activeArchitectureDiagram().behaviorDeclarations || []).flatMap((declaration) => String(declaration).split(/\r?\n/)).map((line) => line.trim().match(/^variable\s+([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*(boolean|number|string)/i)).filter(Boolean).map((match) => ({ name: match[1], type: match[2].toLowerCase() }));
     const sourceOptions = diagram.elements.map((element) => `<option value="${esc2(element.id)}" ${element.id === selectedRelationship.source ? "selected" : ""}>${esc2(element.name)}</option>`).join("");
     const targetOptions = diagram.elements.map((element) => `<option value="${esc2(element.id)}" ${element.id === selectedRelationship.target ? "selected" : ""}>${esc2(element.name)}</option>`).join("");
     $("#architecture-inspector").innerHTML = `<label><span>Relationship preset</span><select id="architecture-edge-kind">${relationshipOptions(selectedRelationship.kind)}</select><small>Changing the preset applies its standard UML line and endpoints. You can then override either marker.</small></label><label><span>Connector label</span><input id="architecture-edge-label" value="${esc2(selectedRelationship.label || "")}" /></label><label><span>Source</span><select id="architecture-edge-source">${sourceOptions}</select></label><label><span>Destination</span><select id="architecture-edge-target">${targetOptions}</select></label><div class="architecture-style-fields"><label><span>Path</span><select id="architecture-edge-path">${["straight", "orthogonal", "rounded-orthogonal", "curved"].map((value) => `<option ${value === selectedRelationship.route.path ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Line</span><select id="architecture-edge-line">${["solid", "dashed", "dotted"].map((value) => `<option ${value === selectedRelationship.style.line ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Start marker</span><select id="architecture-edge-start-marker">${markerOptions(selectedRelationship.style.startMarker)}</select></label><label><span>End marker</span><select id="architecture-edge-end-marker">${markerOptions(selectedRelationship.style.endMarker)}</select></label><label><span>Colour</span><input id="architecture-edge-color" type="color" value="${esc2(selectedRelationship.style.color)}" /></label><label><span>Width</span><input id="architecture-edge-width" type="number" min="1" max="8" value="${selectedRelationship.style.width}" /></label></div><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-add-waypoint">Add waypoint</button><button type="button" class="button secondary small" id="architecture-clear-waypoints" ${selectedRelationship.route.points.length ? "" : "disabled"}>Clear waypoints</button></div><button class="button secondary small" id="architecture-delete-selection">Delete connector</button>`;
     const startMarkerField = $("#architecture-edge-start-marker")?.closest("label");
     startMarkerField?.insertAdjacentHTML("beforebegin", `<label><span>Line jumps</span><select id="architecture-edge-jump" title="How this connector crosses connectors drawn beneath it">${[["arc", "Arc"], ["gap", "Gap"], ["none", "None"]].map(([value, label]) => `<option value="${value}" ${value === (selectedRelationship.style.jump || "arc") ? "selected" : ""}>${label}</option>`).join("")}</select></label>`);
+    if (executableTransition)
+      $("#architecture-inspector").insertAdjacentHTML("afterbegin", `<section class="transition-condition-editor"><div><strong>Transition enablement</strong><small>The DSL guard is the source of truth. A transition is enabled when this expression evaluates to true.</small></div><label><span>Guard expression</span><textarea id="architecture-transition-guard" placeholder="e.g. speed &lt;= safeSpeed">${esc2(guard)}</textarea></label><div class="transition-condition-builder"><select id="architecture-transition-variable" aria-label="Condition variable"><option value="">Variable…</option>${behaviorVariables.map((variable) => `<option value="${esc2(variable.name)}" data-type="${esc2(variable.type)}">${esc2(variable.name)}</option>`).join("")}</select><select id="architecture-transition-operator" aria-label="Condition operator"><option>==</option><option>!=</option><option>&lt;</option><option>&lt;=</option><option>&gt;</option><option>&gt;=</option></select><input id="architecture-transition-value" placeholder="value" aria-label="Condition value"/><button type="button" class="button secondary small" id="architecture-transition-apply-condition">Apply</button></div><small>Select variable values in the Simulation palette to preview which concurrent transitions are enabled.</small></section>`);
   } else if (selectedGroup && selectedIds.length > 1) {
     const containerGroup = selectedGroup.kind === "container";
     $("#architecture-inspector").innerHTML = `<div class="selection-group-summary"><strong>${containerGroup ? "Nested group" : "Canvas group"}</strong><p>${selectedIds.length} elements are selected and move together. ${containerGroup ? "Ungroup keeps every shape and connector while removing the parent-child grouping." : "This group affects canvas editing only and is retained in AsasBits metadata."}</p><div class="toolbar-actions"><button type="button" class="button secondary small" id="architecture-ungroup-selection">Ungroup</button></div><small>Double-click a shape or connector to select and edit it individually, like draw.io.</small></div>`;
@@ -37909,6 +38019,30 @@ function compileSimulation(reset2 = false) {
     simulationState = createInitialSimulationState(simulationModel);
   return compiled;
 }
+function renderSimulationPalette() {
+  const variablesHost = $("#architecture-simulation-variables");
+  const transitionsHost = $("#architecture-simulation-transitions");
+  if (!variablesHost || !transitionsHost)
+    return;
+  if (!simulationModel || !simulationState || simulationPlayback.diagramId !== activeArchitectureDiagram().id) {
+    variablesHost.innerHTML = `<p class="simulation-palette-empty">Run or reset the simulation to load DSL variables.</p>`;
+    transitionsHost.innerHTML = "";
+    return;
+  }
+  variablesHost.innerHTML = `<h4>Variables</h4>${simulationModel.variables.map((variable) => {
+    const value = simulationState.variables[variable.name];
+    const control = variable.type === "boolean" ? `<select data-simulation-variable="${esc2(variable.name)}"><option value="true" ${value === true ? "selected" : ""}>true</option><option value="false" ${value === false ? "selected" : ""}>false</option></select>` : `<input data-simulation-variable="${esc2(variable.name)}" type="${variable.type === "number" ? "number" : "text"}" value="${esc2(String(value))}" />`;
+    return `<label class="simulation-variable"><span>${esc2(variable.name)}<small>${esc2(variable.type)}${variable.shared ? " · shared" : ""}</small></span>${control}</label>`;
+  }).join("") || `<p class="simulation-palette-empty">No variables are declared in the DSL.</p>`}`;
+  const activeIds = new Set(simulationState.active);
+  const eligible = new Set(simulationPlayback.eligibleBranchIds.length ? simulationPlayback.eligibleBranchIds : simulationBranches(simulationModel, simulationState).map((item) => item.id));
+  const candidates = simulationModel.transitions.filter((item) => activeIds.has(item.sourceId));
+  transitionsHost.innerHTML = `<h4>Transitions</h4>${candidates.map((transition) => {
+    const enabled = eligible.has(transition.id);
+    const selected = simulationPlayback.selectedBranchId === transition.id;
+    return `<label class="simulation-transition ${enabled ? "enabled" : "disabled"}"><input type="radio" name="simulation-transition" data-simulation-transition="${esc2(transition.id)}" ${selected ? "checked" : ""} ${enabled ? "" : "disabled"}/><span><strong>${esc2(transition.sourceAlias)} → ${esc2(transition.targetAlias)}</strong><small>${transition.guard ? `Guard: ${esc2(transition.guard)}` : "No guard"} · ${enabled ? "enabled" : "disabled"}</small></span></label>`;
+  }).join("") || `<p class="simulation-palette-empty">No outgoing transitions from the active state.</p>`}`;
+}
 function renderArchitectureSimulationUI() {
   const diagram = activeArchitectureDiagram();
   const available = isDynamicSimulationDiagram(diagram);
@@ -37927,6 +38061,12 @@ function renderArchitectureSimulationUI() {
   const time = `${simulationState?.time || 0} ms`;
   $("#architecture-simulation-time").textContent = time;
   $("#architecture-detached-simulation-time").textContent = time;
+  const transitionOptions = simulationPlayback.eligibleBranchIds.map((id2) => simulationModel?.transitions.find((item) => item.id === id2)).filter(Boolean).map((transition) => `<option value="${esc2(transition.id)}">${esc2(transition.sourceAlias)} → ${esc2(transition.targetAlias)}${transition.guard ? ` · [${esc2(transition.guard)}]` : ""}</option>`).join("");
+  [$("#architecture-simulation-transition"), $("#architecture-detached-simulation-transition")].filter(Boolean).forEach((control) => {
+    control.innerHTML = transitionOptions ? `<option value="">Choose highlighted transition…</option>${transitionOptions}` : `<option value="">No highlighted transitions</option>`;
+    control.disabled = !transitionOptions;
+    control.value = simulationPlayback.selectedBranchId || "";
+  });
   const status = $("#architecture-validation");
   const blocking = simulationDiagnostics.find((item) => item.severity === "error");
   status.classList.toggle("is-actionable", Boolean(blocking?.source?.line || blocking?.modelIds?.[0]));
@@ -37953,6 +38093,7 @@ function renderArchitectureSimulationUI() {
     status.className = `canvas-status ${["blocked", "invalid"].includes(simulationPlayback.mode) ? "error" : simulationPlayback.mode === "awaiting-choice" ? "warning" : "valid"}`;
     status.textContent = simulationPlayback.message || messages[simulationPlayback.mode];
   }
+  renderSimulationPalette();
 }
 function resetSimulation() {
   invalidateSimulationPlayback();
@@ -40778,6 +40919,8 @@ $("#architecture-stage").addEventListener("pointerdown", (event) => {
   if (eventElement(event).closest(".rich-text-editor,[contenteditable='true']"))
     return;
   const stage = $("#architecture-stage");
+  architectureInteractionStage = stage;
+  architectureInteractionZoom = architectureZoom;
   stage.focus({ preventScroll: true });
   const connectionHandle = eventElement(event).closest(".connection-handle");
   const resizeHandle = eventElement(event).closest(".selection-handle[data-resize-handle],.resize-boundary-handle[data-resize-handle]");
@@ -41158,8 +41301,8 @@ window.addEventListener("pointermove", (event) => {
   }
   if (!architectureDrag || event.pointerId !== architectureDrag.pointerId)
     return;
-  const dx = (event.clientX - architectureDrag.startX) / architectureZoom;
-  const dy = (event.clientY - architectureDrag.startY) / architectureZoom;
+  const dx = (event.clientX - architectureDrag.startX) / architectureInteractionZoom;
+  const dy = (event.clientY - architectureDrag.startY) / architectureInteractionZoom;
   if (!architectureDrag.moved && Math.hypot(dx, dy) < 3)
     return;
   if (!architectureDrag.remembered) {
@@ -41199,7 +41342,7 @@ window.addEventListener("pointerup", (event) => {
     return;
   }
   if (architectureResize && event.pointerId === architectureResize.pointerId) {
-    const stage2 = $("#architecture-stage");
+    const stage2 = architectureInteractionStage || $("#architecture-stage");
     const resized = architectureResize;
     commitArchitectureResize();
     try {
@@ -41207,6 +41350,8 @@ window.addEventListener("pointerup", (event) => {
     } catch {}
     architectureResize = null;
     stage2.classList.remove("is-resizing");
+    architectureInteractionStage = null;
+    architectureInteractionZoom = architectureZoom;
     if (resized.moved) {
       architectureSuppressClick = true;
       event.preventDefault();
@@ -41267,7 +41412,7 @@ window.addEventListener("pointerup", (event) => {
   }
   if (!architectureDrag || event.pointerId !== architectureDrag.pointerId)
     return;
-  const stage = $("#architecture-stage");
+  const stage = architectureInteractionStage || $("#architecture-stage");
   const moved = architectureDrag.moved;
   commitArchitectureDrag();
   try {
@@ -41275,6 +41420,8 @@ window.addEventListener("pointerup", (event) => {
   } catch {}
   architectureDrag = null;
   stage.classList.remove("is-dragging");
+  architectureInteractionStage = null;
+  architectureInteractionZoom = architectureZoom;
   if (moved) {
     architectureSuppressClick = true;
     event.preventDefault();
@@ -41413,6 +41560,19 @@ $("#architecture-inspector").addEventListener("click", (event) => {
   }
   if (eventElement(event).closest("#architecture-ungroup-selection")) {
     ungroupArchitectureSelection();
+    return;
+  }
+  if (eventElement(event).closest("#architecture-transition-apply-condition")) {
+    const variable = $("#architecture-transition-variable")?.value;
+    const operator = $("#architecture-transition-operator")?.value;
+    const rawValue = $("#architecture-transition-value")?.value.trim();
+    const guard = $("#architecture-transition-guard");
+    if (variable && operator && rawValue && guard) {
+      const variableType = $("#architecture-transition-variable option:checked")?.dataset.type;
+      const literal = variableType === "string" && !/^['"].*['"]$/.test(rawValue) ? JSON.stringify(rawValue) : rawValue;
+      guard.value = `${variable} ${operator} ${literal}`;
+      guard.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     return;
   }
   const addConstraint = eventElement(event).closest("[data-add-component-constraint]");
@@ -41611,6 +41771,25 @@ $("#architecture-zoom-out").addEventListener("click", () => {
 $("#architecture-fit-btn").addEventListener("click", fitArchitectureToCanvas);
 $("#architecture-detach-btn").addEventListener("click", openDetachedArchitecture);
 $("#architecture-detached-fit").addEventListener("click", fitDetachedArchitecture);
+$("#architecture-detached-zoom-in").addEventListener("click", () => {
+  detachedArchitectureZoom = Math.min(3, Math.round((detachedArchitectureZoom + 0.1) * 10) / 10);
+  renderDetachedArchitecture();
+});
+$("#architecture-detached-zoom-out").addEventListener("click", () => {
+  detachedArchitectureZoom = Math.max(0.1, Math.round((detachedArchitectureZoom - 0.1) * 10) / 10);
+  renderDetachedArchitecture();
+});
+$("#architecture-detached-layout").addEventListener("change", (event) => mutateArchitecture((diagram) => Object.assign(diagram, applyAutoLayout(diagram, event.target.value))));
+$("#architecture-detached-grid").addEventListener("click", () => mutateArchitecture((diagram) => {
+  diagram.view.style.grid = diagram.view.style.grid === false;
+}, { updateSource: false }));
+$("#architecture-detached-snap").addEventListener("click", () => mutateArchitecture((diagram) => {
+  const enabled = !(diagram.view.style.snapToGrid !== false || diagram.view.style.snapToShapes !== false);
+  diagram.view.style.snapToGrid = enabled;
+  diagram.view.style.snapToShapes = enabled;
+}, { updateSource: false }));
+$("#architecture-detached-undo").addEventListener("click", () => $("#architecture-undo-btn").click());
+$("#architecture-detached-redo").addEventListener("click", () => $("#architecture-redo-btn").click());
 $("#architecture-detached-fullscreen").addEventListener("click", async () => {
   const dialog = $("#architecture-detached-dialog");
   try {
@@ -41889,18 +42068,110 @@ $("#architecture-simulation-speed").addEventListener("change", (event) => {
   renderArchitecture();
   renderDetachedArchitecture();
 });
+$("#architecture-simulation-palette").addEventListener("change", (event) => {
+  const variableControl = eventElement(event).closest("[data-simulation-variable]");
+  if (variableControl?.dataset.simulationVariable && simulationModel && simulationState) {
+    const definition = simulationModel.variables.find((item) => item.name === variableControl.dataset.simulationVariable);
+    if (!definition)
+      return;
+    const raw = variableControl.value;
+    simulationState.variables[definition.name] = definition.type === "boolean" ? raw === "true" : definition.type === "number" ? Number(raw) : raw;
+    const branches = simulationBranches(simulationModel, simulationState);
+    simulationRunning = false;
+    if (simulationTimer)
+      clearTimeout(simulationTimer);
+    simulationTimer = null;
+    simulationPlayback = { ...simulationPlayback, mode: branches.length > 1 ? "awaiting-choice" : branches.length === 1 ? "ready" : "blocked", eligibleBranchIds: branches.map((item) => item.id), selectedBranchId: branches.length === 1 ? branches[0].id : "", traversedRelationshipId: "", changedData: [`${definition.name}=${String(simulationState.variables[definition.name])}`], message: branches.length ? `${branches.length} transition${branches.length === 1 ? "" : "s"} enabled by DSL guards` : "No transition is enabled by the current variable values" };
+    renderArchitecture();
+    renderDetachedArchitecture();
+    return;
+  }
+  const transitionControl = eventElement(event).closest("[data-simulation-transition]");
+  const transitionId = transitionControl?.dataset.simulationTransition || "";
+  if (transitionId)
+    selectHighlightedSimulationTransition(transitionId);
+});
+[$("#architecture-simulation-transition"), $("#architecture-detached-simulation-transition")].forEach((control) => control.addEventListener("change", () => {
+  if (control.value)
+    selectHighlightedSimulationTransition(control.value);
+}));
 $("#architecture-validation").addEventListener("click", () => {
   const diagnostic2 = simulationDiagnostics.find((item) => item.severity === "error");
   if (diagnostic2)
     focusSimulationSource(Number(diagnostic2.source?.line || 1), diagnostic2.modelIds?.[0] || "");
 });
+$("#architecture-detached-stage").addEventListener("pointerdown", (event) => {
+  const pointer = event;
+  if (pointer.button !== 0)
+    return;
+  const stage = $("#architecture-detached-stage");
+  const diagram = activeArchitectureDiagram();
+  architectureInteractionStage = stage;
+  architectureInteractionZoom = detachedArchitectureZoom;
+  stage.focus({ preventScroll: true });
+  const svg = stage.querySelector("svg");
+  const viewBox = svg?.viewBox.baseVal;
+  const viewport = viewBox ? { minX: viewBox.x, minY: viewBox.y, width: viewBox.width, height: viewBox.height } : { minX: 0, minY: 0, width: 960, height: 640 };
+  const resizeHandle = eventElement(event).closest(".selection-handle[data-resize-handle],.resize-boundary-handle[data-resize-handle]");
+  if (resizeHandle?.dataset.elementId && resizeHandle.dataset.resizeHandle) {
+    const element2 = diagram.elements.find((item) => item.id === resizeHandle.dataset.elementId);
+    if (!element2 || diagram.layers.find((layer) => layer.id === element2.layerId)?.locked)
+      return;
+    pointer.preventDefault();
+    pointer.stopPropagation();
+    architectureResize = { id: element2.id, pointerId: pointer.pointerId, handle: resizeHandle.dataset.resizeHandle, start: architectureClientPoint(pointer.clientX, pointer.clientY), original: { x: element2.view.x, y: element2.view.y, width: element2.view.width, height: element2.view.height }, lockAspectRatio: Boolean(element2.view.lockAspectRatio) || pointer.shiftKey, moved: false, remembered: false, viewport };
+    stage.classList.add("is-resizing");
+    try {
+      stage.setPointerCapture(pointer.pointerId);
+    } catch {}
+    return;
+  }
+  const node = eventElement(event).closest(".uml-node");
+  if (!node?.dataset.id)
+    return;
+  const element = diagram.elements.find((item) => item.id === node.dataset.id);
+  if (!element || diagram.layers.find((layer) => layer.id === element.layerId)?.locked || architectureElementHasLockedAncestor(element))
+    return;
+  pointer.preventDefault();
+  const selectedBeforePointer = selectedArchitectureElementIds(diagram);
+  const individualDrillSelection = selectedBeforePointer.length === 1 && selectedBeforePointer[0] === element.id;
+  if (!individualDrillSelection)
+    selectArchitectureElement(element, pointer.shiftKey || pointer.metaKey || pointer.ctrlKey, false);
+  const movingIds = individualDrillSelection ? [element.id, ...architectureDescendantIds(element.id)] : [...new Set(selectedArchitectureElementIds().flatMap((id2) => groupedElementIds(diagram, id2)).flatMap((id2) => [id2, ...architectureDescendantIds(id2)]))];
+  const positions = Object.fromEntries(diagram.elements.filter((item) => movingIds.includes(item.id)).map((item) => [item.id, { x: item.view.x, y: item.view.y }]));
+  architectureDrag = { id: element.id, pointerId: pointer.pointerId, startX: pointer.clientX, startY: pointer.clientY, latestX: pointer.clientX, latestY: pointer.clientY, x: element.view.x, y: element.view.y, originalParentId: element.parentId || "", positions, moved: false, remembered: false, bypassSnap: pointer.altKey, frame: 0, viewport };
+  stage.classList.add("is-dragging");
+  try {
+    stage.setPointerCapture(pointer.pointerId);
+  } catch {}
+  renderArchitecture();
+});
 $("#architecture-detached-stage").addEventListener("click", (event) => {
+  if (architectureSuppressClick) {
+    architectureSuppressClick = false;
+    event.preventDefault();
+    return;
+  }
   const edge = eventElement(event).closest(".uml-edge");
   const node = eventElement(event).closest(".uml-node");
-  if (edge?.dataset.id)
-    selectSimulationCanvasBranch({ relationshipId: edge.dataset.id });
-  else if (node?.dataset.id)
-    selectSimulationCanvasBranch({ elementId: node.dataset.id });
+  if (edge?.dataset.id) {
+    if (!selectSimulationCanvasBranch({ relationshipId: edge.dataset.id }))
+      toggleArchitectureRelationshipSelection(edge.dataset.id, event.shiftKey || event.metaKey || event.ctrlKey);
+  } else if (node?.dataset.id) {
+    if (!selectSimulationCanvasBranch({ elementId: node.dataset.id }))
+      setArchitectureElementSelection([node.dataset.id], node.dataset.id);
+  } else
+    setArchitectureElementSelection([]);
+  renderArchitecture();
+});
+$("#architecture-detached-stage").addEventListener("dblclick", (event) => {
+  const target = eventElement(event).closest(".uml-node,.uml-edge");
+  if (!target?.dataset.id)
+    return;
+  event.preventDefault();
+  event.stopPropagation();
+  setArchitectureElementSelection([target.classList.contains("uml-edge") ? `edge:${target.dataset.id}` : target.dataset.id], target.classList.contains("uml-edge") ? `edge:${target.dataset.id}` : target.dataset.id);
+  renderArchitecture();
 });
 $("#export-btn").addEventListener("click", async () => {
   const source = $("#plantuml-source").value;

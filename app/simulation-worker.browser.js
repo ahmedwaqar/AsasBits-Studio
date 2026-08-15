@@ -68,6 +68,29 @@ function compileBehaviorModel(source, diagram) {
     modelIds: [],
     source: span(line, raw)
   });
+  const explicitlyDeclared = new Set([...String(source || "").matchAll(/^(?:\s*)(?:variable|constant)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s*:/gim)].map((match) => match[1].toLowerCase()));
+  const notePattern = /note\s+(?:right|left|top|bottom)\s+of\s+[A-Za-z][A-Za-z0-9_.-]*\s*\n([\s\S]*?)\n\s*end\s+note/gi;
+  for (const note of String(source || "").matchAll(notePattern)) {
+    if (!/^\s*Variables\s*\/\s*Guards\s*$/im.test(note[1]))
+      continue;
+    const noteStartLine = String(source || "").slice(0, note.index).split(/\r?\n/).length;
+    note[1].split(/\r?\n/).forEach((raw, offset) => {
+      let match = raw.trim().match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*(boolean|integer|real|number|string)\s*$/i);
+      if (match && !explicitlyDeclared.has(match[1].toLowerCase())) {
+        const type = match[2].toLowerCase() === "boolean" ? "boolean" : match[2].toLowerCase() === "string" ? "string" : "number";
+        variables.push({ name: match[1], type, initial: type === "boolean" ? false : type === "number" ? 0 : "", shared: false, source: span(noteStartLine + offset + 1, raw, "variable") });
+        explicitlyDeclared.add(match[1].toLowerCase());
+        return;
+      }
+      match = raw.trim().match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.+)$/);
+      if (match && !explicitlyDeclared.has(match[1].toLowerCase())) {
+        const value = match[2].trim();
+        const type = /^(?:true|false)$/i.test(value) ? "boolean" : /^-?\d+(?:\.\d+)?$/.test(value) ? "number" : "string";
+        variables.push({ name: match[1], type, initial: valueOf(value, type), shared: false, source: span(noteStartLine + offset + 1, raw, "constant") });
+        explicitlyDeclared.add(match[1].toLowerCase());
+      }
+    });
+  }
   for (let index = 0;index < lines.length; index++) {
     const raw = lines[index];
     const text = raw.trim();
@@ -133,6 +156,12 @@ function compileBehaviorModel(source, diagram) {
         }
         continue;
       }
+      match = text.match(new RegExp(`^(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier})\\s*:\\s*.*?\\[([^\\]]+)\\]\\s*(?:/.*)?$`, "i"));
+      if (match) {
+        const key = `${match[1].toLowerCase()}->${match[2].toLowerCase()}`;
+        transitionDetails.set(key, { source: span(line, raw, "transition"), guard: match[3].trim(), effects: [], reads: [], writes: [], acquires: [], releases: [], emits: [] });
+        continue;
+      }
       const relationship = text.match(new RegExp(`^(?:(?:controlFlow|objectFlow|interruptFlow|message)?\\s*(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier})(?:\\s*:\\s*.*?)?|behavior\\s+"[^"]+"\\s+for\\s+(${identifier})\\s+(?:-->|->|\\.\\.>)\\s+(${identifier}))\\s*\\{$`, "i"));
       if (relationship) {
         const sourceAlias = relationship[1] || relationship[3];
@@ -174,12 +203,15 @@ function compileBehaviorModel(source, diagram) {
       const element = text.match(new RegExp(`^(?:state|activity|lifeline)\\s+.+\\s+as\\s+(${identifier})\\s*\\{$`, "i"));
       if (element) {
         const detail = { entry: [], exit: [] };
-        for (index++;index < lines.length && lines[index].trim() !== "}"; index++) {
-          const property = lines[index].trim().match(/^(entry|exit)\s+(.+)$/i);
-          if (property)
-            detail[property[1].toLowerCase()].push(unquote(property[2]));
+        const nextContent = lines.slice(index + 1).find((line2) => line2.trim() && !/^'/.test(line2.trim()))?.trim() || "";
+        if (/^(?:entry|exit)\s+/i.test(nextContent)) {
+          for (index++;index < lines.length && lines[index].trim() !== "}"; index++) {
+            const property = lines[index].trim().match(/^(entry|exit)\s+(.+)$/i);
+            if (property)
+              detail[property[1].toLowerCase()].push(unquote(property[2]));
+          }
+          elementDetails.set(element[1].toLowerCase(), detail);
         }
-        elementDetails.set(element[1].toLowerCase(), detail);
       }
     } catch (error) {
       addParseError(line, raw, error instanceof Error ? error.message : "Invalid behavior declaration.");

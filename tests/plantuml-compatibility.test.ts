@@ -420,6 +420,43 @@ state "AI Driving System" as System {
     expect(roundTrip.relationships.map(relationship => relationship.label)).toEqual(diagram.relationships.map(relationship => relationship.label));
   });
 
+  test("compiles PlantUML guard labels and typed Variables / Guards notes", () => {
+    const source = `@startuml
+title Guarded concurrent system
+note top of SYSTEM
+Variables / Guards
+ready : boolean
+confidence : real
+WARN_THRESHOLD = 0.70
+end note
+state "System" as SYSTEM {
+  state "Channel A" as A {
+    [*] --> A_INIT
+    A_INIT --> A_READY : initialization_complete [ready == true]
+    A_INIT --> A_DEGRADED : monitor [confidence < WARN_THRESHOLD && ready == false]
+  }
+  --
+  state "Channel B" as B {
+    [*] --> B_READY
+  }
+}
+@enduml`;
+    const diagram = parseArchitectureDsl(source);
+    const compiled = compileBehaviorModel(source, diagram);
+    expect(compiled.diagnostics.filter(item => item.severity === "error")).toHaveLength(0);
+    expect(compiled.model.variables.map(item => [item.name, item.type, item.initial])).toEqual([
+      ["ready", "boolean", false], ["confidence", "number", 0], ["WARN_THRESHOLD", "number", 0.7]
+    ]);
+    expect(compiled.model.transitions.map(item => item.guard).filter(Boolean)).toEqual([
+      "ready == true", "confidence < WARN_THRESHOLD && ready == false"
+    ]);
+    const regenerated = serializeArchitectureDsl(diagram, { includeMetadata: false });
+    const roundTrip = compileBehaviorModel(regenerated, parseArchitectureDsl(regenerated, diagram));
+    expect(roundTrip.model.variables).toHaveLength(3);
+    expect(roundTrip.model.transitions.filter(item => item.guard)).toHaveLength(2);
+    expect(roundTrip.diagnostics.filter(item => item.severity === "error")).toHaveLength(0);
+  });
+
   test("rejects concurrent-state separators outside composite states", () => {
     expect(() => parseArchitectureDsl("@startuml\n--\n@enduml")).toThrow("must be inside a composite state");
     expect(() => parseArchitectureDsl('@startuml\nstate "System" as SYSTEM {\n--\nstate Ready\n}\n@enduml')).toThrow("region cannot be empty");
